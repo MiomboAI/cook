@@ -452,19 +452,21 @@ impl KernelCore {
             if !guard.accepting {
                 return None;
             }
-            let should_steer = guard
-                .queues
-                .get(addr)
-                .and_then(VecDeque::front)
-                .is_some_and(|sp| {
-                    sp.event.kind == EventKind::Message
-                        && !sp.event.ambient
-                        && (matches!(sp.event.trust, Some(TrustTier::Owner | TrustTier::Lead))
-                            || (sp.event.trust.is_none() && !sp.event.from_bot))
-                        && !is_reset_command(&sp.event.text)
-                });
-            if should_steer {
-                guard.queues.get_mut(addr).and_then(VecDeque::pop_front)
+            let steer_idx = guard.queues.get(addr).and_then(|q| {
+                for (idx, sp) in q.iter().enumerate() {
+                    // Never allow a message queued *after* an explicit `/reset` to steer
+                    // into the pre-reset session.
+                    if is_reset_command(&sp.event.text) {
+                        return None;
+                    }
+                    if is_steerable_event(&sp.event) {
+                        return Some(idx);
+                    }
+                }
+                None
+            });
+            if let Some(idx) = steer_idx {
+                guard.queues.get_mut(addr).and_then(|q| q.remove(idx))
             } else {
                 None
             }
@@ -1339,6 +1341,14 @@ impl KernelCore {
             guard = next;
         }
     }
+}
+
+fn is_steerable_event(ev: &Event) -> bool {
+    ev.kind == EventKind::Message
+        && !ev.ambient
+        && (matches!(ev.trust, Some(TrustTier::Owner | TrustTier::Lead))
+            || (ev.trust.is_none() && !ev.from_bot))
+        && !is_reset_command(&ev.text)
 }
 
 fn read_cancel_requested_ms(path: &Path) -> Option<u64> {

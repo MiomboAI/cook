@@ -9,7 +9,7 @@ Applies MemoryTax (arXiv:2610.29823) and "The Bitter Lesson for Agent Memory":
 - L0 (`memory.md`) is an optional tiny agent-owned hot cache citing L2 `seq` IDs.
 
 Subcommands:
-  search <query> [--addr A] [--sender S] [--since ISO] [--until ISO] [--limit N] [--context K]
+  search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K]
   read [--from S --to E | <seq> [to] | --around S [--window W] | --tail N] [--addr A]
   sessions [--limit N] [--since ISO]
   sql "<SELECT ...>"
@@ -30,7 +30,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from krill_plugin import krill_root, ensure_private_dir
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS events (
     direction TEXT NOT NULL,
     kind TEXT NOT NULL,
     sender TEXT NOT NULL,
+    trust TEXT,
     session_id TEXT,
     model TEXT,
     text TEXT NOT NULL
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_addr_seq ON events(addr, seq);
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts_ms);
 CREATE INDEX IF NOT EXISTS idx_events_iso ON events(iso_utc);
+CREATE INDEX IF NOT EXISTS idx_events_trust ON events(trust);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
     text,
@@ -181,8 +183,8 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
             if size > offset:
                 insert_sql = (
                     "INSERT OR IGNORE INTO events "
-                    "(seq, ts_ms, iso_utc, addr, direction, kind, sender, session_id, model, text) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 )
                 with log_path.open("rb") as f:
                     f.seek(offset)
@@ -201,6 +203,7 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                             continue
                         if "seq" not in rec or "ts_ms" not in rec:
                             continue
+                        trust_val = rec.get("trust")
                         batch.append((
                             int(rec["seq"]),
                             int(rec["ts_ms"]),
@@ -209,6 +212,7 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                             str(rec.get("direction", rec.get("dir", ""))),
                             str(rec.get("kind", "message")),
                             str(rec.get("sender", "")),
+                            str(trust_val) if trust_val is not None else None,
                             rec.get("session_id"),
                             rec.get("model"),
                             str(rec.get("text", "")),
@@ -247,12 +251,13 @@ def _run_fts(
     *,
     addr: str | None,
     sender: str | None,
+    trust: str | None,
     since: str | None,
     until: str | None,
     limit: int,
 ) -> list[dict[str, Any]]:
     sql = (
-        "SELECT e.seq, e.iso_utc, e.addr, e.direction, e.kind, e.sender, "
+        "SELECT e.seq, e.iso_utc, e.addr, e.direction, e.kind, e.sender, e.trust, "
         "snippet(events_fts, 0, '[', ']', '...', 24) AS snippet, "
         "bm25(events_fts) AS rank "
         "FROM events_fts JOIN events e ON e.seq = events_fts.rowid "
@@ -265,6 +270,9 @@ def _run_fts(
     if sender:
         sql += " AND lower(e.sender) = lower(?)"
         params.append(sender)
+    if trust:
+        sql += " AND lower(COALESCE(e.trust, '')) = lower(?)"
+        params.append(trust)
     if since:
         sql += " AND e.iso_utc >= ?"
         params.append(since)
@@ -286,6 +294,7 @@ def _run_substring(
     *,
     addr: str | None,
     sender: str | None,
+    trust: str | None,
     since: str | None,
     until: str | None,
     limit: int,
@@ -295,7 +304,7 @@ def _run_substring(
     conds = ["lower(text) LIKE ? ESCAPE '\\'" for _ in tokens]
     params: list[object] = [f"%{_escape_like(t.lower())}%" for t in tokens]
     sql = (
-        "SELECT seq, iso_utc, addr, direction, kind, sender, substr(text, 1, 240) AS snippet "
+        "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 240) AS snippet "
         "FROM events WHERE (" + " OR ".join(conds) + ")"
     )
     if addr:
@@ -304,6 +313,9 @@ def _run_substring(
     if sender:
         sql += " AND lower(sender) = lower(?)"
         params.append(sender)
+    if trust:
+        sql += " AND lower(COALESCE(trust, '')) = lower(?)"
+        params.append(trust)
     if since:
         sql += " AND iso_utc >= ?"
         params.append(since)
@@ -316,7 +328,7 @@ def _run_substring(
 
 
 def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
-    addr = sender = since = until = None
+    addr = sender = trust = since = until = None
     limit = 20
     context = 0
     terms: list[str] = []
@@ -327,6 +339,9 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             i += 2
         elif args[i] == "--sender" and i + 1 < len(args):
             sender = args[i + 1]
+            i += 2
+        elif args[i] == "--trust" and i + 1 < len(args):
+            trust = args[i + 1]
             i += 2
         elif args[i] == "--since" and i + 1 < len(args):
             since = args[i + 1]
@@ -346,10 +361,10 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
     query = " ".join(terms).strip()
     if not query:
         raise ValueError(
-            "usage: krill ctl memory search <query> [--addr A] [--sender S] [--since ISO] [--until ISO] [--limit N] [--context K]"
+            "usage: krill ctl memory search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K]"
         )
 
-    filters = {"addr": addr, "sender": sender, "since": since, "until": until, "limit": limit}
+    filters = {"addr": addr, "sender": sender, "trust": trust, "since": since, "until": until, "limit": limit}
     con = open_readonly(db_path)
     try:
         match_mode = "fts5"
@@ -405,14 +420,14 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
                 before_rows = list(
                     reversed(
                         con.execute(
-                            "SELECT seq, iso_utc, direction, sender, substr(text, 1, 500) AS text "
+                            "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
                             "FROM events WHERE addr = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
                             (row["addr"], seq, context),
                         ).fetchall()
                     )
                 )
                 after_rows = con.execute(
-                    "SELECT seq, iso_utc, direction, sender, substr(text, 1, 500) AS text "
+                    "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
                     "FROM events WHERE addr = ? AND seq >= ? ORDER BY seq ASC LIMIT ?",
                     (row["addr"], seq, context + 1),
                 ).fetchall()
@@ -461,7 +476,7 @@ def cmd_read(db_path: Path, args: list[str]) -> dict[str, Any]:
     try:
         if tail_n is not None:
             sql = (
-                "SELECT seq, ts_ms, iso_utc, addr, direction, kind, sender, session_id, model, text "
+                "SELECT seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text "
                 "FROM events "
             )
             params: list[object] = []
@@ -485,7 +500,7 @@ def cmd_read(db_path: Path, args: list[str]) -> dict[str, Any]:
         if to_seq < from_seq:
             raise ValueError("--to must be >= --from")
         sql = (
-            "SELECT seq, ts_ms, iso_utc, addr, direction, kind, sender, session_id, model, text "
+            "SELECT seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text "
             "FROM events WHERE seq BETWEEN ? AND ?"
         )
         params = [from_seq, to_seq]
@@ -551,7 +566,7 @@ def cmd_describe(root: Path, db_path: Path) -> dict[str, Any]:
         total = con.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         addrs = con.execute("SELECT COUNT(DISTINCT addr) FROM events").fetchone()[0]
         sample = con.execute(
-            "SELECT seq, iso_utc, addr, direction, kind, sender, substr(text, 1, 160) AS preview "
+            "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 160) AS preview "
             "FROM events ORDER BY seq DESC LIMIT 3"
         ).fetchall()
         hot_path = root / "memory.md"
@@ -565,7 +580,7 @@ def cmd_describe(root: Path, db_path: Path) -> dict[str, Any]:
             "total_events": total,
             "distinct_addresses": addrs,
             "tables": [
-                "events(seq, ts_ms, iso_utc, addr, direction, kind, sender, session_id, model, text)",
+                "events(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text)",
                 "events_fts(text, sender, addr) [porter unicode61]",
             ],
             "recent": [dict(r) for r in sample],
@@ -574,20 +589,26 @@ def cmd_describe(root: Path, db_path: Path) -> dict[str, Any]:
         con.close()
 
 
+USAGE_TEXT = (
+    "Usage: krill ctl memory <search|read|sessions|sql|describe|rebuild> [args...]\n"
+    "  search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K]\n"
+    "  read [--from S --to E | <seq> [to] | --around S [--window W] | --tail N] [--addr A]\n"
+    "  sessions [--limit N] [--since ISO]\n"
+    '  sql "<read-only SELECT query>"\n'
+    "  describe\n"
+    "  rebuild"
+)
+
+
 def main() -> None:
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
-        print(
-            "Usage: krill ctl memory <search|read|sessions|sql|describe|rebuild> [args...]\n"
-            "  search <query> [--addr A] [--sender S] [--since ISO] [--until ISO] [--limit N] [--context K]\n"
-            "  read [--from S --to E | <seq> [to] | --around S [--window W] | --tail N] [--addr A]\n"
-            "  sessions [--limit N] [--since ISO]\n"
-            '  sql "<read-only SELECT query>"\n'
-            "  describe\n"
-            "  rebuild"
-        )
+        print(USAGE_TEXT)
         return
     root = krill_root()
     cmd, rest = sys.argv[1], sys.argv[2:]
+    if any(a in ("-h", "--help") for a in rest):
+        print(USAGE_TEXT)
+        return
     try:
         if cmd == "rebuild":
             db_path = sync_index(root, force_rebuild=True)

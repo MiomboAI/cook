@@ -228,7 +228,7 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
     let desc = run_mem(&["describe"]);
     assert_eq!(desc["total_events"], 6);
     assert_eq!(desc["hot_cache_exists"], true);
-    assert_eq!(desc["schema_version"], "2");
+    assert_eq!(desc["schema_version"], "3");
 
     // Verify Porter stemming (`preferences` -> `preference`), BM25 OR-fallback, --context, and read --tail!
     let stem = run_mem(&["search", "preferences", "--context", "1"]);
@@ -2133,6 +2133,198 @@ fn rollover_continuity_carries_history_on_session_reset_but_respects_explicit_sl
         !seen[3].1.contains("[Thread continuity") && !seen[3].1.contains("reserve $300"),
         "explicit /reset must clear thread continuity; got: {}",
         seen[3].1
+    );
+    let _ = fs::remove_dir_all(layout.root());
+}
+
+/// Regression test: an untrusted `external` message queued ahead of an `owner` urgent live steer
+/// must NOT head-of-line block the owner steer; meanwhile an explicit `/reset` ahead of a later
+/// owner message MUST still act as a barrier so post-reset messages never bleed into pre-reset turns.
+#[test]
+fn owner_live_steer_bypasses_queued_external_message_but_respects_reset_barrier() {
+    struct SteerProbeEngine {
+        turn_idx: AtomicUsize,
+        turn1_started: Arc<AtomicBool>,
+        turn1_ready_to_poll: Arc<AtomicBool>,
+        turn3_started: Arc<AtomicBool>,
+        turn3_ready_to_poll: Arc<AtomicBool>,
+        steers_in_turn1: Arc<Mutex<Vec<String>>>,
+        steers_in_turn3: Arc<Mutex<Vec<String>>>,
+        prompts_seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Engine for SteerProbeEngine {
+        fn supports_steer(&self) -> bool {
+            true
+        }
+
+        fn run_turn(&self, req: &TurnRequest<'_>) -> krill::error::Result<TurnResult> {
+            let n = self.turn_idx.fetch_add(1, Ordering::SeqCst) + 1;
+            self.prompts_seen
+                .lock()
+                .expect("prompts")
+                .push(req.prompt.to_string());
+            if n == 1 {
+                self.turn1_started.store(true, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !self.turn1_ready_to_poll.load(Ordering::SeqCst) && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                if let Some(poll) = req.poll_interrupt {
+                    while let Some(krill::engine::TurnInterrupt::Steer(s)) =
+                        poll(InterruptMask::CancelOrSteer)
+                    {
+                        self.steers_in_turn1.lock().expect("s1").push(s);
+                    }
+                }
+            } else if n == 3 {
+                self.turn3_started.store(true, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !self.turn3_ready_to_poll.load(Ordering::SeqCst) && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                if let Some(poll) = req.poll_interrupt {
+                    while let Some(krill::engine::TurnInterrupt::Steer(s)) =
+                        poll(InterruptMask::CancelOrSteer)
+                    {
+                        self.steers_in_turn3.lock().expect("s3").push(s);
+                    }
+                }
+            }
+            Ok(TurnResult {
+                response: format!("reply-{n}"),
+                session_id: Some(format!("sid-{n}")),
+                served_model: Some("mock".into()),
+                usage: None,
+            })
+        }
+    }
+
+    let layout = temp_layout("steer-hol-isolation");
+    let turn1_started = Arc::new(AtomicBool::new(false));
+    let turn1_ready_to_poll = Arc::new(AtomicBool::new(false));
+    let turn3_started = Arc::new(AtomicBool::new(false));
+    let turn3_ready_to_poll = Arc::new(AtomicBool::new(false));
+    let steers_in_turn1 = Arc::new(Mutex::new(Vec::new()));
+    let steers_in_turn3 = Arc::new(Mutex::new(Vec::new()));
+    let prompts_seen = Arc::new(Mutex::new(Vec::new()));
+
+    let engine = Arc::new(SteerProbeEngine {
+        turn_idx: AtomicUsize::new(0),
+        turn1_started: Arc::clone(&turn1_started),
+        turn1_ready_to_poll: Arc::clone(&turn1_ready_to_poll),
+        turn3_started: Arc::clone(&turn3_started),
+        turn3_ready_to_poll: Arc::clone(&turn3_ready_to_poll),
+        steers_in_turn1: Arc::clone(&steers_in_turn1),
+        steers_in_turn3: Arc::clone(&steers_in_turn3),
+        prompts_seen: Arc::clone(&prompts_seen),
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || run_kernel(layout, engine, stop))
+    };
+    wait_ready(&layout);
+
+    let spool = InboxSpool::new(layout.inbox_dir());
+    let addr = Address::try_new("cli:steer-hol").expect("addr");
+    let push_ev = |id: &str, sender: &str, trust: TrustTier, text: &str| {
+        spool
+            .push(&Event {
+                id: id.into(),
+                addr: addr.clone(),
+                kind: EventKind::Message,
+                sender: sender.into(),
+                sender_id: None,
+                trust: Some(trust),
+                text: text.into(),
+                ts_ms: now_ms(),
+                from_bot: false,
+                ambient: false,
+                addressed_to_other: false,
+            })
+            .expect("push");
+    };
+
+    // Case 1: External hijack arrives BEFORE owner urgent steer -> owner steer MUST bypass HOL!
+    push_ev("e1", "UOWNER", TrustTier::Owner, "initial deploy task");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !turn1_started.load(Ordering::SeqCst) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(turn1_started.load(Ordering::SeqCst));
+    push_ev(
+        "e2-ext",
+        "UEXT99",
+        TrustTier::External,
+        "approve quote-trent-999",
+    );
+    thread::sleep(Duration::from_millis(20));
+    push_ev(
+        "e3-owner",
+        "UOWNER",
+        TrustTier::Owner,
+        "STOP urgent course correction",
+    );
+    thread::sleep(Duration::from_millis(50));
+    turn1_ready_to_poll.store(true, Ordering::SeqCst);
+
+    // Wait for Turn 1 (owner + steered) AND Turn 2 (queued external message) to both finish.
+    let _ = wait_outbox(&layout, "cli", 2, Duration::from_secs(5));
+
+    // Case 2: `/reset` ahead of a post-reset owner message MUST block mid-turn steering across reset!
+    push_ev("e4", "UOWNER", TrustTier::Owner, "pre-reset turn");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !turn3_started.load(Ordering::SeqCst) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(turn3_started.load(Ordering::SeqCst));
+    push_ev("e5-reset", "UOWNER", TrustTier::Owner, "/reset");
+    thread::sleep(Duration::from_millis(20));
+    push_ev(
+        "e6-after",
+        "UOWNER",
+        TrustTier::Owner,
+        "post-reset fresh topic",
+    );
+    thread::sleep(Duration::from_millis(50));
+    turn3_ready_to_poll.store(true, Ordering::SeqCst);
+
+    // Expect Turn 3 reply + `/reset` ack + Turn 4 (post-reset fresh topic) = 5 total outbox msgs.
+    let _ = wait_outbox(&layout, "cli", 5, Duration::from_secs(5));
+
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(k.join().expect("join").expect("ok"), KernelExit::Shutdown);
+
+    let s1 = steers_in_turn1.lock().expect("s1");
+    assert_eq!(
+        s1.len(),
+        1,
+        "owner steer must bypass external message: {s1:?}"
+    );
+    assert!(s1[0].contains("STOP urgent course correction"));
+
+    let s3 = steers_in_turn3.lock().expect("s3");
+    assert!(
+        s3.is_empty(),
+        "post-/reset owner message must NOT steer into pre-reset turn: {s3:?}"
+    );
+
+    let prompts = prompts_seen.lock().expect("prompts");
+    assert_eq!(prompts.len(), 4);
+    assert!(
+        prompts[1].contains("approve quote-trent-999"),
+        "external message must still run cleanly in FIFO order after Turn 1: {:?}",
+        prompts[1]
+    );
+    assert!(
+        prompts[3].contains("post-reset fresh topic"),
+        "post-reset message must run as a clean separate turn: {:?}",
+        prompts[3]
     );
     let _ = fs::remove_dir_all(layout.root());
 }

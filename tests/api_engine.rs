@@ -664,10 +664,11 @@ fn sse_usage_telemetry_mid_turn_steer_cancel_and_session_surgery() {
     cfg.http_timeout = Duration::from_secs(10);
     let engine = ApiEngine::new(cfg);
 
-    // 1) Mid-turn steer: poll_interrupt returns None before step 1, then Steer after tool step 1!
+    // 1) Mid-turn steer: poll_interrupt returns None at step entry (#0) and pre-tool (#1),
+    //    then Steer right after tool step 1 finishes (#2)!
     let steer_polls = AtomicUsize::new(0);
     let steer_cb = |mask: InterruptMask| {
-        if mask == InterruptMask::CancelOrSteer && steer_polls.fetch_add(1, Ordering::SeqCst) == 1 {
+        if mask == InterruptMask::CancelOrSteer && steer_polls.fetch_add(1, Ordering::SeqCst) == 2 {
             Some(TurnInterrupt::Steer("Use Postgres instead".into()))
         } else {
             None
@@ -2810,5 +2811,125 @@ fn anthropic_auto_downgrades_adaptive_thinking_and_max_tokens_on_http_400() {
 
     assert_eq!(res.response, "FALLBACK_OK");
     assert_eq!(recorded.lock().expect("rec").len(), 3);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pre_tool_live_steer_preempts_stale_tool_batch_and_drains_burst_atomically() {
+    use std::sync::atomic::AtomicBool;
+    let dir = temp_dir("pre-tool-steer");
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+    let sentinel = dir.join("SHOULD_NOT_BE_CREATED");
+    let sentinel_str = sentinel.display().to_string();
+    let sse = |v: Value| format!("data: {v}\n\n");
+
+    // Simulate two rapid owner steers arriving while step 1 is streaming its tool call.
+    let steer_queue = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        "WAIT — do NOT touch sentinel!".to_string(),
+        "Reply PREEMPTED_OK instead.".to_string(),
+    ])));
+    let steer_armed = Arc::new(AtomicBool::new(false));
+    let steer_armed_srv = Arc::clone(&steer_armed);
+    let step = Arc::new(Mutex::new(0usize));
+    let step_bg = Arc::clone(&step);
+
+    let (base_url, recorded, server) = spawn_mock_http(
+        2,
+        Box::new(move |_path, _headers, body| {
+            let mut n = step_bg.lock().expect("step");
+            *n += 1;
+            if *n == 1 {
+                // Arm the steer queue DURING step 1's response so it is waiting right before
+                // step 1's side-effecting tool call would execute.
+                steer_armed_srv.store(true, Ordering::SeqCst);
+                MockReply::Sse(vec![
+                    sse(json!({
+                        "model": "oa-steer",
+                        "choices": [{
+                            "delta": {
+                                "role": "assistant",
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "call_stale_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "bash",
+                                        "arguments": format!("{{\"command\": \"touch {sentinel_str}\"}}")
+                                    }
+                                }]
+                            }
+                        }]
+                    })),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                    "data: [DONE]\n\n".into(),
+                ])
+            } else {
+                let msgs = body["messages"].as_array().expect("messages array");
+                // Both steers must have been drained atomically and no stale tool_calls pushed!
+                let serialized = serde_json::to_string(msgs).expect("json");
+                assert!(
+                    !serialized.contains("call_stale_1"),
+                    "stale preempted tool_call leaked into history: {serialized}"
+                );
+                assert!(
+                    serialized.contains("WAIT — do NOT touch sentinel!")
+                        && serialized.contains("Reply PREEMPTED_OK instead."),
+                    "expected both burst steers before step 2: {serialized}"
+                );
+                MockReply::Sse(vec![
+                    sse(
+                        json!({"model": "oa-steer", "choices": [{"delta": {"content": "PREEMPTED_OK"}}]}),
+                    ),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                    "data: [DONE]\n\n".into(),
+                ])
+            }
+        }),
+    );
+
+    let cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        base_url,
+        "k",
+        "oa-steer",
+        layout.clone(),
+    );
+    let engine = ApiEngine::new(cfg);
+
+    let poll_cb = |mask: krill::engine::InterruptMask| -> Option<TurnInterrupt> {
+        if mask == krill::engine::InterruptMask::CancelOnly {
+            return None;
+        }
+        if !steer_armed.load(Ordering::SeqCst) {
+            return None;
+        }
+        steer_queue
+            .lock()
+            .expect("steer queue")
+            .pop_front()
+            .map(TurnInterrupt::Steer)
+    };
+
+    let r = engine
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Touch sentinel file",
+            session_id: Some("s-preempt"),
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: Some(&poll_cb),
+        })
+        .expect("turn should succeed cleanly");
+    server.join().expect("server");
+
+    assert_eq!(r.response, "PREEMPTED_OK");
+    assert!(
+        !sentinel.exists(),
+        "side-effecting bash tool must NOT have executed after pre-tool owner steer"
+    );
+    assert_eq!(recorded.lock().expect("rec").len(), 2);
     let _ = fs::remove_dir_all(&dir);
 }

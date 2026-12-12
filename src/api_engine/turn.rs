@@ -39,6 +39,7 @@ const BUDGET_SIGNAL_MIN_ELAPSED_SECS: u64 = 30;
 const BUDGET_SIGNAL_MIN_CTX_PCT: usize = 70;
 const WRAP_UP_GRACE: Duration = Duration::from_secs(20);
 const CANCEL_WATCH_POLL: Duration = Duration::from_millis(25);
+const MAX_STEERS_PER_POLL: usize = 32;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,16 +115,25 @@ impl<'a> TurnGovernor<'a> {
         if self.cancelled.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(cb) = self.poll_interrupt {
-            if let Some(sig) = cb(mask) {
-                match sig {
-                    TurnInterrupt::Cancel => self.cancelled.store(true, Ordering::Relaxed),
-                    TurnInterrupt::Steer(text) => self
-                        .pending_steers
-                        .lock()
-                        .expect("steer buffer lock poisoned")
-                        .push(text),
+        let Some(cb) = self.poll_interrupt else {
+            return;
+        };
+        let max_iters = match mask {
+            InterruptMask::CancelOnly => 1,
+            InterruptMask::CancelOrSteer => MAX_STEERS_PER_POLL,
+        };
+        for _ in 0..max_iters {
+            match cb(mask) {
+                None => break,
+                Some(TurnInterrupt::Cancel) => {
+                    self.cancelled.store(true, Ordering::Relaxed);
+                    break;
                 }
+                Some(TurnInterrupt::Steer(text)) => self
+                    .pending_steers
+                    .lock()
+                    .expect("steer buffer lock poisoned")
+                    .push(text),
             }
         }
     }
@@ -887,14 +897,24 @@ pub(super) fn run_unified_turn(
         max_tokens_retries = 0;
         reply_prefix.clear();
 
-        // Check for user cancel before spawning any side-effecting tools.
-        gov.poll_cancel_only();
+        // Check for user cancel OR urgent live steer before spawning any side-effecting tools.
+        // If an owner steer arrived while the model was thinking/streaming this tool call,
+        // preempt the stale tool batch cleanly (before pushing assistant_message) and re-plan!
+        gov.poll_all();
         if gov.is_cancelled() {
             return Ok((
                 "(turn cancelled)".to_string(),
                 state.served_model,
                 state.stats,
             ));
+        }
+        let pre_tool_steers = gov.take_steers();
+        if !pre_tool_steers.is_empty() {
+            for s in pre_tool_steers {
+                append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s);
+            }
+            rt.store.save_checkpoint(state.session_id, state.session);
+            continue;
         }
 
         // 6) Checkpoint assistant tool-call intent BEFORE running tools so crash/SIGKILL mid-tool

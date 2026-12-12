@@ -761,28 +761,45 @@ mod tests {
         );
         assert!(msgs[4]["content"][0].get("cache_control").is_none());
 
-        let trim_ant = trim_history_low_water(&mut msgs, 200, ApiProtocol::Anthropic);
+        let trim_ant = trim_history_low_water(&mut msgs, 200, ApiProtocol::Anthropic, None);
         assert_eq!(trim_ant.dropped_messages, 4);
         assert!(!trim_ant.pinned_root);
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0]["content"][0]["text"], "turn 2");
 
+        // Multi-turn history with a bloated prior-turn tool output MUST compact the bloated
+        // tool output FIRST so Turn 1's user instructions & assistant reply stay intact, with the
+        // archive path embedded inline rather than mutating `messages[0]`.
         let mut oa = vec![
-            json!({ "role": "user", "content": "u1" }),
+            json!({ "role": "user", "content": "u1_standing_rule" }),
             json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "c1" }] }),
             json!({ "role": "tool", "tool_call_id": "c1", "content": "x".repeat(5_000) }),
             json!({ "role": "assistant", "content": "a1" }),
             json!({ "role": "user", "content": "u2" }),
             json!({ "role": "assistant", "content": "a2" }),
         ];
-        let trim_oa = trim_history_low_water(&mut oa, 1_000, ApiProtocol::OpenAi);
-        assert_eq!(trim_oa.dropped_messages, 4);
-        assert!(!trim_oa.pinned_root);
+        let hint = PathBuf::from("/tmp/s1.archive.jsonl");
+        let trim_oa_compact =
+            trim_history_low_water(&mut oa, 1_200, ApiProtocol::OpenAi, Some(hint.as_path()));
+        assert_eq!(trim_oa_compact.compacted_outputs, 1);
+        assert_eq!(trim_oa_compact.dropped_messages, 0);
+        assert!(!trim_oa_compact.pinned_root);
+        assert_eq!(oa.len(), 6);
+        assert_eq!(oa[0]["content"], "u1_standing_rule");
+        assert!(oa[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("/tmp/s1.archive.jsonl"));
+
+        // When still over budget even after tool compaction, Stage 2 drops oldest prior turns cleanly.
+        let trim_oa_drop = trim_history_low_water(&mut oa, 200, ApiProtocol::OpenAi, None);
+        assert_eq!(trim_oa_drop.dropped_messages, 4);
+        assert!(!trim_oa_drop.pinned_root);
         assert_eq!(oa.len(), 2);
         assert_eq!(oa[0]["content"], "u2");
 
         // Latest tiny turn is never dropped even if it alone exceeds the budget.
-        let trim_latest = trim_history_low_water(&mut oa, 10, ApiProtocol::OpenAi);
+        let trim_latest = trim_history_low_water(&mut oa, 10, ApiProtocol::OpenAi, None);
         assert!(!trim_latest.did_work());
         assert_eq!(oa.len(), 2);
 
@@ -801,7 +818,7 @@ mod tests {
                 "content": format!("HEAD_{i}_{}_TAIL_{i}", "M".repeat(3_500)),
             }));
         }
-        let trim_cmp = trim_history_low_water(&mut big_tools, 15_000, ApiProtocol::OpenAi);
+        let trim_cmp = trim_history_low_water(&mut big_tools, 15_000, ApiProtocol::OpenAi, None);
         assert!(trim_cmp.compacted_outputs >= 2);
         assert_eq!(trim_cmp.dropped_messages, 0);
         assert_eq!(big_tools.len(), 11);
@@ -837,7 +854,8 @@ mod tests {
             "role": "user",
             "content": "[harness] 2 tool step(s) left before wrap-up"
         }));
-        let trim_single = trim_history_low_water(&mut long_single, 2_500, ApiProtocol::OpenAi);
+        let trim_single =
+            trim_history_low_water(&mut long_single, 2_500, ApiProtocol::OpenAi, None);
         assert!(trim_single.pinned_root);
         assert!(trim_single.dropped_messages > 0);
         assert_eq!(long_single[0]["content"], "ROOT_TASK_PROMPT");

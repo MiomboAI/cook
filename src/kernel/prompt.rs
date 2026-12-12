@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-const MAX_HOT_MEMORY_CHARS: usize = 8_000;
+const MAX_HOT_MEMORY_CHARS: usize = 12_000;
+const HOT_MEMORY_HEAD_CHARS: usize = 5_500;
+const HOT_MEMORY_TAIL_CHARS: usize = 6_500;
 const MAX_AGENTS_MD_CHARS: usize = 8_000;
 const PROMPT_CACHE_TTL: Duration = Duration::from_secs(2);
 
@@ -132,21 +134,13 @@ pub(super) fn assemble_system_prompt(
     if let Ok(hot_cache) = fs::read_to_string(layout.memory_cache_path()) {
         let trimmed = hot_cache.trim();
         if !trimmed.is_empty() {
-            let mut body = String::new();
-            let mut truncated = false;
-            for (idx, ch) in trimmed.chars().enumerate() {
-                if idx >= MAX_HOT_MEMORY_CHARS {
-                    truncated = true;
-                    break;
-                }
-                body.push(ch);
-            }
-            let suffix = if truncated {
-                "\n…(truncated; keep memory.md concise and query state/memory/events.jsonl for detail)"
-            } else {
-                ""
-            };
-            sys_sections.push(format!("[L0 Hot Memory Cache (memory.md)]\n{body}{suffix}"));
+            let rendered = format_hot_memory_window(
+                trimmed,
+                MAX_HOT_MEMORY_CHARS,
+                HOT_MEMORY_HEAD_CHARS,
+                HOT_MEMORY_TAIL_CHARS,
+            );
+            sys_sections.push(format!("[L0 Hot Memory Cache (memory.md)]\n{rendered}"));
         }
     }
     if let Some(skills_idx) = discover_skills_index(layout, workdir) {
@@ -156,6 +150,51 @@ pub(super) fn assemble_system_prompt(
         sys_sections.push(mcps_idx);
     }
     sys_sections.join("\n\n")
+}
+
+/// Render `memory.md` preserving BOTH the top (foundational standing rules) and the bottom
+/// (newest appended updates/supersessions) when it exceeds `max_chars`, snapping to newline
+/// boundaries when available so neither early rules nor recent policy overrides disappear.
+fn format_hot_memory_window(
+    trimmed: &str,
+    max_chars: usize,
+    head_chars: usize,
+    tail_chars: usize,
+) -> String {
+    let total_chars = trimmed.chars().count();
+    if total_chars <= max_chars {
+        return trimmed.to_string();
+    }
+    let head_keep = head_chars.min(max_chars / 2);
+    let tail_keep = tail_chars.min(max_chars.saturating_sub(head_keep));
+    let head_byte = trimmed
+        .char_indices()
+        .nth(head_keep)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    let tail_start_char = total_chars.saturating_sub(tail_keep);
+    let tail_byte = trimmed
+        .char_indices()
+        .nth(tail_start_char)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    if tail_byte <= head_byte {
+        return trimmed.to_string();
+    }
+    let head_raw = &trimmed[..head_byte];
+    let head = head_raw
+        .rfind('\n')
+        .filter(|&nl| nl >= head_raw.len() / 2)
+        .map_or(head_raw, |nl| &head_raw[..nl]);
+    let tail_raw = &trimmed[tail_byte..];
+    let tail = tail_raw
+        .find('\n')
+        .filter(|&nl| nl <= tail_raw.len() / 2)
+        .map_or(tail_raw, |nl| &tail_raw[nl + 1..]);
+    let omitted = total_chars
+        .saturating_sub(head.chars().count())
+        .saturating_sub(tail.chars().count());
+    format!(
+        "{head}\n\n…(omitted ~{omitted} middle chars of memory.md; read full file or compact older logs; full history in state/memory/events.jsonl)…\n\n{tail}"
+    )
 }
 
 /// Render an authoritative, cache-stable, secret-safe `[Runtime]` block from live kernel metadata.
@@ -896,5 +935,23 @@ mod tests {
         assert!(discover_agents_md_section(&layout, &work_dir, &api_info).is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_memory_window_preserves_both_top_rules_and_newest_appended_updates() {
+        let short = "# Memory\n- Rule 1\n- Rule 2";
+        assert_eq!(format_hot_memory_window(short, 1_000, 450, 550), short);
+
+        let head = "# Standing Rules\n- FOUNDATIONAL_RULE_ALPHA\n";
+        let middle = (0..120)
+            .map(|i| format!("- Day {i:03}: routine historical log entry number {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tail = "\n# Latest Supersession\n- NEWEST_POLICY_OMEGA_SUPERSEDES_ALL";
+        let full = format!("{head}{middle}{tail}");
+        let rendered = format_hot_memory_window(&full, 1_200, 500, 700);
+        assert!(rendered.contains("FOUNDATIONAL_RULE_ALPHA"));
+        assert!(rendered.contains("NEWEST_POLICY_OMEGA_SUPERSEDES_ALL"));
+        assert!(rendered.contains("omitted ~"));
     }
 }

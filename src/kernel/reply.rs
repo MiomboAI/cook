@@ -21,8 +21,13 @@ pub(super) fn is_transient_rate_limit(err: &Error) -> bool {
     if lower.contains("cancelled")
         || lower.contains("quota")
         || lower.contains("weekly")
+        || lower.contains("1-month")
+        || lower.contains("token-plan")
         || lower.contains("billing")
         || lower.contains("insufficient")
+        || lower.contains("使用上限")
+        || lower.contains("限额")
+        || lower.contains("\"code\":\"1310\"")
     {
         return false;
     }
@@ -77,6 +82,8 @@ pub(super) fn is_failover_eligible(err: &Error) -> bool {
         || low.contains("invalid api key")
         || low.contains("authentication")
         || low.contains("overloaded")
+        || low.contains("使用上限")
+        || low.contains("限额")
 }
 
 /// Detect external CLI failures caused by an expired, missing, or wrong-project session ID so
@@ -311,12 +318,20 @@ mod tests {
             "You've reached your weekly usage limit",
             "Not signed in. Run login",
             "insufficient_balance",
+            "pi error: 429: {\"code\":\"1310\",\"message\":\"您已达到每周/每月使用上限\"}",
+            "pi error: 429 Your token-plan 1-month quota has been exhausted.",
         ] {
             assert!(
                 is_failover_eligible(&Error::msg(eligible)),
                 "expected failover eligible for {eligible:?}"
             );
         }
+        assert!(!is_transient_rate_limit(&Error::msg(
+            "pi error: 429: {\"code\":\"1310\",\"message\":\"您已达到每周/每月使用上限\"}"
+        )));
+        assert!(!is_transient_rate_limit(&Error::msg(
+            "pi error: 429 Your token-plan 1-month quota has been exhausted."
+        )));
         assert!(!is_failover_eligible(&Error::cancelled("user cancel")));
         assert!(!is_failover_eligible(&Error::msg(
             "bash exit code 1: file not found"

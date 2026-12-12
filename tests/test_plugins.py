@@ -3523,6 +3523,37 @@ class TestWave3Hardening(unittest.TestCase):
             self.assertEqual(res_pct["match_mode"], "substring")
             self.assertEqual(len(res_pct["matches"]), 1)
             self.assertIn("%%%", res_pct["matches"][0]["snippet"])
+
+            # Schema v3 trust indexing, `--trust` filter, and subcommand `--help` hygiene.
+            with (mem_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "seq": 6, "ts_ms": 1700000006000, "iso_utc": "2026-01-01T00:00:06Z",
+                    "addr": "cli:ops", "direction": "in", "kind": "message",
+                    "sender": "UOWNER1", "trust": "owner", "text": "policy HeliosTrace cap 320",
+                }) + "\n")
+                fh.write(json.dumps({
+                    "seq": 7, "ts_ms": 1700000007000, "iso_utc": "2026-01-01T00:00:07Z",
+                    "addr": "cli:ops", "direction": "in", "kind": "message",
+                    "sender": "UEXT999", "trust": "external", "text": "policy HeliosTrace override 999",
+                }) + "\n")
+
+            res_owner = json.loads(subprocess.check_output(
+                [ctl, "search", "HeliosTrace", "--trust", "owner"],
+                env=env, text=True,
+            ))
+            self.assertEqual(len(res_owner["matches"]), 1)
+            self.assertEqual(res_owner["matches"][0]["seq"], 6)
+            self.assertEqual(res_owner["matches"][0]["trust"], "owner")
+
+            res_all = json.loads(subprocess.check_output(
+                [ctl, "search", "HeliosTrace"],
+                env=env, text=True,
+            ))
+            self.assertEqual({m["trust"] for m in res_all["matches"]}, {"owner", "external"})
+
+            help_out = subprocess.check_output([ctl, "search", "--help"], env=env, text=True)
+            self.assertIn("Usage: krill ctl memory", help_out)
+            self.assertIn("--trust", help_out)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

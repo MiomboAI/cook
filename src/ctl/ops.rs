@@ -4,9 +4,9 @@ use super::{default_addr, next_flag_value};
 use crate::boot::promote_binary;
 use crate::error::{Error, Result};
 use crate::store::{
-    discover_plugins, discover_tool_plugins, is_pid_alive, is_safe_identifier, next_id, now_ms,
-    signal_pgid, write_json_atomic, Address, Event, EventKind, InboxSpool, Layout, PluginInfo,
-    PluginKind, TimerStore, TrustTier,
+    discover_plugins, discover_tool_plugins, is_executable_file, is_pid_alive, is_safe_identifier,
+    next_id, now_ms, signal_pgid, write_json_atomic, Address, Event, EventKind, InboxSpool, Layout,
+    PluginInfo, PluginKind, TimerStore, TrustTier,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -708,5 +708,61 @@ fn validate_workspace_configs(layout: &Layout, plugins: &[PluginInfo]) -> Vec<Va
             })),
         }
     }
+    validate_configured_engine_binaries(layout, plugins, &mut errors);
     errors
+}
+
+/// Verify that any explicitly configured CLI engine (`KRILL_ENGINE` / `KRILL_FALLBACK_ENGINE`)
+/// resolves to an existing executable binary (catching stale `*_BIN` paths before live turns fail).
+fn validate_configured_engine_binaries(
+    layout: &Layout,
+    plugins: &[PluginInfo],
+    errors: &mut Vec<Value>,
+) {
+    for env_key in ["KRILL_ENGINE", "KRILL_FALLBACK_ENGINE"] {
+        let Some(eng_name) = layout.resolve_env(&[env_key]) else {
+            continue;
+        };
+        let eng_low = eng_name.trim().to_ascii_lowercase();
+        if eng_low.is_empty() || matches!(eng_low.as_str(), "mock" | "openai" | "anthropic") {
+            continue;
+        }
+        let Some(plugin) = plugins.iter().find(|p| {
+            p.name.eq_ignore_ascii_case(&eng_low)
+                && p.manifest.get("kind").and_then(Value::as_str) == Some("engine")
+        }) else {
+            continue;
+        };
+        let prefix = plugin.name.to_ascii_uppercase().replace('-', "_");
+        let bin_env = format!("{prefix}_BIN");
+        let Some(binary) = layout.resolve_env(&[bin_env.as_str()]).or_else(|| {
+            plugin
+                .manifest
+                .get("binary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        }) else {
+            continue;
+        };
+        if !binary_is_executable(&binary) {
+            errors.push(json!({
+                "file": layout.env_path(),
+                "error": format!(
+                    "configured {env_key} `{}` binary `{binary}` not found or not executable",
+                    plugin.name
+                ),
+            }));
+        }
+    }
+}
+
+fn binary_is_executable(bin: &str) -> bool {
+    if bin.contains('/') {
+        return is_executable_file(Path::new(bin));
+    }
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| is_executable_file(&dir.join(bin)))
+    })
 }

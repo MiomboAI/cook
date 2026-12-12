@@ -651,6 +651,12 @@ fn parse_timer_filename_ts(path: &Path) -> Option<u64> {
     prefix.parse::<u64>().ok()
 }
 
+/// Maximum tail window scanned when loading recent thread history across session rollovers.
+const RECENT_ADDR_TAIL_BYTES: u64 = 256 * 1024;
+/// Canonical outbound reply written on explicit user `/reset` (marks a clean-slate boundary).
+pub const EXPLICIT_RESET_REPLY: &str =
+    "Session reset. Your next message starts a fresh conversation.";
+
 /// Direction of an immutable L2 [`MemoryRecord`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -843,6 +849,88 @@ impl EventLog {
         }
         guard.next_seq = seq + 1;
         Ok(seq)
+    }
+
+    /// Read up to `max_records` recent records for `addr` by scanning backward from EOF in bounded
+    /// memory (`<= 256 KiB`), returning them in chronological order.
+    ///
+    /// Stops immediately at any explicit user `/reset` boundary so manual `/reset` always starts a
+    /// genuine clean slate, while programmatic `ctl session reset`, engine switches, stale CLI
+    /// session recovery, and 1-hop failover carry seamless thread continuity.
+    #[must_use]
+    pub fn recent_for_addr(
+        &self,
+        addr: &Address,
+        max_records: usize,
+        exclude_seq: Option<u64>,
+    ) -> Vec<MemoryRecord> {
+        if max_records == 0 {
+            return Vec::new();
+        }
+        let Ok(mut file) = File::open(&self.path) else {
+            return Vec::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        let len = meta.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let start = len.saturating_sub(RECENT_ADDR_TAIL_BYTES);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return Vec::new();
+        }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let slice = if start > 0 {
+            match text.find('\n') {
+                Some(idx) => &text[idx + 1..],
+                None => return Vec::new(),
+            }
+        } else {
+            text.as_ref()
+        };
+
+        let mut collected = Vec::with_capacity(max_records.min(16));
+        for raw_line in slice.lines().rev() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(rec) = serde_json::from_str::<MemoryRecord>(trimmed) else {
+                continue;
+            };
+            if rec.addr != *addr {
+                continue;
+            }
+            if exclude_seq == Some(rec.seq) {
+                continue;
+            }
+            let body = rec.text.trim();
+            if (rec.direction == LogDirection::In && body.eq_ignore_ascii_case("/reset"))
+                || (rec.direction == LogDirection::Out && body == EXPLICIT_RESET_REPLY)
+            {
+                break;
+            }
+            if rec.kind == EventKind::Signal && rec.sender == "heartbeat" {
+                continue;
+            }
+            if rec.direction == LogDirection::Out
+                && (body.is_empty() || body.starts_with("(turn failed:"))
+            {
+                continue;
+            }
+            collected.push(rec);
+            if collected.len() >= max_records {
+                break;
+            }
+        }
+        collected.reverse();
+        collected
     }
 }
 

@@ -11,8 +11,8 @@ use krill::error::{Error, Result};
 use krill::kernel::{run_kernel, run_kernel_with_fallback, KernelExit, EXIT_RELOAD};
 use krill::store::{
     build_path_with_shim, create_private_dirs, discover_plugins, discover_tool_plugins,
-    find_plugin, find_tool_plugin, next_id, now_ms, parse_env_file, Address, Event, EventKind,
-    InboxSpool, Layout, Outbound, PluginKind, KRILL_ENV_FRESH_VAR,
+    find_plugin, find_tool_plugin, is_executable_file, next_id, now_ms, parse_env_file, Address,
+    Event, EventKind, InboxSpool, Layout, Outbound, PluginKind, KRILL_ENV_FRESH_VAR,
 };
 use serde_json::json;
 use std::fs;
@@ -95,7 +95,32 @@ fn dispatch(layout: &Layout, args: &[String]) -> Result<ExitCode> {
             let stop = register_signals()?;
             match run_kernel_with_fallback(layout.clone(), engine, fallback, stop)? {
                 KernelExit::Shutdown => Ok(ExitCode::SUCCESS),
-                KernelExit::Reload => Ok(ExitCode::from(u8::try_from(EXIT_RELOAD).unwrap_or(75))),
+                KernelExit::Reload => {
+                    if std::env::var(KRILL_ENV_FRESH_VAR).as_deref() == Ok("1") {
+                        Ok(ExitCode::from(u8::try_from(EXIT_RELOAD).unwrap_or(75)))
+                    } else {
+                        // Standalone `krill kernel` (unsupervised by `krill boot`): re-exec in place
+                        // so `krill ctl reload` reloads `.env`/`bin/current` live without killing it.
+                        let current = layout.current_bin();
+                        let target = is_executable_file(&current)
+                            .then_some(current)
+                            .or_else(|| std::env::current_exe().ok())
+                            .unwrap_or_else(|| PathBuf::from("krill"));
+                        eprintln!(
+                            "kernel: standalone reload requested; re-execing {}",
+                            target.display()
+                        );
+                        let mut cmd = Command::new(&target);
+                        cmd.arg("kernel").args(rest);
+                        for (k, v) in parse_env_file(&layout.env_path()) {
+                            if k != KRILL_ENV_FRESH_VAR {
+                                cmd.env(k, v);
+                            }
+                        }
+                        let err = cmd.exec();
+                        Err(Error::io(format!("re-execing {}", target.display()), err))
+                    }
+                }
             }
         }
         "ctl" => {

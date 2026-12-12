@@ -23,8 +23,8 @@ pub use self::plugins::{
 };
 pub use self::spools::{
     EventLog, InboxSpool, LogDirection, MemoryRecord, NewMemoryEntry, OutboxSpool, SpooledEvent,
-    ThreadRecord, ThreadStore, TimerEntry, TimerStore, MAX_PENDING_TIMERS, MAX_TIMER_DELAY_SECS,
-    MAX_TIMER_PROMPT_CHARS,
+    ThreadRecord, ThreadStore, TimerEntry, TimerStore, EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS,
+    MAX_TIMER_DELAY_SECS, MAX_TIMER_PROMPT_CHARS,
 };
 
 use crate::error::{Error, Result};

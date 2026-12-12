@@ -543,3 +543,119 @@ fn layer0_reloads_dotenv_edits_and_deletions_live_on_daemon_restart() {
     drop(_guard);
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_reloads_in_place() {
+    let layout = temp_layout("engine-bin-and-reload");
+    let bin = agent_bin();
+    let eng_dir = layout.root().join("plugins").join("engines").join("mycli");
+    create_private_dirs(&eng_dir).expect("mkdir engine plugin");
+    fs::write(
+        eng_dir.join("plugin.json"),
+        r#"{"name":"mycli","kind":"engine","binary":"mycli","runtime":"python3"}"#,
+    )
+    .expect("manifest");
+    let run_script = eng_dir.join("run");
+    fs::write(&run_script, "#!/usr/bin/env python3\nprint('ok')\n").expect("run");
+    fs::set_permissions(&run_script, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    // 1. Stale MYCLI_BIN in `.env` -> `krill ctl check` must catch it proactively!
+    fs::write(
+        layout.env_path(),
+        "KRILL_ENGINE=mycli\nMYCLI_BIN=/nonexistent/path/to/mycli\n",
+    )
+    .expect("write bad .env");
+    let bad = Command::new(&bin)
+        .args(["ctl", "check"])
+        .env("KRILL_ROOT", layout.root())
+        .env_remove("KRILL_ENGINE")
+        .env_remove("MYCLI_BIN")
+        .output()
+        .expect("bad ctl check");
+    assert!(!bad.status.success());
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        bad_err.contains("/nonexistent/path/to/mycli") && bad_err.contains("not found"),
+        "expected stale binary error, got: {bad_err}"
+    );
+
+    // 2. Point MYCLI_BIN to a real executable -> `krill ctl check` passes!
+    let fake_cli = layout.root().join("fake-mycli");
+    fs::write(&fake_cli, "#!/bin/sh\necho ok\n").expect("fake cli");
+    fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+    fs::write(
+        layout.env_path(),
+        format!("KRILL_ENGINE=mycli\nMYCLI_BIN={}\n", fake_cli.display()),
+    )
+    .expect("write good .env");
+    let good = Command::new(&bin)
+        .args(["ctl", "check"])
+        .env("KRILL_ROOT", layout.root())
+        .env_remove("KRILL_ENGINE")
+        .env_remove("MYCLI_BIN")
+        .output()
+        .expect("good ctl check");
+    assert!(
+        good.status.success(),
+        "expected healthy ctl check, stderr={}",
+        String::from_utf8_lossy(&good.stderr)
+    );
+
+    // 3. Standalone `krill kernel --mock` survives `krill ctl reload` via in-place re-exec!
+    let mut k_child = Command::new(&bin)
+        .args(["kernel", "--mock"])
+        .env("KRILL_ROOT", layout.root())
+        .env_remove("KRILL_ENV_FRESH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn standalone kernel");
+    let orig_pid = k_child.id();
+    let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
+    let before_ready = fs::read_to_string(layout.ready_path()).expect("ready before");
+
+    // Mutate `.env` before reloading to verify standalone re-exec picks up `.env` edits live.
+    fs::write(
+        layout.env_path(),
+        format!(
+            "KRILL_NAME=reloaded-agent\nKRILL_ENGINE=mycli\nMYCLI_BIN={}\n",
+            fake_cli.display()
+        ),
+    )
+    .expect("update .env");
+
+    let reload = Command::new(&bin)
+        .args(["ctl", "reload"])
+        .env("KRILL_ROOT", layout.root())
+        .output()
+        .expect("ctl reload");
+    assert!(reload.status.success());
+
+    // Wait for `run/ready` to be rewritten with a newer `started_ms` and the updated `KRILL_NAME`!
+    let dl = Instant::now() + Duration::from_secs(6);
+    let mut reloaded = false;
+    while Instant::now() < dl {
+        if let Ok(after_ready) = fs::read_to_string(layout.ready_path()) {
+            if after_ready != before_ready && after_ready.contains("reloaded-agent") {
+                reloaded = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(
+        reloaded,
+        "expected standalone kernel to re-exec and pick up .env edits live"
+    );
+    assert_eq!(
+        k_child.try_wait().expect("try_wait"),
+        None,
+        "standalone kernel must still be alive"
+    );
+    assert_eq!(k_child.id(), orig_pid);
+
+    let _ = k_child.kill();
+    let _ = k_child.wait();
+    let _ = fs::remove_dir_all(layout.root());
+}

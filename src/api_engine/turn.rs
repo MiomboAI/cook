@@ -530,8 +530,13 @@ impl TurnRuntime<'_> {
     /// Keep history within `max_chars` using layered 70% low-water-mark compaction/trimming +
     /// lossless `.archive.jsonl` archival. Returns `true` if any messages were trimmed or compacted.
     fn enforce_context_budget(&self, state: &mut TurnState<'_>, max_chars: usize) -> bool {
-        let trim =
-            trim_history_low_water(&mut state.session.messages, max_chars, self.cfg.protocol);
+        let archive_hint = self.store.archive_path(state.session_id);
+        let trim = trim_history_low_water(
+            &mut state.session.messages,
+            max_chars,
+            self.cfg.protocol,
+            Some(archive_hint.as_path()),
+        );
         if !trim.did_work() {
             return false;
         }
@@ -555,23 +560,28 @@ impl TurnRuntime<'_> {
                 .saturating_sub(removed_before)
                 .min(state.session.messages.len());
         }
-        let note = format_trim_note(&TrimReport {
-            dropped_messages: trim.dropped_messages,
-            compacted_outputs: trim.compacted_outputs,
-            saved_chars: trim.saved_chars,
-            archive_path,
-        });
-        let (insert_idx, added) = insert_trim_notice(
-            &mut state.session.messages,
-            self.cfg.protocol,
-            &note,
-            trim.pinned_root,
-        );
-        if added > 0 && insert_idx <= state.active_turn_start {
-            state.active_turn_start = state
-                .active_turn_start
-                .saturating_add(added)
-                .min(state.session.messages.len());
+        // Only insert a synthetic boundary notice when messages were actually dropped; in-place
+        // tool-output compaction already marks each compacted tool result inline with its archive
+        // path, leaving `messages[0]` untouched for KV-cache reuse and strict role alternation.
+        if trim.dropped_messages > 0 {
+            let note = format_trim_note(&TrimReport {
+                dropped_messages: trim.dropped_messages,
+                compacted_outputs: trim.compacted_outputs,
+                saved_chars: trim.saved_chars,
+                archive_path,
+            });
+            let (insert_idx, added) = insert_trim_notice(
+                &mut state.session.messages,
+                self.cfg.protocol,
+                &note,
+                trim.pinned_root,
+            );
+            if added > 0 && insert_idx <= state.active_turn_start {
+                state.active_turn_start = state
+                    .active_turn_start
+                    .saturating_add(added)
+                    .min(state.session.messages.len());
+            }
         }
         self.store.save_checkpoint(state.session_id, state.session);
         true

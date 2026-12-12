@@ -6,8 +6,8 @@
 //!   with zero-clone `peek` for metadata checks
 //! - Corrupt session backup (`<id>.json.corrupt-<ts>`) instead of silent overwrite
 //! - Automatic unpaired tool-call repair on load preserving strict Anthropic role alternation
-//! - Layered 70% low-water-mark context budgeting (drop prior turns -> compact large older tool
-//!   outputs -> drop oldest step groups keeping root prompt pinned) with `.archive.jsonl` archival
+//! - Layered 70% low-water-mark context budgeting (compact large older tool outputs -> drop
+//!   prior turns -> drop oldest step groups keeping root prompt pinned) with `.archive.jsonl` archival
 //! - Periodic TTL cleanup for orphaned `cmd-*.out` tool spool files
 //! - Exact provider-aware token/cache telemetry ([`TokenAccounting::Inclusive`] vs
 //!   [`TokenAccounting::Exclusive`])
@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -528,12 +528,12 @@ pub(super) struct TrimOutcome {
     pub(super) compacted_outputs: usize,
     /// Total character savings across both drops and in-place compactions.
     pub(super) saved_chars: usize,
-    /// Number of messages removed from the very front of `messages` (Stage 1 prior turns).
+    /// Number of messages removed from the very front of `messages` (Stage 2 prior turns).
     pub(super) front_dropped: usize,
-    /// Start index and count of messages removed inside Stage 2 (after `front_dropped` was drained).
+    /// Start index and count of messages removed inside Stage 3 (after `front_dropped` was drained).
     pub(super) inner_cut_start: usize,
     pub(super) inner_dropped: usize,
-    /// True when intra-turn trimming ran while keeping `messages[0]` (the root prompt) pinned.
+    /// True when Stage 3 intra-turn trimming ran while keeping `messages[0]` (the root prompt) pinned.
     pub(super) pinned_root: bool,
 }
 
@@ -544,7 +544,7 @@ impl TrimOutcome {
 }
 
 /// Compact a single large string (`> COMPACT_TOOL_OUTPUT_THRESHOLD_CHARS`) to head + tail summary.
-fn compact_tool_text(s: &str) -> Option<(String, usize)> {
+fn compact_tool_text(s: &str, archive_hint: Option<&Path>) -> Option<(String, usize)> {
     if s.len() <= COMPACT_TOOL_OUTPUT_THRESHOLD_CHARS {
         return None;
     }
@@ -554,12 +554,16 @@ fn compact_tool_text(s: &str) -> Option<(String, usize)> {
         return None;
     }
     let omitted = tail_start.saturating_sub(head_end);
-    let compact = format!(
-        "{}\n…[compacted ~{} chars from earlier tool output; full copy in session archive]…\n{}",
-        &s[..head_end],
-        omitted,
-        &s[tail_start..]
-    );
+    let marker = match archive_hint {
+        Some(path) => format!(
+            "…[compacted ~{omitted} chars from earlier tool output; full copy archived at {}]…",
+            path.display()
+        ),
+        None => format!(
+            "…[compacted ~{omitted} chars from earlier tool output; full copy in session archive]…"
+        ),
+    };
+    let compact = format!("{}\n{marker}\n{}", &s[..head_end], &s[tail_start..]);
     if compact.len() >= s.len() {
         return None;
     }
@@ -567,22 +571,33 @@ fn compact_tool_text(s: &str) -> Option<(String, usize)> {
     Some((compact, saved))
 }
 
-/// Stage 1.5: compact large older tool outputs in-place (preserving the last 3 assistant step
-/// groups untouched) so long single-turn trajectories keep command history instead of amnesia.
+/// Stage 1: compact large older tool outputs (`> 2,000` chars) in-place across all completed
+/// prior turns (`< last_turn_start`) and older intra-turn steps outside the last 3 assistant
+/// step groups so earlier user instructions & decisions survive long tool-heavy horizons.
 fn compact_older_tool_outputs(
     messages: &mut [Value],
     protocol: ApiProtocol,
     mut rem_chars: usize,
     target_chars: usize,
+    archive_hint: Option<&Path>,
     out: &mut TrimOutcome,
 ) -> usize {
+    let last_turn_start = (0..messages.len())
+        .rev()
+        .find(|&i| is_clean_turn_start(&messages[i], protocol))
+        .unwrap_or(0);
     let asst_starts: Vec<usize> = (0..messages.len())
         .filter(|&i| messages[i].get("role").and_then(Value::as_str) == Some("assistant"))
         .collect();
-    if asst_starts.len() <= KEEP_RECENT_UNCOMPACTED_STEPS {
+    let recent_asst_cutoff = if asst_starts.len() > KEEP_RECENT_UNCOMPACTED_STEPS {
+        asst_starts[asst_starts.len() - KEEP_RECENT_UNCOMPACTED_STEPS]
+    } else {
+        0
+    };
+    let cutoff = last_turn_start.max(recent_asst_cutoff);
+    if cutoff == 0 {
         return rem_chars;
     }
-    let cutoff = asst_starts[asst_starts.len() - KEEP_RECENT_UNCOMPACTED_STEPS];
 
     for msg in &mut messages[..cutoff] {
         if rem_chars <= target_chars {
@@ -596,7 +611,7 @@ fn compact_older_tool_outputs(
                 let Some(orig_text) = msg.get("content").and_then(Value::as_str) else {
                     continue;
                 };
-                if let Some((compact, saved)) = compact_tool_text(orig_text) {
+                if let Some((compact, saved)) = compact_tool_text(orig_text, archive_hint) {
                     out.archived.push(msg.clone());
                     if let Some(obj) = msg.as_object_mut() {
                         obj.insert("content".into(), Value::String(compact));
@@ -619,7 +634,9 @@ fn compact_older_tool_outputs(
                             continue;
                         }
                         if let Some(orig_text) = blk.get("content").and_then(Value::as_str) {
-                            if let Some((compact, saved)) = compact_tool_text(orig_text) {
+                            if let Some((compact, saved)) =
+                                compact_tool_text(orig_text, archive_hint)
+                            {
                                 if let Some(obj) = blk.as_object_mut() {
                                     obj.insert("content".into(), Value::String(compact));
                                 }
@@ -642,58 +659,67 @@ fn compact_older_tool_outputs(
 }
 
 /// Layered 70% low-water-mark context budgeting:
-/// 1. Drop oldest complete prior user turns down to 70% target.
-/// 2. If a single active turn still exceeds `max_chars`, compact large older tool outputs
-///    (`> 2,000` chars) outside the last 3 assistant steps before dropping whole steps.
-/// 3. If still above `max_chars`, pin `messages[0]` (the root prompt) and drop the oldest
-///    complete assistant+tool step groups down to the 70% target (keeping at least the last 2).
+/// 1. Compact large older tool outputs (`> 2,000` chars) across completed prior turns and older
+///    intra-turn steps outside the last 3 assistant steps BEFORE dropping any user turns.
+/// 2. If still above `max_chars`, drop oldest complete prior user turns down to 70% target.
+/// 3. If a single active turn still exceeds `max_chars`, pin `messages[0]` (the root prompt) and
+///    drop the oldest complete assistant+tool step groups down to the 70% target (keeping at least
+///    the last 2).
 ///
 /// Never splits an active tool pair or drops the opening user task prompt of the active turn.
 pub(super) fn trim_history_low_water(
     messages: &mut Vec<Value>,
     max_chars: usize,
     protocol: ApiProtocol,
+    archive_hint: Option<&Path>,
 ) -> TrimOutcome {
     let mut out = TrimOutcome::default();
-    let sizes: Vec<usize> = messages.iter().map(message_char_len).collect();
-    let total_chars: usize = sizes.iter().sum();
+    let total_chars: usize = messages.iter().map(message_char_len).sum();
     if total_chars <= max_chars {
         return out;
     }
 
     let target_chars = (max_chars.saturating_mul(TRIM_LOW_WATER_NUM) / TRIM_LOW_WATER_DEN).max(1);
-    let mut remaining_chars = total_chars;
 
-    // Stage 1: drop oldest complete prior user turns.
-    let mut start: usize = 0;
-    while remaining_chars > target_chars {
-        let Some(next_start) = ((start + 1)..messages.len())
-            .find(|&idx| is_clean_turn_start(&messages[idx], protocol))
-        else {
-            break;
-        };
-        let dropped_slice: usize = sizes[start..next_start].iter().sum();
-        remaining_chars = remaining_chars.saturating_sub(dropped_slice);
-        start = next_start;
-    }
-    if start > 0 && start < messages.len() {
-        out.saved_chars += sizes[..start].iter().sum::<usize>();
-        out.front_dropped = start;
-        out.dropped_messages += start;
-        out.archived.extend(messages.drain(0..start));
-    }
+    // Stage 1: compact bloated older tool outputs FIRST so early user rules & decisions survive!
+    let mut cur_total = if messages.len() > 2 {
+        compact_older_tool_outputs(
+            messages,
+            protocol,
+            total_chars,
+            target_chars,
+            archive_hint,
+            &mut out,
+        )
+    } else {
+        total_chars
+    };
 
-    // Stage 1.5: compact large older tool outputs in-place before dropping whole step groups.
-    let mut cur_total: usize = messages.iter().map(message_char_len).sum();
-    if cur_total > max_chars && messages.len() > 4 {
-        cur_total =
-            compact_older_tool_outputs(messages, protocol, cur_total, target_chars, &mut out);
-        if out.compacted_outputs > 0 && is_clean_turn_start(&messages[0], protocol) {
-            out.pinned_root = true;
+    // Stage 2: only if still over `max_chars` after tool compaction, drop oldest complete prior turns.
+    if cur_total > max_chars {
+        let sizes: Vec<usize> = messages.iter().map(message_char_len).collect();
+        let mut remaining_chars = cur_total;
+        let mut start: usize = 0;
+        while remaining_chars > target_chars {
+            let Some(next_start) = ((start + 1)..messages.len())
+                .find(|&idx| is_clean_turn_start(&messages[idx], protocol))
+            else {
+                break;
+            };
+            let dropped_slice: usize = sizes[start..next_start].iter().sum();
+            remaining_chars = remaining_chars.saturating_sub(dropped_slice);
+            start = next_start;
+        }
+        if start > 0 && start < messages.len() {
+            out.saved_chars += sizes[..start].iter().sum::<usize>();
+            out.front_dropped = start;
+            out.dropped_messages += start;
+            out.archived.extend(messages.drain(0..start));
+            cur_total = remaining_chars;
         }
     }
 
-    // Stage 2: if a single active turn STILL exceeds `max_chars`, pin `messages[0]` (the user
+    // Stage 3: if a single active turn STILL exceeds `max_chars`, pin `messages[0]` (the user
     // prompt) and drop the oldest complete assistant+tool step groups down to the 70% target,
     // always preserving at least the last 2 assistant step groups.
     if cur_total > max_chars && messages.len() > 4 {

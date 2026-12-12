@@ -2012,3 +2012,127 @@ fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
     assert_eq!(thread_after.engine.as_deref(), Some("mock"));
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn rollover_continuity_carries_history_on_session_reset_but_respects_explicit_slash_reset() {
+    use krill::error::Result;
+    use serde_json::json;
+    use std::sync::atomic::AtomicU64;
+
+    type SeenPrompts = Arc<Mutex<Vec<(Option<String>, String)>>>;
+
+    struct CaptureEngine {
+        prompts: SeenPrompts,
+        next_sid: AtomicU64,
+    }
+    impl Engine for CaptureEngine {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> Result<TurnResult> {
+            self.prompts
+                .lock()
+                .expect("lock")
+                .push((req.session_id.map(str::to_string), req.prompt.to_string()));
+            let sid = req.session_id.map(str::to_string).unwrap_or_else(|| {
+                let n = self.next_sid.fetch_add(1, Ordering::SeqCst) + 1;
+                format!("sid-{n}")
+            });
+            Ok(TurnResult {
+                response: format!("ack:{sid}"),
+                session_id: Some(sid),
+                served_model: Some("capture".into()),
+                usage: None,
+            })
+        }
+        fn info(&self) -> Value {
+            json!({ "kind": "mock", "engine": "capture", "model": "capture" })
+        }
+    }
+
+    let layout = temp_layout("rollover-continuity");
+    layout.ensure_dirs().expect("dirs");
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let engine: Arc<dyn Engine> = Arc::new(CaptureEngine {
+        prompts: Arc::clone(&prompts),
+        next_sid: AtomicU64::new(0),
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || run_kernel(layout, engine, stop))
+    };
+    wait_ready(&layout);
+
+    let addr = Address::try_new("cli:rollover-dm").expect("addr");
+    let push_msg = |id: &str, text: &str| {
+        InboxSpool::new(layout.inbox_dir())
+            .push(&Event {
+                id: id.into(),
+                addr: addr.clone(),
+                kind: EventKind::Message,
+                sender: "alice".into(),
+                sender_id: None,
+                trust: Some(TrustTier::Owner),
+                text: text.into(),
+                ts_ms: now_ms(),
+                from_bot: false,
+                ambient: false,
+                addressed_to_other: false,
+            })
+            .expect("push");
+    };
+
+    // Turn 1: brand-new thread -> zero rollover continuity injected.
+    push_msg("m1", "Standing rule: reserve $300 for Day 22 localization.");
+    let _ = wait_outbox(&layout, "cli", 1, Duration::from_secs(5));
+
+    // Turn 2: resumed session -> zero rollover continuity repeated (cache stays hot).
+    push_msg("m2", "Follow-up on same session.");
+    let _ = wait_outbox(&layout, "cli", 2, Duration::from_secs(5));
+
+    // Programmatic session reset (context rollover) -> Turn 3 MUST carry Turns 1 & 2 verbatim!
+    krill::store::ThreadStore::new(layout.threads_dir())
+        .reset_session(&addr)
+        .expect("reset session");
+    push_msg("m3", "Week 3 check-in after rollover.");
+    let _ = wait_outbox(&layout, "cli", 3, Duration::from_secs(5));
+
+    // Explicit user `/reset` -> Turn 4 MUST start with a clean slate (no prior continuity)!
+    push_msg("m4-reset", "/reset");
+    let _ = wait_outbox(&layout, "cli", 4, Duration::from_secs(5));
+    push_msg("m5", "Brand new topic after /reset.");
+    let _ = wait_outbox(&layout, "cli", 5, Duration::from_secs(5));
+
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(k.join().expect("join").expect("ok"), KernelExit::Shutdown);
+
+    let seen = prompts.lock().expect("lock");
+    assert_eq!(
+        seen.len(),
+        4,
+        "4 engine turns (/reset does not call engine)"
+    );
+    assert!(
+        !seen[0].1.contains("[Thread continuity"),
+        "fresh thread has no prior turns"
+    );
+    assert_eq!(seen[1].0.as_deref(), Some("sid-1"));
+    assert!(
+        !seen[1].1.contains("[Thread continuity"),
+        "resumed session must not repeat continuity"
+    );
+    assert_eq!(seen[2].0, None, "rollover starts fresh session");
+    assert!(
+        seen[2].1.contains("[Thread continuity")
+            && seen[2].1.contains("reserve $300 for Day 22 localization")
+            && seen[2].1.contains("ack:sid-1"),
+        "rollover turn must carry recent thread turns verbatim; got: {}",
+        seen[2].1
+    );
+    assert_eq!(seen[3].0, None, "post-/reset starts fresh session");
+    assert!(
+        !seen[3].1.contains("[Thread continuity") && !seen[3].1.contains("reserve $300"),
+        "explicit /reset must clear thread continuity; got: {}",
+        seen[3].1
+    );
+    let _ = fs::remove_dir_all(layout.root());
+}

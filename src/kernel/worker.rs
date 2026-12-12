@@ -11,7 +11,7 @@ use crate::store::{
     create_private_dirs, iso_utc, next_id, now_ms, write_json_atomic_ephemeral,
     write_private_atomic, Address, Event, EventKind, EventLog, InboxSpool, Layout, LogDirection,
     NewMemoryEntry, Outbound, OutboxSpool, SpooledEvent, TaskStatus, ThreadRecord, ThreadStore,
-    TimerStore, TrustTier, TurnProgress,
+    TimerStore, TrustTier, TurnProgress, EXPLICIT_RESET_REPLY,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -30,6 +30,9 @@ const STREAM_MIN_CHARS: usize = 40;
 const FAILURE_NOTICE_COOLDOWN: Duration = Duration::from_secs(300);
 const MAX_TRACKED_FAILURE_NOTICES: usize = 512;
 const MAX_EVENT_ATTEMPTS: u32 = 3;
+const MAX_CONTINUITY_RECORDS: usize = 10;
+const MAX_CONTINUITY_RECORD_CHARS: usize = 1_600;
+const MAX_CONTINUITY_TOTAL_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SteerPolicy {
@@ -541,7 +544,7 @@ impl KernelCore {
         } else {
             existing.as_ref().and_then(|r| r.prompt_hash)
         };
-        if let Err(err) = self.event_log.append(NewMemoryEntry {
+        let inbound_seq = match self.event_log.append(NewMemoryEntry {
             addr: &event.addr,
             direction: LogDirection::In,
             kind: event.kind,
@@ -552,8 +555,12 @@ impl KernelCore {
             text: &event.text,
             ts_ms: event.ts_ms,
         }) {
-            eprintln!("kernel: failed appending inbound memory log: {err}");
-        }
+            Ok(seq) => Some(seq),
+            Err(err) => {
+                eprintln!("kernel: failed appending inbound memory log: {err}");
+                None
+            }
+        };
         if event.kind == EventKind::Message && !event.ambient && is_reset_command(&event.text) {
             self.handle_reset_command(event, session_id);
             return;
@@ -569,6 +576,8 @@ impl KernelCore {
         if workdir == self.layout.workspace_dir() && !workdir.is_dir() {
             let _ = create_private_dirs(&workdir);
         }
+        let include_continuity =
+            session_id.is_none() && !stateless_heartbeat && event.kind == EventKind::Message;
         let (system, prompt, prompt_hash) = self.build_turn_prompts_for_engine(
             self.engine.as_ref(),
             event,
@@ -576,6 +585,8 @@ impl KernelCore {
             prev_prompt_hash,
             &workdir,
             attempt,
+            include_continuity,
+            inbound_seq,
         );
         let base_env = vec![
             (
@@ -736,6 +747,8 @@ impl KernelCore {
                     None,
                     &workdir,
                     attempt,
+                    event.kind == EventKind::Message && !stateless_heartbeat,
+                    inbound_seq,
                 );
                 fresh_prompt = format!(
                     "[harness: previous CLI session was unavailable in this workdir; started a fresh session — query `krill ctl memory` if prior thread context is needed]\n{fresh_prompt}"
@@ -811,6 +824,8 @@ impl KernelCore {
                     None,
                     &workdir,
                     attempt,
+                    event.kind == EventKind::Message && !stateless_heartbeat,
+                    inbound_seq,
                 );
                 fb_prompt = format!(
                     "[harness: primary engine unavailable ({short_reason}); running 1-hop fallback — query `krill ctl memory` if prior thread context is needed]\n{fb_prompt}"
@@ -1046,7 +1061,7 @@ impl KernelCore {
             return;
         }
         let msg = match self.threads.reset_session(&event.addr) {
-            Ok(_) => "Session reset. Your next message starts a fresh conversation.".to_string(),
+            Ok(_) => EXPLICIT_RESET_REPLY.to_string(),
             Err(err) => {
                 eprintln!("kernel: /reset failed on {}: {err}", event.addr);
                 format!("(reset failed: {err})")
@@ -1078,6 +1093,58 @@ impl KernelCore {
         }
     }
 
+    fn render_rollover_continuity(
+        &self,
+        event: &Event,
+        exclude_seq: Option<u64>,
+    ) -> Option<String> {
+        let records =
+            self.event_log
+                .recent_for_addr(&event.addr, MAX_CONTINUITY_RECORDS, exclude_seq);
+        if records.is_empty() {
+            return None;
+        }
+        let mut formatted: Vec<String> = Vec::new();
+        let mut total_chars = 0usize;
+        // Pack newest turns first so the most recent context is always preserved under budget,
+        // then reverse back into chronological order.
+        for rec in records.iter().rev() {
+            let clean = if rec.direction == LogDirection::Out {
+                strip_think_blocks(&rec.text)
+            } else {
+                rec.text.clone()
+            };
+            let trimmed = clean.trim();
+            if trimmed.is_empty()
+                || (rec.direction == LogDirection::Out && is_silence_reply(trimmed))
+            {
+                continue;
+            }
+            let excerpt = truncate_chars(trimmed, MAX_CONTINUITY_RECORD_CHARS);
+            let role = match rec.direction {
+                LogDirection::In => rec.sender.as_str(),
+                LogDirection::Out => "agent",
+            };
+            let line = format!("- [{} | {role}]: {excerpt}", rec.iso_utc);
+            let line_chars = line.chars().count();
+            if !formatted.is_empty() && total_chars + line_chars > MAX_CONTINUITY_TOTAL_CHARS {
+                break;
+            }
+            total_chars += line_chars;
+            formatted.push(line);
+        }
+        if formatted.is_empty() {
+            return None;
+        }
+        formatted.reverse();
+        Some(format!(
+            "[Thread continuity — recent turns on {} carried across session rollover; full history in state/memory/events.jsonl]\n{}",
+            event.addr,
+            formatted.join("\n")
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build_turn_prompts_for_engine(
         &self,
         engine: &dyn Engine,
@@ -1086,6 +1153,8 @@ impl KernelCore {
         prev_prompt_hash: Option<u64>,
         workdir: &Path,
         attempt: u32,
+        include_continuity: bool,
+        exclude_seq: Option<u64>,
     ) -> (Option<String>, String, u64) {
         let surgery = if engine.supports_session_surgery() {
             SessionSurgerySupport::Supported
@@ -1145,7 +1214,16 @@ impl KernelCore {
                 "\n[Signal: take any needed action; reply NO_UPDATE if nothing requires notifying the user.]",
             );
         }
-        (system, format!("{header}\n{}", event.text), prompt_hash)
+        let body = if include_continuity {
+            if let Some(continuity) = self.render_rollover_continuity(event, exclude_seq) {
+                format!("{continuity}\n\n{header}\n{}", event.text)
+            } else {
+                format!("{header}\n{}", event.text)
+            }
+        } else {
+            format!("{header}\n{}", event.text)
+        };
+        (system, body, prompt_hash)
     }
 
     fn clear_failure_notice(&self, addr: &Address) {
@@ -1290,4 +1368,16 @@ fn consume_fresh_cancel_marker(path: &Path, turn_started_ms: u64) -> bool {
     let fresh = read_cancel_requested_ms(path).is_none_or(|req_ms| req_ms >= turn_started_ms);
     let _ = fs::remove_file(path);
     fresh
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }

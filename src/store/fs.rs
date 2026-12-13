@@ -160,12 +160,12 @@ pub fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
     out
 }
 
-/// Internal marker set by `krill boot` on freshly built child environments so edits and
+/// Internal marker set by `cook boot` on freshly built child environments so edits and
 /// deletions in `.env` take effect live without being overwritten by stale loaders.
-pub const KRILL_ENV_FRESH_VAR: &str = "KRILL_ENV_FRESH";
+pub const COOK_ENV_FRESH_VAR: &str = "COOK_ENV_FRESH";
 
 /// Build a child environment from inherited `std::env::vars()` minus `initial_env_keys`, overlaid
-/// with freshly parsed `env_path`, pinning `KRILL_ROOT` and `KRILL_ENV_FRESH=1`.
+/// with freshly parsed `env_path`, pinning `COOK_ROOT` and `COOK_ENV_FRESH=1`.
 #[must_use]
 pub fn build_fresh_child_env(
     root: &Path,
@@ -174,18 +174,18 @@ pub fn build_fresh_child_env(
 ) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for (k, v) in std::env::vars() {
-        if k == KRILL_ENV_FRESH_VAR || initial_env_keys.contains(&k) {
+        if k == COOK_ENV_FRESH_VAR || initial_env_keys.contains(&k) {
             continue;
         }
         env.insert(k, v);
     }
     for (k, v) in parse_env_file(env_path) {
-        if k != KRILL_ENV_FRESH_VAR {
+        if k != COOK_ENV_FRESH_VAR {
             env.insert(k, v);
         }
     }
-    env.insert("KRILL_ROOT".into(), root.display().to_string());
-    env.insert(KRILL_ENV_FRESH_VAR.into(), "1".into());
+    env.insert("COOK_ROOT".into(), root.display().to_string());
+    env.insert(COOK_ENV_FRESH_VAR.into(), "1".into());
     env
 }
 

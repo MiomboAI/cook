@@ -1,18 +1,18 @@
 //! Multicall CLI: `boot`, `kernel`, `turn`, `ctl`, `plugin`, `plugins`, `selftest`.
 
-use krill::api_engine::{ApiEngine, ApiProtocol};
-use krill::boot::{run_bootloader, BootConfig};
-use krill::ctl::run_ctl;
-use krill::engine::{
+use cook::api_engine::{ApiEngine, ApiProtocol};
+use cook::boot::{run_bootloader, BootConfig};
+use cook::ctl::run_ctl;
+use cook::engine::{
     resolve_engine, resolve_fallback_engine, Engine, EngineMode, MockEngine, TurnInterrupt,
     TurnRequest,
 };
-use krill::error::{Error, Result};
-use krill::kernel::{run_kernel, run_kernel_with_fallback, KernelExit, EXIT_RELOAD};
-use krill::store::{
+use cook::error::{Error, Result};
+use cook::kernel::{run_kernel, run_kernel_with_fallback, KernelExit, EXIT_RELOAD};
+use cook::store::{
     build_path_with_shim, create_private_dirs, discover_plugins, discover_tool_plugins,
     find_plugin, find_tool_plugin, is_executable_file, next_id, now_ms, parse_env_file, Address,
-    Event, EventKind, InboxSpool, Layout, Outbound, PluginKind, KRILL_ENV_FRESH_VAR,
+    Event, EventKind, InboxSpool, Layout, Outbound, PluginKind, COOK_ENV_FRESH_VAR,
 };
 use serde_json::json;
 use std::fs;
@@ -37,14 +37,14 @@ fn main() -> ExitCode {
     let cmd = args.first().map(String::as_str).unwrap_or("");
     // Apply `.env` once in single-threaded `main()` except for `boot` (which re-parses `.env`
     // fresh on every child spawn so edits & deletions take effect live), `selftest`/help, or when
-    // `boot` already built a fresh child environment (`KRILL_ENV_FRESH=1`).
+    // `boot` already built a fresh child environment (`COOK_ENV_FRESH=1`).
     if !matches!(
         cmd,
         "" | "-h" | "--help" | "help" | "-V" | "--version" | "selftest" | "boot"
-    ) && std::env::var(KRILL_ENV_FRESH_VAR).as_deref() != Ok("1")
+    ) && std::env::var(COOK_ENV_FRESH_VAR).as_deref() != Ok("1")
     {
         for (key, val) in parse_env_file(&layout.env_path()) {
-            if key != KRILL_ENV_FRESH_VAR && std::env::var_os(&key).is_none() {
+            if key != COOK_ENV_FRESH_VAR && std::env::var_os(&key).is_none() {
                 std::env::set_var(&key, &val);
             }
         }
@@ -53,7 +53,7 @@ fn main() -> ExitCode {
     match dispatch(&layout, &args) {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("krill: {err}");
+            eprintln!("cook: {err}");
             ExitCode::from(1)
         }
     }
@@ -70,7 +70,7 @@ fn dispatch(layout: &Layout, args: &[String]) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         "-V" | "--version" => {
-            println!("krill {}", env!("CARGO_PKG_VERSION"));
+            println!("cook {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
         "boot" => {
@@ -96,16 +96,16 @@ fn dispatch(layout: &Layout, args: &[String]) -> Result<ExitCode> {
             match run_kernel_with_fallback(layout.clone(), engine, fallback, stop)? {
                 KernelExit::Shutdown => Ok(ExitCode::SUCCESS),
                 KernelExit::Reload => {
-                    if std::env::var(KRILL_ENV_FRESH_VAR).as_deref() == Ok("1") {
+                    if std::env::var(COOK_ENV_FRESH_VAR).as_deref() == Ok("1") {
                         Ok(ExitCode::from(u8::try_from(EXIT_RELOAD).unwrap_or(75)))
                     } else {
-                        // Standalone `krill kernel` (unsupervised by `krill boot`): re-exec in place
-                        // so `krill ctl reload` reloads `.env`/`bin/current` live without killing it.
+                        // Standalone `cook kernel` (unsupervised by `cook boot`): re-exec in place
+                        // so `cook ctl reload` reloads `.env`/`bin/current` live without killing it.
                         let current = layout.current_bin();
                         let target = is_executable_file(&current)
                             .then_some(current)
                             .or_else(|| std::env::current_exe().ok())
-                            .unwrap_or_else(|| PathBuf::from("krill"));
+                            .unwrap_or_else(|| PathBuf::from("cook"));
                         eprintln!(
                             "kernel: standalone reload requested; re-execing {}",
                             target.display()
@@ -113,7 +113,7 @@ fn dispatch(layout: &Layout, args: &[String]) -> Result<ExitCode> {
                         let mut cmd = Command::new(&target);
                         cmd.arg("kernel").args(rest);
                         for (k, v) in parse_env_file(&layout.env_path()) {
-                            if k != KRILL_ENV_FRESH_VAR {
+                            if k != COOK_ENV_FRESH_VAR {
                                 cmd.env(k, v);
                             }
                         }
@@ -170,7 +170,7 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
-        .or_else(|| std::env::var("KRILL_ENGINE").ok())
+        .or_else(|| std::env::var("COOK_ENGINE").ok())
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
@@ -179,7 +179,7 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         "anthropic" => ApiProtocol::Anthropic,
         other => {
             return Err(Error::invalid_input(format!(
-                "usage: krill turn <openai|anthropic> (got {other:?})"
+                "usage: cook turn <openai|anthropic> (got {other:?})"
             )));
         }
     };
@@ -190,7 +190,7 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         .map_err(|err| Error::io("reading prompt from stdin", err))?;
     if prompt.trim().is_empty() {
         return Err(Error::invalid_input(
-            "krill turn requires a non-empty prompt on stdin",
+            "cook turn requires a non-empty prompt on stdin",
         ));
     }
 
@@ -199,7 +199,7 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
     if workdir == layout.workspace_dir() && !workdir.is_dir() {
         let _ = create_private_dirs(&workdir);
     }
-    let session_id = std::env::var("KRILL_SESSION_ID")
+    let session_id = std::env::var("COOK_SESSION_ID")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
@@ -207,26 +207,26 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         .as_deref()
         .is_none_or(|sid| engine.session_needs_system(sid));
     let system_prompt = needs_system.then(|| {
-        std::env::var("KRILL_SYSTEM_PROMPT")
+        std::env::var("COOK_SYSTEM_PROMPT")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| WORKER_SYSTEM_PROMPT.to_string())
     });
 
     let current_exe = std::env::current_exe()
-        .unwrap_or_else(|_| PathBuf::from("krill"))
+        .unwrap_or_else(|_| PathBuf::from("cook"))
         .display()
         .to_string();
     let path_env = build_path_with_shim(&layout.run_bin_dir());
     let env = vec![
-        ("KRILL_ROOT".into(), layout.root().display().to_string()),
-        ("KRILL_WORKDIR".into(), workdir.display().to_string()),
-        ("KRILL_BIN".into(), current_exe),
+        ("COOK_ROOT".into(), layout.root().display().to_string()),
+        ("COOK_WORKDIR".into(), workdir.display().to_string()),
+        ("COOK_BIN".into(), current_exe),
         ("PATH".into(), path_env),
     ];
 
     let stop = register_signals()?;
-    let interrupt_cb = |_mask: krill::engine::InterruptMask| {
+    let interrupt_cb = |_mask: cook::engine::InterruptMask| {
         stop.load(Ordering::Relaxed)
             .then_some(TurnInterrupt::Cancel)
     };
@@ -238,7 +238,7 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         env: &env,
         on_delta: None,
         on_progress: None,
-        poll_interrupt: Some(&interrupt_cb as krill::engine::InterruptCallback<'_>),
+        poll_interrupt: Some(&interrupt_cb as cook::engine::InterruptCallback<'_>),
     };
 
     let result = engine.run_turn(&req)?;
@@ -256,7 +256,7 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
 
 fn run_comms_plugin(layout: &Layout, args: &[String]) -> Result<ExitCode> {
     let Some((name, rest)) = args.split_first() else {
-        return Err(Error::invalid_input("usage: krill plugin <name> [args...]"));
+        return Err(Error::invalid_input("usage: cook plugin <name> [args...]"));
     };
     layout.ensure_dirs()?;
     let listen = if let Ok(plugin) = find_plugin(layout, PluginKind::Comms, name) {
@@ -274,7 +274,7 @@ fn run_comms_plugin(layout: &Layout, args: &[String]) -> Result<ExitCode> {
     };
     let err = Command::new(&listen)
         .args(rest)
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .exec();
     Err(Error::msg(format!("executing {}: {err}", listen.display())))
 }
@@ -290,7 +290,7 @@ fn register_signals() -> Result<Arc<AtomicBool>> {
     .map_err(|err| Error::io("registering signal handler", err))?;
     let stop_flag = Arc::clone(&stop);
     thread::Builder::new()
-        .name("krill-signals".into())
+        .name("cook-signals".into())
         .spawn(move || {
             let mut first_at: Option<Instant> = None;
             for _sig in signals.forever() {
@@ -331,7 +331,7 @@ impl Drop for SelftestGuard {
 
 /// Offline self-test verifying inbox → kernel → outbox round trip in an isolated temp dir.
 fn run_selftest() -> Result<()> {
-    let tmp = std::env::temp_dir().join(format!("krill-selftest-{}", next_id("run")));
+    let tmp = std::env::temp_dir().join(format!("cook-selftest-{}", next_id("run")));
     let _ = fs::remove_dir_all(&tmp);
     let layout = Layout::new(tmp.clone());
     let stop = Arc::new(AtomicBool::new(false));
@@ -407,7 +407,7 @@ fn run_selftest() -> Result<()> {
 }
 
 fn usage() -> &'static str {
-    "Usage: krill <command> [args]\n\
+    "Usage: cook <command> [args]\n\
      Commands:\n  \
        boot [--mock]                  Run Layer 0 watchdog supervising bin/current kernel\n  \
        kernel [--mock]                Run the file-spool microkernel\n  \

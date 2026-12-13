@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from krill_plugin import is_pid_alive
+from cook_plugin import is_pid_alive
 from slack_lib import SlackApiError, parse_slack_addr
 
 PHASE_THINKING = "thinking"

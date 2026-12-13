@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  macOS LaunchAgent template for Krill (`krill boot`).
-  Replace KRILL_NAME, KRILL_DIR, and HOME_DIR before loading with launchctl.
+  macOS LaunchAgent template for Cook (`cook boot`).
+  Replace COOK_NAME, COOK_DIR, and HOME_DIR before loading with launchctl.
 -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.miombo.krill.KRILL_NAME</string>
+  <string>com.miombo.cook.COOK_NAME</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>KRILL_ROOT</key>
-    <string>KRILL_DIR</string>
+    <key>COOK_ROOT</key>
+    <string>COOK_DIR</string>
     <key>HOME</key>
     <string>HOME_DIR</string>
     <key>PATH</key>
@@ -19,21 +19,21 @@
   </dict>
   <key>ProgramArguments</key>
   <array>
-    <string>KRILL_DIR/bin/current</string>
+    <string>COOK_DIR/bin/current</string>
     <string>boot</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>KRILL_DIR</string>
+  <string>COOK_DIR</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
-  <!-- Keep detached workers alive across restarts; `krill boot` cleanly stops kernel & supervised daemons on SIGTERM. -->
+  <!-- Keep detached workers alive across restarts; `cook boot` cleanly stops kernel & supervised daemons on SIGTERM. -->
   <key>AbandonProcessGroup</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>KRILL_DIR/krill.out.log</string>
+  <string>COOK_DIR/cook.out.log</string>
   <key>StandardErrorPath</key>
-  <string>KRILL_DIR/krill.err.log</string>
+  <string>COOK_DIR/cook.err.log</string>
 </dict>
 </plist>

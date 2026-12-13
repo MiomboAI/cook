@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-replication & fork plugin (`krill ctl clone`).
+"""Self-replication & fork plugin (`cook ctl clone`).
 
 Creates, configures, verifies, and optionally boots a sibling or modified-source
 agent instance at a local path or over SSH/Tailscale (`ssh://[user@]host/path`).
@@ -21,31 +21,31 @@ from typing import Any
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from krill_plugin import krill_root, atomic_write_json, atomic_write_text, ensure_private_dir, now_ms
+from cook_plugin import cook_root, atomic_write_json, atomic_write_text, ensure_private_dir, now_ms
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _CLONE_SCRUB_ENV = {
-    "KRILL_ENGINE",
-    "KRILL_MODEL",
-    "KRILL_EFFORT",
-    "KRILL_SERVICE_TIER",
-    "KRILL_API_KEY",
-    "KRILL_API_URL",
+    "COOK_ENGINE",
+    "COOK_MODEL",
+    "COOK_EFFORT",
+    "COOK_SERVICE_TIER",
+    "COOK_API_KEY",
+    "COOK_API_URL",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
-    "KRILL_NAME",
-    "KRILL_ADDR",
-    "KRILL_SESSION_ID",
-    "KRILL_SESSION_PREFIX",
-    "KRILL_ENV_FILE",
-    "KRILL_ENV_FRESH",
-    "KRILL_PLUGINS_DIR",
-    "KRILL_COMMAND",
-    "KRILL_BOARD",
-    "KRILL_BOARD_TOKEN",
-    "KRILL_BOARD_OWNERS",
-    "KRILL_BOARD_LEADS",
-    "KRILL_BOARD_PEERS",
+    "COOK_NAME",
+    "COOK_ADDR",
+    "COOK_SESSION_ID",
+    "COOK_SESSION_PREFIX",
+    "COOK_ENV_FILE",
+    "COOK_ENV_FRESH",
+    "COOK_PLUGINS_DIR",
+    "COOK_COMMAND",
+    "COOK_BOARD",
+    "COOK_BOARD_TOKEN",
+    "COOK_BOARD_OWNERS",
+    "COOK_BOARD_LEADS",
+    "COOK_BOARD_PEERS",
     "SLACK_BOT_TOKEN",
     "SLACK_APP_TOKEN",
 }
@@ -53,7 +53,7 @@ _CLONE_SCRUB_ENV = {
 
 def usage() -> str:
     return (
-        "Usage: krill ctl clone <command> [args]\n"
+        "Usage: cook ctl clone <command> [args]\n"
         "Commands:\n"
         "  create <dest|ssh://host/path> --name <name> [options]\n"
         "      --binary <path>          Binary to install (default: current agent binary)\n"
@@ -64,13 +64,13 @@ def usage() -> str:
         "      --leads <csv>            board.json trust.leads (default: empty)\n"
         "      --peers <csv>            board.json trust.peers (default: '*')\n"
         "      --daemons <csv>          Write daemons.json for Layer 0 supervision (e.g. board,heartbeat)\n"
-        "      --engine <name>          Set KRILL_ENGINE in target .env (non-secret)\n"
-        "      --model <name>           Set KRILL_MODEL in target .env (non-secret)\n"
+        "      --engine <name>          Set COOK_ENGINE in target .env (non-secret)\n"
+        "      --model <name>           Set COOK_MODEL in target .env (non-secret)\n"
         "      --copy-plugins           Copy bundled + instance plugins into target/plugins\n"
         "      --start                  Boot target under Layer 0 (`bin/current boot`) and wait for READY\n"
         "      --mock                   Pass `--mock` when booting with `--start`\n"
         "  inspect <dest|ssh://host/path>\n"
-        "      Query `krill ctl status` for a local or SSH/Tailscale clone\n"
+        "      Query `cook ctl status` for a local or SSH/Tailscale clone\n"
     )
 
 
@@ -89,9 +89,9 @@ def _parse_dest(raw: str) -> tuple[str, str | None, int | None, str]:
 
 def _clean_clone_env(dest: Path, *, copy_plugins: bool = False) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _CLONE_SCRUB_ENV}
-    env["KRILL_ROOT"] = str(dest)
+    env["COOK_ROOT"] = str(dest)
     if copy_plugins:
-        env["KRILL_PLUGINS_DIR"] = str(dest / "plugins")
+        env["COOK_PLUGINS_DIR"] = str(dest / "plugins")
     return env
 
 
@@ -99,22 +99,22 @@ def _resolve_source_binary(root: Path, explicit: str | None) -> Path:
     candidates = []
     if explicit:
         candidates.append(Path(explicit).expanduser())
-    if os.environ.get("KRILL_BIN"):
-        candidates.append(Path(os.environ["KRILL_BIN"]))
+    if os.environ.get("COOK_BIN"):
+        candidates.append(Path(os.environ["COOK_BIN"]))
     cur = root / "bin" / "current"
     if cur.exists():
         candidates.append(cur.resolve())
-    which = shutil.which("krill")
+    which = shutil.which("cook")
     if which:
         candidates.append(Path(which))
     for p in candidates:
         if p.is_file() and os.access(p, os.X_OK):
             return p.resolve()
-    raise ValueError("could not locate an executable krill binary; pass --binary <path>")
+    raise ValueError("could not locate an executable cook binary; pass --binary <path>")
 
 
 def _verify_binary(binary: Path) -> None:
-    clean_env = {k: v for k, v in os.environ.items() if k not in ("KRILL_ROOT", "KRILL_ENV_FILE", "KRILL_PLUGINS_DIR")}
+    clean_env = {k: v for k, v in os.environ.items() if k not in ("COOK_ROOT", "COOK_ENV_FILE", "COOK_PLUGINS_DIR")}
     proc = subprocess.run([str(binary), "selftest"], env=clean_env, capture_output=True, text=True, timeout=20)
     if proc.returncode != 0 or "SELFTEST_OK" not in proc.stdout:
         raise RuntimeError(f"source binary failed selftest ({binary}): {proc.stderr.strip()}")
@@ -168,11 +168,11 @@ def _build_config_files(opts: dict[str, Any]) -> dict[str, str]:
     daemons = _split_csv(opts["daemons"])
     if daemons:
         files["daemons.json"] = json.dumps({"daemons": daemons}, indent=2) + "\n"
-    env_lines = [f"KRILL_NAME={opts['name']}"]
+    env_lines = [f"COOK_NAME={opts['name']}"]
     if opts["engine"]:
-        env_lines.append(f"KRILL_ENGINE={opts['engine']}")
+        env_lines.append(f"COOK_ENGINE={opts['engine']}")
     if opts["model"]:
-        env_lines.append(f"KRILL_MODEL={opts['model']}")
+        env_lines.append(f"COOK_MODEL={opts['model']}")
     files[".env"] = "\n".join(env_lines) + "\n"
     return files
 
@@ -182,7 +182,7 @@ def _create_local(root: Path, dest_str: str, binary: Path, opts: dict[str, Any],
     for sub in ("bin/releases", "run/logs", "state/inbox", "state/outbox", "state/threads", "state/sessions", "state/timers", "state/memory", "workspace"):
         ensure_private_dir(dest / sub)
 
-    rel_name = f"krill-clone-{now_ms()}-{os.getpid()}"
+    rel_name = f"cook-clone-{now_ms()}-{os.getpid()}"
     rel_bin = dest / "bin" / "releases" / rel_name
     shutil.copy2(binary, rel_bin)
     rel_bin.chmod(0o700)
@@ -266,7 +266,7 @@ def _ssh_run(
 ) -> subprocess.CompletedProcess[bytes]:
     if not host or host.startswith("-") or any(ch.isspace() for ch in host):
         raise ValueError(f"invalid ssh host {host!r}")
-    ssh_bin = os.environ.get("KRILL_CLONE_SSH_BIN", "ssh").strip() or "ssh"
+    ssh_bin = os.environ.get("COOK_CLONE_SSH_BIN", "ssh").strip() or "ssh"
     argv = [ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
     if port is not None:
         argv.extend(["-p", str(port)])
@@ -290,7 +290,7 @@ def _create_ssh(
     cfg_files: dict[str, str],
 ) -> dict[str, Any]:
     q = shlex.quote
-    rel_name = f"krill-clone-{now_ms()}-{os.getpid()}"
+    rel_name = f"cook-clone-{now_ms()}-{os.getpid()}"
     rel_bin = f"{remote_path.rstrip('/')}/bin/releases/{rel_name}"
     cur_bin = f"{remote_path.rstrip('/')}/bin/current"
 
@@ -357,7 +357,7 @@ def _create_ssh(
         if res.returncode != 0:
             raise RuntimeError(f"ssh write {name} failed: {res.stderr.decode('utf-8', 'replace').strip()}")
 
-    chk_cmd = f"KRILL_ROOT={q(remote_path)} {q(cur_bin)} ctl check"
+    chk_cmd = f"COOK_ROOT={q(remote_path)} {q(cur_bin)} ctl check"
     res = _ssh_run(host, chk_cmd, port=port)
     if res.returncode != 0:
         raise RuntimeError(f"remote `ctl check` failed: {res.stderr.decode('utf-8', 'replace').strip()}")
@@ -366,7 +366,7 @@ def _create_ssh(
     if opts["start"]:
         mock_flag = " --mock" if opts["mock"] else ""
         boot_log = f"{remote_path.rstrip('/')}/run/logs/boot.log"
-        start_cmd = f"umask 077 && nohup env KRILL_ROOT={q(remote_path)} {q(cur_bin)} boot{mock_flag} >> {q(boot_log)} 2>&1 </dev/null &"
+        start_cmd = f"umask 077 && nohup env COOK_ROOT={q(remote_path)} {q(cur_bin)} boot{mock_flag} >> {q(boot_log)} 2>&1 </dev/null &"
         res = _ssh_run(host, start_cmd, port=port)
         if res.returncode != 0:
             raise RuntimeError(f"remote boot start failed: {res.stderr.decode('utf-8', 'replace').strip()}")
@@ -389,7 +389,7 @@ def _create_ssh(
 
 def cmd_create(root: Path, args: list[str]) -> None:
     if not args:
-        raise ValueError("usage: krill ctl clone create <dest|ssh://host/path> --name <name> [options]")
+        raise ValueError("usage: cook ctl clone create <dest|ssh://host/path> --name <name> [options]")
     dest_raw = args[0]
     opts: dict[str, Any] = {
         "name": None,
@@ -448,13 +448,13 @@ def cmd_create(root: Path, args: list[str]) -> None:
 
 def cmd_inspect(args: list[str]) -> None:
     if not args:
-        raise ValueError("usage: krill ctl clone inspect <dest|ssh://host/path>")
+        raise ValueError("usage: cook ctl clone inspect <dest|ssh://host/path>")
     kind, host, port, path = _parse_dest(args[0])
     if kind == "ssh":
         assert host is not None
         q = shlex.quote
         cur_bin = f"{path.rstrip('/')}/bin/current"
-        res = _ssh_run(host, f"KRILL_ROOT={q(path)} {q(cur_bin)} ctl status", port=port)
+        res = _ssh_run(host, f"COOK_ROOT={q(path)} {q(cur_bin)} ctl status", port=port)
         if res.returncode != 0:
             raise RuntimeError(f"remote inspect failed: {res.stderr.decode('utf-8', 'replace').strip()}")
         sys.stdout.write(res.stdout.decode("utf-8", "replace"))
@@ -471,7 +471,7 @@ def cmd_inspect(args: list[str]) -> None:
 
 
 def main() -> int:
-    root = krill_root()
+    root = cook_root()
     args = sys.argv[1:]
     if not args or args[0] in ("-h", "--help", "help"):
         print(usage(), end="")

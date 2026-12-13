@@ -76,7 +76,7 @@ enum ManifestPolicy {
 }
 
 fn disabled_plugins() -> HashSet<String> {
-    std::env::var("KRILL_DISABLED_PLUGINS")
+    std::env::var("COOK_DISABLED_PLUGINS")
         .ok()
         .map(|raw| {
             raw.split(',')

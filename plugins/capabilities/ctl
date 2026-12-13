@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Progressive-disclosure Skills & MCP plugin (`krill ctl capabilities`).
+"""Progressive-disclosure Skills & MCP plugin (`cook ctl capabilities`).
 
 Solves the tradeoff between lean/fast front-end turns (no 15k-token skill dumps
 and zero idle MCP RAM) and complete cross-CLI visibility:
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from krill_plugin import krill_root, parse_env_file
+from cook_plugin import cook_root, parse_env_file
 
 DEFAULT_MCP_TIMEOUT_SECS = 15.0
 
@@ -37,13 +37,13 @@ DEFAULT_MCP_TIMEOUT_SECS = 15.0
 
 def skill_search_dirs(root: Path) -> list[tuple[str, Path]]:
     dirs: list[tuple[str, Path]] = [("instance", root / "skills")]
-    extra = os.environ.get("KRILL_SKILLS_DIRS", "").strip()
+    extra = os.environ.get("COOK_SKILLS_DIRS", "").strip()
     if extra:
         for raw in extra.split(":"):
             p = raw.strip()
             if p:
                 dirs.append(("env", Path(p).expanduser()))
-    if os.environ.get("KRILL_CAPABILITIES_LOCAL_ONLY", "").strip().lower() not in ("1", "true", "yes"):
+    if os.environ.get("COOK_CAPABILITIES_LOCAL_ONLY", "").strip().lower() not in ("1", "true", "yes"):
         home = Path.home()
         for label, rel in (
             ("agents", home / ".agents" / "skills"),
@@ -277,7 +277,7 @@ def _load_mcp_file(
 
 def _env_lookup_for_root(root: Path) -> dict[str, str]:
     """Read `.env` into a private dict merged with `os.environ` without polluting child subprocesses."""
-    env_file = Path(os.environ.get("KRILL_ENV_FILE") or (root / ".env"))
+    env_file = Path(os.environ.get("COOK_ENV_FILE") or (root / ".env"))
     merged = parse_env_file(env_file)
     merged.update(os.environ)
     return merged
@@ -292,10 +292,10 @@ def discover_mcps(
         ("instance", root / "mcp.json", "json"),
         ("instance", root / ".mcp.json", "json"),
     ]
-    override = env_lookup.get("KRILL_MCP_CONFIG", "").strip()
+    override = env_lookup.get("COOK_MCP_CONFIG", "").strip()
     if override:
         sources.insert(0, ("env", Path(override).expanduser(), "json"))
-    if env_lookup.get("KRILL_CAPABILITIES_LOCAL_ONLY", "").strip().lower() not in ("1", "true", "yes"):
+    if env_lookup.get("COOK_CAPABILITIES_LOCAL_ONLY", "").strip().lower() not in ("1", "true", "yes"):
         home = Path.home()
         sources.extend([
             ("agy", home / ".gemini" / "config" / "mcp_config.json", "json"),
@@ -465,7 +465,7 @@ def _mcp_stdio_session(
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "krill-capabilities", "version": "0.3.0"},
+                "clientInfo": {"name": "cook-capabilities", "version": "0.3.0"},
             },
         })
         init_res = _await_id(1, deadline)
@@ -582,7 +582,7 @@ def _mcp_http_session(
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "krill-capabilities", "version": "0.3.0"},
+            "clientInfo": {"name": "cook-capabilities", "version": "0.3.0"},
         },
     })
     try:
@@ -640,7 +640,7 @@ def probe_mcp_server(entry: dict[str, Any], root: Path, timeout_secs: float) -> 
 
 def usage() -> str:
     return (
-        "Usage: krill ctl capabilities <command> [args]\n"
+        "Usage: cook ctl capabilities <command> [args]\n"
         "Commands:\n"
         "  skills [query]                      List installed skills (or filter by keyword)\n"
         "  skill <name>                        Read full SKILL.md content for one skill\n"
@@ -653,7 +653,7 @@ def usage() -> str:
 
 
 def main() -> int:
-    root = krill_root()
+    root = cook_root()
 
     args = sys.argv[1:]
     if not args or args[0] in ("-h", "--help", "help"):
@@ -678,7 +678,7 @@ def main() -> int:
             }, indent=2, ensure_ascii=False))
         elif cmd == "skill":
             if not rest:
-                raise ValueError("usage: krill ctl capabilities skill <name>")
+                raise ValueError("usage: cook ctl capabilities skill <name>")
             target = rest[0].strip()
             skills, _ = discover_skills(root)
             match = next((s for s in skills if s["name"] == target), None)
@@ -720,7 +720,7 @@ def main() -> int:
                         "status": "not_found",
                         "available": sorted(mcps),
                         "hint": (
-                            'Configure in $KRILL_ROOT/mcp.json as '
+                            'Configure in $COOK_ROOT/mcp.json as '
                             '{"mcpServers": {"<name>": {"url": "http://...", "headers": {...}}}} '
                             'or {"mcpServers": {"<name>": {"command": "...", "args": [...]}}}'
                         ),
@@ -735,7 +735,7 @@ def main() -> int:
             return 0 if all_ok else 1
         elif cmd == "mcp-tools":
             if not rest:
-                raise ValueError("usage: krill ctl capabilities mcp-tools <server> [--timeout SECS]")
+                raise ValueError("usage: cook ctl capabilities mcp-tools <server> [--timeout SECS]")
             server = rest[0]
             timeout = DEFAULT_MCP_TIMEOUT_SECS
             if len(rest) >= 3 and rest[1] == "--timeout":
@@ -751,16 +751,16 @@ def main() -> int:
             }, separators=(",", ":"), ensure_ascii=False))
         elif cmd == "mcp-call":
             if len(rest) < 2:
-                raise ValueError("usage: krill ctl capabilities mcp-call <server> <tool> [json-args]")
+                raise ValueError("usage: cook ctl capabilities mcp-call <server> <tool> [json-args]")
             server, tool = rest[0], rest[1]
             tool_args: dict[str, Any] = {}
             if tool.lstrip().startswith("{"):
                 env_obj = json.loads(" ".join(rest[1:]))
                 if not isinstance(env_obj, dict):
-                    raise ValueError("usage: krill ctl capabilities mcp-call <server> <tool> '<json-args>'")
+                    raise ValueError("usage: cook ctl capabilities mcp-call <server> <tool> '<json-args>'")
                 extracted_tool = env_obj.get("tool") or env_obj.get("name")
                 if not isinstance(extracted_tool, str) or not extracted_tool.strip():
-                    raise ValueError("usage: krill ctl capabilities mcp-call <server> <tool> '<json-args>'")
+                    raise ValueError("usage: cook ctl capabilities mcp-call <server> <tool> '<json-args>'")
                 tool = extracted_tool.strip()
                 raw_params = env_obj.get("arguments") or env_obj.get("params") or env_obj.get("args") or {}
                 if not isinstance(raw_params, dict):

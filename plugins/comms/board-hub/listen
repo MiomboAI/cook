@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Supervised Layer 0 daemon entrypoint for the Board HTTP hub + live SSE Web UI (`krill plugin board-hub`)."""
+"""Supervised Layer 0 daemon entrypoint for the Board HTTP hub + live SSE Web UI (`cook plugin board-hub`)."""
 
 from __future__ import annotations
 

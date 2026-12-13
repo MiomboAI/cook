@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""OpenClaw -> Krill migration plugin (`krill ctl migrate openclaw ...`).
+"""OpenClaw -> Cook migration plugin (`cook ctl migrate openclaw ...`).
 
 Inspects an existing local OpenClaw installation (`~/.openclaw`), distills core
 identity (`IDENTITY.md`, `SOUL.md`, `USER.md`) without importing legacy memory
-bloat, maps model/Slack/skills configuration, provisions a verified Krill
-instance via `krill ctl clone create`, and emits safe cutover instructions.
+bloat, maps model/Slack/skills configuration, provisions a verified Cook
+instance via `cook ctl clone create`, and emits safe cutover instructions.
 Secrets stay strictly local to the host and are never printed.
 """
 
@@ -20,10 +20,10 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from krill_plugin import (
+from cook_plugin import (
     atomic_write_text,
     ensure_private_dir,
-    krill_root,
+    cook_root,
     parse_env_file,
 )
 
@@ -38,30 +38,30 @@ _OPENCLAW_AGENT_LINE_RE = re.compile(r"(?im)^\s*-\s*\*\*OpenClaw agent:\*\*.*$")
 
 def usage() -> str:
     return (
-        "Usage: krill ctl migrate openclaw <inspect|run> [options]\n"
+        "Usage: cook ctl migrate openclaw <inspect|run> [options]\n"
         "Commands:\n"
         "  openclaw inspect [--openclaw-dir <path>] [--agent <id>]\n"
         "      Secret-safe audit of OpenClaw agents, identity files, Slack wiring, skills, and cutover notes\n"
         "  openclaw run <dest> --name <slug> [options]\n"
         "      --openclaw-dir <path>      Source OpenClaw dir (default: ~/.openclaw)\n"
         "      --agent <id>               OpenClaw agent ID (default: slack-bound agent or 'main')\n"
-        "      --binary <path>            Krill binary to install (default: current binary)\n"
-        "      --engine <name>            Override KRILL_ENGINE (e.g. anthropic, openai, codex, claude, pi)\n"
-        "      --model <id>               Override KRILL_MODEL (e.g. MiniMax-M4)\n"
-        "      --effort <level>           Override KRILL_EFFORT (low|medium|high|max)\n"
-        "      --api-url <url>            Set KRILL_API_URL for native openai/anthropic engine\n"
+        "      --binary <path>            Cook binary to install (default: current binary)\n"
+        "      --engine <name>            Override COOK_ENGINE (e.g. anthropic, openai, codex, claude, pi)\n"
+        "      --model <id>               Override COOK_MODEL (e.g. MiniMax-M4)\n"
+        "      --effort <level>           Override COOK_EFFORT (low|medium|high|max)\n"
+        "      --api-url <url>            Set COOK_API_URL for native openai/anthropic engine\n"
         "      --api-key-from <src>       Copy local API key into 0600 .env ('mmx', 'pi:<provider>', or 'env:<VAR>')\n"
         "      --subagent-engine <name>   Optional SUBAGENT_ENGINE for detached workers\n"
         "      --subagent-model <id>      Optional SUBAGENT_MODEL\n"
         "      --subagent-effort <lvl>    Optional SUBAGENT_EFFORT\n"
-        "      --workdir <path>           Set KRILL_WORKDIR in target .env\n"
+        "      --workdir <path>           Set COOK_WORKDIR in target .env\n"
         "      --copy-slack-tokens        Copy SLACK_BOT_TOKEN & SLACK_APP_TOKEN locally from openclaw.json\n"
         "      --bot-allowlist <csv>      Set SLACK_BOT_ALLOWLIST in target .env\n"
         "      --owner-ids <csv>          Set SLACK_OWNER_IDS in target .env\n"
         "      --bridge-channel <id>      Set BRIDGE_CHANNEL_ID in target .env\n"
         "      --daemons <csv>            Override daemons.json (default: slack,heartbeat when Slack enabled)\n"
         "      --copy-skills              Copy OpenClaw workspace skills/ into target/skills/\n"
-        "      --copy-plugins             Copy Krill plugins/ into target/plugins/\n"
+        "      --copy-plugins             Copy Cook plugins/ into target/plugins/\n"
         "      --guardrail-note <text>    Append concise operational guardrail section to identity.md\n"
         "      --guardrail-file <path>    Read guardrail section from file\n"
         "      --dry-run                  Preview migration plan and synthesized identity.md without writing\n"
@@ -93,7 +93,7 @@ def _extract_model_primary(model_obj: Any) -> str | None:
 
 
 def map_openclaw_model(model_spec: str | None, thinking: str | None = None) -> dict[str, str | None]:
-    """Map an OpenClaw `provider/model` string + thinking level to recommended Krill settings."""
+    """Map an OpenClaw `provider/model` string + thinking level to recommended Cook settings."""
     effort = thinking.strip().lower() if isinstance(thinking, str) and thinking.strip() else None
     if effort not in ("low", "medium", "high", "max", "xhigh"):
         effort = None
@@ -190,7 +190,7 @@ def _strip_openclaw_boilerplate(text: str) -> str:
 
 
 def synthesize_identity(ws_dir: Path, *, guardrail_note: str | None = None) -> tuple[str, list[str]]:
-    """Distill OpenClaw's core persona (`IDENTITY.md`, `SOUL.md`, `USER.md`) into one clean Krill `identity.md`."""
+    """Distill OpenClaw's core persona (`IDENTITY.md`, `SOUL.md`, `USER.md`) into one clean Cook `identity.md`."""
     sections: list[str] = []
     sources: list[str] = []
     for fname in ("IDENTITY.md", "SOUL.md", "USER.md"):
@@ -210,7 +210,7 @@ def synthesize_identity(ws_dir: Path, *, guardrail_note: str | None = None) -> t
 
 
 def inspect_openclaw(oc_dir: Path, agent_id: str | None = None) -> dict[str, Any]:
-    """Produce a secret-safe audit of an OpenClaw directory for Krill migration."""
+    """Produce a secret-safe audit of an OpenClaw directory for Cook migration."""
     cfg = _load_openclaw_config(oc_dir)
     selected_id, agent_cfg = _select_agent(cfg, agent_id)
     ws_dir = _resolve_workspace(oc_dir, cfg, agent_cfg)
@@ -273,11 +273,11 @@ def inspect_openclaw(oc_dir: Path, agent_id: str | None = None) -> dict[str, Any
         )
     elif has_slack_tokens:
         warnings.append(
-            "Stop openclaw-gateway.service (or set channels.slack.enabled=false) before starting Krill "
+            "Stop openclaw-gateway.service (or set channels.slack.enabled=false) before starting Cook "
             "so two Socket Mode clients do not compete for the same SLACK_APP_TOKEN."
         )
     if cron_count > 0:
-        warnings.append(f"{cron_count} OpenClaw cron job(s) found in cron/jobs.json; migrate needed schedules to `krill ctl wake --every`.")
+        warnings.append(f"{cron_count} OpenClaw cron job(s) found in cron/jobs.json; migrate needed schedules to `cook ctl wake --every`.")
 
     return {
         "openclaw_dir": str(oc_dir),
@@ -285,7 +285,7 @@ def inspect_openclaw(oc_dir: Path, agent_id: str | None = None) -> dict[str, Any
         "workspace_dir": str(ws_dir),
         "openclaw_model": model_spec,
         "openclaw_thinking": thinking,
-        "suggested_krill": suggested,
+        "suggested_cook": suggested,
         "identity_files_bytes": identity_files,
         "skipped_memory_artifacts": skipped_memory,
         "workspace_skills": skills,
@@ -339,22 +339,22 @@ def _resolve_local_api_key(source: str) -> str:
     raise ValueError(f"unsupported --api-key-from {source!r} (expected 'mmx', 'pi:<provider>', or 'env:<VAR>')")
 
 
-def _resolve_krill_binary(root: Path, explicit: str | None) -> Path:
+def _resolve_cook_binary(root: Path, explicit: str | None) -> Path:
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(explicit).expanduser())
-    if os.environ.get("KRILL_BIN"):
-        candidates.append(Path(os.environ["KRILL_BIN"]))
+    if os.environ.get("COOK_BIN"):
+        candidates.append(Path(os.environ["COOK_BIN"]))
     cur = root / "bin" / "current"
     if cur.exists():
         candidates.append(cur.resolve())
-    which = shutil.which("krill")
+    which = shutil.which("cook")
     if which:
         candidates.append(Path(which))
     for p in candidates:
         if p.is_file() and os.access(p, os.X_OK):
             return p.resolve()
-    raise ValueError("could not locate an executable krill binary; pass --binary <path>")
+    raise ValueError("could not locate an executable cook binary; pass --binary <path>")
 
 
 def _copy_skills(src_skills: Path, dst_skills: Path) -> list[str]:
@@ -381,7 +381,7 @@ def _format_env_line(key: str, val: str) -> str:
 
 def _parse_run_args(argv: list[str]) -> dict[str, Any]:
     if not argv or argv[0].startswith("-"):
-        raise ValueError("usage: krill ctl migrate openclaw run <dest> --name <slug> [options]")
+        raise ValueError("usage: cook ctl migrate openclaw run <dest> --name <slug> [options]")
     opts: dict[str, Any] = {
         "dest": argv[0],
         "name": None,
@@ -470,7 +470,7 @@ def run_openclaw_migration(argv: list[str]) -> dict[str, Any]:
         guardrail = Path(opts["guardrail_file"]).expanduser().read_text(encoding="utf-8")
     identity_md, identity_sources = synthesize_identity(ws_dir, guardrail_note=guardrail)
 
-    suggested = audit["suggested_krill"]
+    suggested = audit["suggested_cook"]
     engine = (opts["engine"] or suggested["engine"] or "codex").strip()
     model = opts["model"] if opts["model"] is not None else suggested["model"]
     effort = opts["effort"] if opts["effort"] is not None else suggested["effort"]
@@ -482,19 +482,19 @@ def run_openclaw_migration(argv: list[str]) -> dict[str, Any]:
         daemons = "slack,heartbeat" if (opts["copy_slack_tokens"] and slack_available) else "heartbeat"
 
     env_kv: dict[str, str] = {
-        "KRILL_ROOT": str(dest),
-        "KRILL_NAME": opts["name"],
-        "KRILL_SESSION_PREFIX": opts["name"],
-        "KRILL_ENGINE": engine,
+        "COOK_ROOT": str(dest),
+        "COOK_NAME": opts["name"],
+        "COOK_SESSION_PREFIX": opts["name"],
+        "COOK_ENGINE": engine,
     }
     if model:
-        env_kv["KRILL_MODEL"] = str(model)
+        env_kv["COOK_MODEL"] = str(model)
     if effort:
-        env_kv["KRILL_EFFORT"] = str(effort)
+        env_kv["COOK_EFFORT"] = str(effort)
     if api_url:
-        env_kv["KRILL_API_URL"] = str(api_url)
+        env_kv["COOK_API_URL"] = str(api_url)
     if opts["workdir"]:
-        env_kv["KRILL_WORKDIR"] = str(Path(opts["workdir"]).expanduser())
+        env_kv["COOK_WORKDIR"] = str(Path(opts["workdir"]).expanduser())
     if opts["subagent_engine"]:
         env_kv["SUBAGENT_ENGINE"] = str(opts["subagent_engine"])
     if opts["subagent_model"]:
@@ -511,8 +511,8 @@ def run_openclaw_migration(argv: list[str]) -> dict[str, Any]:
     secret_keys_configured: list[str] = []
     secrets_kv: dict[str, str] = {}
     if opts["api_key_from"]:
-        secrets_kv["KRILL_API_KEY"] = _resolve_local_api_key(opts["api_key_from"])
-        secret_keys_configured.append("KRILL_API_KEY")
+        secrets_kv["COOK_API_KEY"] = _resolve_local_api_key(opts["api_key_from"])
+        secret_keys_configured.append("COOK_API_KEY")
     if opts["copy_slack_tokens"]:
         cfg = _load_openclaw_config(oc_dir)
         sc = _slack_channel_cfg(cfg, audit["selected_agent"])
@@ -541,10 +541,10 @@ def run_openclaw_migration(argv: list[str]) -> dict[str, Any]:
             "cutover_warnings": audit["cutover_warnings"],
         }
 
-    root = krill_root()
-    binary = _resolve_krill_binary(root, opts["binary"])
+    root = cook_root()
+    binary = _resolve_cook_binary(root, opts["binary"])
 
-    # Delegate instance scaffolding & binary selftest to `krill ctl clone create`.
+    # Delegate instance scaffolding & binary selftest to `cook ctl clone create`.
     clone_cmd = [
         str(binary),
         "ctl",
@@ -564,7 +564,7 @@ def run_openclaw_migration(argv: list[str]) -> dict[str, Any]:
         clone_cmd.extend(["--model", str(model)])
     if opts["copy_plugins"]:
         clone_cmd.append("--copy-plugins")
-    clone_env = {**os.environ, "KRILL_ROOT": str(root)}
+    clone_env = {**os.environ, "COOK_ROOT": str(root)}
     proc = subprocess.run(clone_cmd, env=clone_env, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
         raise RuntimeError(f"clone create failed: {proc.stderr.strip() or proc.stdout.strip()}")
@@ -589,13 +589,13 @@ def run_openclaw_migration(argv: list[str]) -> dict[str, Any]:
     check_env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("KRILL_", "SLACK_", "OPENAI_", "ANTHROPIC_"))
+        if not k.startswith(("COOK_", "SLACK_", "OPENAI_", "ANTHROPIC_"))
     }
-    check_env["KRILL_ROOT"] = str(dest)
+    check_env["COOK_ROOT"] = str(dest)
     if opts["copy_plugins"]:
-        check_env["KRILL_PLUGINS_DIR"] = str(dest / "plugins")
-    elif os.environ.get("KRILL_PLUGINS_DIR"):
-        check_env["KRILL_PLUGINS_DIR"] = os.environ["KRILL_PLUGINS_DIR"]
+        check_env["COOK_PLUGINS_DIR"] = str(dest / "plugins")
+    elif os.environ.get("COOK_PLUGINS_DIR"):
+        check_env["COOK_PLUGINS_DIR"] = os.environ["COOK_PLUGINS_DIR"]
     chk = subprocess.run(
         [str(dest / "bin" / "current"), "ctl", "check"],
         env=check_env,

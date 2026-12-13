@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from krill_plugin import (
+from cook_plugin import (
     ProgressTracker,
     StreamEmitter,
     emit_progress,
@@ -27,7 +27,7 @@ session_id = cfg["session_id"]
 
 web_search_env = (
     os.environ.get("CODEX_WEB_SEARCH")
-    or os.environ.get("KRILL_WEB_SEARCH")
+    or os.environ.get("COOK_WEB_SEARCH")
     or ""
 ).strip().lower()
 argv = [cfg["binary"]]

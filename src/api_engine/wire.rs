@@ -34,7 +34,7 @@ const MAX_TRAILING_DRAIN_TIME: Duration = Duration::from_millis(50);
 /// Why an in-flight SSE stream was aborted mid-response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StreamAbort {
-    /// Explicit operator cancel (`krill ctl cancel`).
+    /// Explicit operator cancel (`cook ctl cancel`).
     Cancel,
     /// Turn wall-clock deadline reached; caller should hand off to graceful wrap-up.
     Deadline,
@@ -209,7 +209,7 @@ struct ToolSpec {
 const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         name: "bash",
-        description: "Run a bash -c command in the workspace (stateless cwd per call; also runs `krill ctl`). Multiple calls run in parallel. Detach long background jobs with `nohup CMD > LOG 2>&1 </dev/null &`.",
+        description: "Run a bash -c command in the workspace (stateless cwd per call; also runs `cook ctl`). Multiple calls run in parallel. Detach long background jobs with `nohup CMD > LOG 2>&1 </dev/null &`.",
         parameters: || {
             json!({
                 "type": "object",

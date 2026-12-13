@@ -1,8 +1,8 @@
 //! Real-process integration tests for Layer 0 promotion, graceful reload, and automatic rollback.
 
-use krill::boot::promote_binary;
-use krill::ctl::trigger_reload;
-use krill::store::{create_private_dirs, now_ms, Address, Layout, ThreadStore};
+use cook::boot::promote_binary;
+use cook::ctl::trigger_reload;
+use cook::store::{create_private_dirs, now_ms, Address, Layout, ThreadStore};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn agent_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_krill"))
+    PathBuf::from(env!("CARGO_BIN_EXE_cook"))
 }
 
 fn temp_layout(tag: &str) -> Layout {
@@ -57,9 +57,9 @@ fn layer0_promotes_and_rolls_back_crashing_binary_with_stderr_report() {
     let bin = agent_bin();
     let child = Command::new(&bin)
         .args(["boot", "--mock"])
-        .env("KRILL_ROOT", layout.root())
-        .env("KRILL_BOOT_READY_TIMEOUT_SECS", "2")
-        .env("KRILL_BOOT_MIN_UPTIME_SECS", "1")
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_BOOT_READY_TIMEOUT_SECS", "2")
+        .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -138,14 +138,14 @@ fn layer0_rolls_back_hung_binary_and_ctl_promote_guards_selftest() {
     let layout = temp_layout("hung-selftest");
     let bin = agent_bin();
 
-    // Candidate failing selftest must be rejected by `krill ctl promote`.
+    // Candidate failing selftest must be rejected by `cook ctl promote`.
     let bad = layout.root().join("bad-self.sh");
     fs::write(&bad, "#!/bin/sh\necho 'bad selftest' >&2\nexit 2\n").expect("write");
     fs::set_permissions(&bad, fs::Permissions::from_mode(0o700)).expect("chmod");
     let out = Command::new(&bin)
         .args(["ctl", "promote"])
         .arg(&bad)
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("promote");
     assert!(!out.status.success());
@@ -153,9 +153,9 @@ fn layer0_rolls_back_hung_binary_and_ctl_promote_guards_selftest() {
 
     let child = Command::new(&bin)
         .args(["boot", "--mock"])
-        .env("KRILL_ROOT", layout.root())
-        .env("KRILL_BOOT_READY_TIMEOUT_SECS", "1")
-        .env("KRILL_BOOT_MIN_UPTIME_SECS", "1")
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_BOOT_READY_TIMEOUT_SECS", "1")
+        .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -204,10 +204,10 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
     let layout = temp_layout("ctl-check");
     let bin = agent_bin();
 
-    // 1. Healthy workspace passes `krill ctl check`.
+    // 1. Healthy workspace passes `cook ctl check`.
     let ok_out = Command::new(&bin)
         .args(["ctl", "check"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("ctl check");
     assert!(
@@ -241,7 +241,7 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
 
     let fail_check = Command::new(&bin)
         .args(["ctl", "check"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("failing ctl check");
     assert!(!fail_check.status.success());
@@ -259,7 +259,7 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
         .args(["ctl", "promote"])
         .arg(&bin)
         .args(["--no-reload"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("blocked promote");
     assert!(!fail_promote.status.success());
@@ -273,14 +273,14 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
         "promote must not swap bin/current when pre-promote check fails"
     );
 
-    // 3. Fix all -> `krill ctl check` passes AND `krill ctl status` lists plugin-declared `badtool.json`!
+    // 3. Fix all -> `cook ctl check` passes AND `cook ctl status` lists plugin-declared `badtool.json`!
     fs::write(&bad_ctl, "#!/usr/bin/env python3\nprint('ok')\n").expect("fix ctl");
     fs::write(layout.root().join("mcp.json"), r#"{"mcpServers": {}}"#).expect("fix mcp.json");
     fs::write(layout.root().join("badtool.json"), r#"{"enabled": true}"#)
         .expect("fix badtool.json");
     let fixed_check = Command::new(&bin)
         .args(["ctl", "check"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("fixed ctl check");
     assert!(
@@ -290,7 +290,7 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
     );
     let status_out = Command::new(&bin)
         .args(["ctl", "status"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("ctl status");
     let status_json: serde_json::Value =
@@ -313,7 +313,7 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
 
     let non_exec_check = Command::new(&bin)
         .args(["ctl", "check"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("non-exec ctl check");
     assert!(!non_exec_check.status.success());
@@ -325,7 +325,7 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
 
     let non_exec_call = Command::new(&bin)
         .args(["ctl", "badtool", "frobnicate"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("non-exec call");
     assert!(!non_exec_call.status.success());
@@ -337,13 +337,13 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
 
     let hint_out = Command::new(&bin)
         .args(["ctl", "frobnicate"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("subcmd hint");
     assert!(!hint_out.status.success());
     let hint_err = String::from_utf8_lossy(&hint_out.stderr);
     assert!(
-        hint_err.contains("krill ctl badtool frobnicate") && hint_err.contains("Tool plugins"),
+        hint_err.contains("cook ctl badtool frobnicate") && hint_err.contains("Tool plugins"),
         "expected plugin-agnostic subcommand hint + tool listing, got: {hint_err}"
     );
 
@@ -365,7 +365,7 @@ fn layer0_supervises_daemons_restarts_on_ctl_and_reconciles_daemons_json() {
     fs::write(
         &listen,
         "#!/usr/bin/env python3\nimport os, signal, sys, time\nfrom pathlib import Path\n\
-         root = Path(os.environ['KRILL_ROOT'])\n\
+         root = Path(os.environ['COOK_ROOT'])\n\
          (root / 'run' / 'echod.pid').write_text(str(os.getpid()))\n\
          print('echod started', os.getpid(), flush=True)\n\
          stop = False\n\
@@ -379,14 +379,14 @@ fn layer0_supervises_daemons_restarts_on_ctl_and_reconciles_daemons_json() {
 
     let boot_child = Command::new(&bin)
         .args(["boot", "--mock"])
-        .env("KRILL_ROOT", layout.root())
-        .env("KRILL_BOOT_READY_TIMEOUT_SECS", "5")
-        .env("KRILL_BOOT_MIN_UPTIME_SECS", "1")
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_BOOT_READY_TIMEOUT_SECS", "5")
+        .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn krill boot");
+        .expect("spawn cook boot");
     let _guard = ChildGuard(boot_child);
     let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
 
@@ -396,7 +396,7 @@ fn layer0_supervises_daemons_restarts_on_ctl_and_reconciles_daemons_json() {
     while Instant::now() < deadline {
         let out = Command::new(&bin)
             .args(["ctl", "daemons"])
-            .env("KRILL_ROOT", layout.root())
+            .env("COOK_ROOT", layout.root())
             .output()
             .expect("ctl daemons");
         if out.status.success() {
@@ -416,10 +416,10 @@ fn layer0_supervises_daemons_restarts_on_ctl_and_reconciles_daemons_json() {
     let pid1 = first_pid.expect("expected echod daemon running under Layer 0");
     assert!(layout.logs_dir().join("echod.log").is_file());
 
-    // Hot-restart `echod` via `krill ctl restart echod` -> PID changes and restarts >= 1!
+    // Hot-restart `echod` via `cook ctl restart echod` -> PID changes and restarts >= 1!
     let restart_out = Command::new(&bin)
         .args(["ctl", "restart", "echod"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("ctl restart");
     assert!(restart_out.status.success());
@@ -429,7 +429,7 @@ fn layer0_supervises_daemons_restarts_on_ctl_and_reconciles_daemons_json() {
     while Instant::now() < deadline2 {
         let out = Command::new(&bin)
             .args(["ctl", "daemons"])
-            .env("KRILL_ROOT", layout.root())
+            .env("COOK_ROOT", layout.root())
             .output()
             .expect("ctl daemons after restart");
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
@@ -455,7 +455,7 @@ fn layer0_supervises_daemons_restarts_on_ctl_and_reconciles_daemons_json() {
     while Instant::now() < deadline3 {
         let out = Command::new(&bin)
             .args(["ctl", "daemons"])
-            .env("KRILL_ROOT", layout.root())
+            .env("COOK_ROOT", layout.root())
             .output()
             .expect("ctl daemons empty");
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
@@ -501,7 +501,7 @@ fn layer0_reloads_dotenv_edits_and_deletions_live_on_daemon_restart() {
     // Pre-populate LIVE_A & LIVE_B on boot's own env (simulating systemd `EnvironmentFile=`).
     let child = Command::new(&bin)
         .args(["boot", "--mock"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .env("LIVE_A", "v1")
         .env("LIVE_B", "keep1")
         .stdin(Stdio::null())
@@ -534,7 +534,7 @@ fn layer0_reloads_dotenv_edits_and_deletions_live_on_daemon_restart() {
     fs::write(layout.env_path(), "LIVE_A=v2\n").expect("updated .env");
     let restart = Command::new(&bin)
         .args(["ctl", "restart", "envprobe"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("ctl restart");
     assert!(restart.status.success());
@@ -559,16 +559,16 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
     fs::write(&run_script, "#!/usr/bin/env python3\nprint('ok')\n").expect("run");
     fs::set_permissions(&run_script, fs::Permissions::from_mode(0o755)).expect("chmod");
 
-    // 1. Stale MYCLI_BIN in `.env` -> `krill ctl check` must catch it proactively!
+    // 1. Stale MYCLI_BIN in `.env` -> `cook ctl check` must catch it proactively!
     fs::write(
         layout.env_path(),
-        "KRILL_ENGINE=mycli\nMYCLI_BIN=/nonexistent/path/to/mycli\n",
+        "COOK_ENGINE=mycli\nMYCLI_BIN=/nonexistent/path/to/mycli\n",
     )
     .expect("write bad .env");
     let bad = Command::new(&bin)
         .args(["ctl", "check"])
-        .env("KRILL_ROOT", layout.root())
-        .env_remove("KRILL_ENGINE")
+        .env("COOK_ROOT", layout.root())
+        .env_remove("COOK_ENGINE")
         .env_remove("MYCLI_BIN")
         .output()
         .expect("bad ctl check");
@@ -579,19 +579,19 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
         "expected stale binary error, got: {bad_err}"
     );
 
-    // 2. Point MYCLI_BIN to a real executable -> `krill ctl check` passes!
+    // 2. Point MYCLI_BIN to a real executable -> `cook ctl check` passes!
     let fake_cli = layout.root().join("fake-mycli");
     fs::write(&fake_cli, "#!/bin/sh\necho ok\n").expect("fake cli");
     fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).expect("chmod fake");
     fs::write(
         layout.env_path(),
-        format!("KRILL_ENGINE=mycli\nMYCLI_BIN={}\n", fake_cli.display()),
+        format!("COOK_ENGINE=mycli\nMYCLI_BIN={}\n", fake_cli.display()),
     )
     .expect("write good .env");
     let good = Command::new(&bin)
         .args(["ctl", "check"])
-        .env("KRILL_ROOT", layout.root())
-        .env_remove("KRILL_ENGINE")
+        .env("COOK_ROOT", layout.root())
+        .env_remove("COOK_ENGINE")
         .env_remove("MYCLI_BIN")
         .output()
         .expect("good ctl check");
@@ -602,11 +602,11 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
     );
 
     // 2b. Even when invoked inside a live kernel whose inherited process env still holds the
-    //     stale pre-reload `MYCLI_BIN`, `krill ctl check` MUST honor the repaired on-disk `.env`!
+    //     stale pre-reload `MYCLI_BIN`, `cook ctl check` MUST honor the repaired on-disk `.env`!
     let good_under_stale_env = Command::new(&bin)
         .args(["ctl", "check"])
-        .env("KRILL_ROOT", layout.root())
-        .env("KRILL_ENGINE", "mycli")
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_ENGINE", "mycli")
         .env("MYCLI_BIN", "/nonexistent/stale/pre-reload-env")
         .output()
         .expect("ctl check under stale inherited env");
@@ -616,11 +616,11 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
         String::from_utf8_lossy(&good_under_stale_env.stderr)
     );
 
-    // 3. Standalone `krill kernel --mock` survives `krill ctl reload` via in-place re-exec!
+    // 3. Standalone `cook kernel --mock` survives `cook ctl reload` via in-place re-exec!
     let mut k_child = Command::new(&bin)
         .args(["kernel", "--mock"])
-        .env("KRILL_ROOT", layout.root())
-        .env_remove("KRILL_ENV_FRESH")
+        .env("COOK_ROOT", layout.root())
+        .env_remove("COOK_ENV_FRESH")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -634,7 +634,7 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
     fs::write(
         layout.env_path(),
         format!(
-            "KRILL_NAME=reloaded-agent\nKRILL_ENGINE=mycli\nMYCLI_BIN={}\n",
+            "COOK_NAME=reloaded-agent\nCOOK_ENGINE=mycli\nMYCLI_BIN={}\n",
             fake_cli.display()
         ),
     )
@@ -642,12 +642,12 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
 
     let reload = Command::new(&bin)
         .args(["ctl", "reload"])
-        .env("KRILL_ROOT", layout.root())
+        .env("COOK_ROOT", layout.root())
         .output()
         .expect("ctl reload");
     assert!(reload.status.success());
 
-    // Wait for `run/ready` to be rewritten with a newer `started_ms` and the updated `KRILL_NAME`!
+    // Wait for `run/ready` to be rewritten with a newer `started_ms` and the updated `COOK_NAME`!
     let dl = Instant::now() + Duration::from_secs(6);
     let mut reloaded = false;
     while Instant::now() < dl {

@@ -1,8 +1,8 @@
 //! Layer 0 immutable watchdog, daemon supervisor, and atomic release promotion with auto-rollback.
 //!
-//! `krill boot` supervises BOTH `bin/current kernel` (with automatic rollback to `bin/previous`
+//! `cook boot` supervises BOTH `bin/current kernel` (with automatic rollback to `bin/previous`
 //! if a promoted binary crashes or hangs before `run/ready` or `min_uptime`) AND any configured
-//! plugin daemons (`daemons.json` / `KRILL_DAEMONS`, hot-restartable via `krill ctl restart <name|all>`).
+//! plugin daemons (`daemons.json` / `COOK_DAEMONS`, hot-restartable via `cook ctl restart <name|all>`).
 
 mod daemons;
 
@@ -60,11 +60,11 @@ impl BootConfig {
                 .filter(|v| !v.trim().is_empty())
                 .or_else(|| dotenv.get(k).filter(|v| !v.trim().is_empty()).cloned())
         };
-        let ready_secs = env_or("KRILL_BOOT_READY_TIMEOUT_SECS")
+        let ready_secs = env_or("COOK_BOOT_READY_TIMEOUT_SECS")
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| *v > 0)
             .unwrap_or(DEFAULT_READY_TIMEOUT_SECS);
-        let min_uptime_secs = env_or("KRILL_BOOT_MIN_UPTIME_SECS")
+        let min_uptime_secs = env_or("COOK_BOOT_MIN_UPTIME_SECS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(DEFAULT_MIN_UPTIME_SECS);
         Self {
@@ -109,7 +109,7 @@ pub fn promote_binary(
     }
 
     let ts = now_ms();
-    let release_name = format!("krill-{ts}-{}-{}", std::process::id(), next_seq());
+    let release_name = format!("cook-{ts}-{}-{}", std::process::id(), next_seq());
     let release_path = layout.releases_dir().join(&release_name);
     let tmp_path = layout.releases_dir().join(format!(".{release_name}.tmp"));
 
@@ -190,10 +190,10 @@ pub fn run_bootloader(config: BootConfig, stop: Arc<AtomicBool>) -> Result<()> {
     // shutting down cleanly only after the kernel loop exits and `daemons` is dropped.
     let daemons = DaemonSupervisor::spawn(config.layout.clone(), config.initial_env_keys.clone());
     let dotenv = parse_env_file(&config.layout.env_path());
-    let shutdown_grace = std::env::var("KRILL_BOOT_SHUTDOWN_GRACE_SECS")
+    let shutdown_grace = std::env::var("COOK_BOOT_SHUTDOWN_GRACE_SECS")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| dotenv.get("KRILL_BOOT_SHUTDOWN_GRACE_SECS").cloned())
+        .or_else(|| dotenv.get("COOK_BOOT_SHUTDOWN_GRACE_SECS").cloned())
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
         .map(Duration::from_secs)

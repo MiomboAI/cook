@@ -21,9 +21,9 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-KRILL_BIN = REPO / "target" / "debug" / "krill"
-if not KRILL_BIN.exists():
-    KRILL_BIN = REPO / "target" / "release" / "krill"
+COOK_BIN = REPO / "target" / "debug" / "cook"
+if not COOK_BIN.exists():
+    COOK_BIN = REPO / "target" / "release" / "cook"
 
 sys.path.insert(0, str(REPO / "plugins" / "lib"))
 sys.path.insert(0, str(REPO / "plugins" / "comms" / "slack"))
@@ -431,8 +431,8 @@ class TestSlackPluginEndToEnd(unittest.TestCase):
 
         env = os.environ.copy()
         env.update({
-            "KRILL_ROOT": str(root),
-            "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
+            "COOK_ROOT": str(root),
+            "COOK_PLUGINS_DIR": str(REPO / "plugins"),
             "SLACK_BOT_TOKEN": "xoxb-test",
             "SLACK_APP_TOKEN": "xapp-test",
             "SLACK_API_BASE": api_base,
@@ -441,7 +441,7 @@ class TestSlackPluginEndToEnd(unittest.TestCase):
         })
 
         slack_proc = subprocess.Popen(
-            [str(KRILL_BIN), "plugin", "slack"],
+            [str(COOK_BIN), "plugin", "slack"],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -474,7 +474,7 @@ class TestSlackPluginEndToEnd(unittest.TestCase):
 
             # Now boot the Rust microkernel in --mock mode -> picks up inbox file and writes outbox!
             kernel_proc = subprocess.Popen(
-                [str(KRILL_BIN), "kernel", "--mock"],
+                [str(COOK_BIN), "kernel", "--mock"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -490,22 +490,22 @@ class TestSlackPluginEndToEnd(unittest.TestCase):
                 time.sleep(0.05)
             self.assertTrue(posted, f"expected reply posted to Slack; records={records}")
 
-            # Exercise `krill ctl read` and `krill ctl who` directly through the Slack plugin ctl.
+            # Exercise `cook ctl read` and `cook ctl who` directly through the Slack plugin ctl.
             read_out = subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "read", "slack:dm:DDM1", "--limit", "5"], env=env, text=True
+                [str(COOK_BIN), "ctl", "read", "slack:dm:DDM1", "--limit", "5"], env=env, text=True
             )
             self.assertEqual(json.loads(read_out)["messages"][0]["text"], "prev")
 
             who_out = subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "who", "slack"], env=env, text=True
+                [str(COOK_BIN), "ctl", "who", "slack"], env=env, text=True
             )
             people = json.loads(who_out)["people"]
             self.assertEqual(len(people), 1)
             self.assertEqual(people[0]["id"], "UDEREK")
 
-            # Exercise rich table send via `krill ctl send`.
+            # Exercise rich table send via `cook ctl send`.
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "send", "slack:dm:DDM1", "| Col | Val |\n| --- | --- |\n| a | 1 |"],
+                [str(COOK_BIN), "ctl", "send", "slack:dm:DDM1", "| Col | Val |\n| --- | --- |\n| a | 1 |"],
                 env=env,
                 stdout=subprocess.DEVNULL,
             )
@@ -567,10 +567,10 @@ class TestAllSevenEnginePlugins(unittest.TestCase):
                 )
                 shim.chmod(0o700)
                 env = os.environ.copy()
-                for k in ("KRILL_MODEL", "KRILL_EFFORT", "KRILL_SERVICE_TIER", "KRILL_SESSION_ID"):
+                for k in ("COOK_MODEL", "COOK_EFFORT", "COOK_SERVICE_TIER", "COOK_SESSION_ID"):
                     env.pop(k, None)
                 env[bin_env] = str(shim)
-                env["KRILL_WORKDIR"] = str(tmp)
+                env["COOK_WORKDIR"] = str(tmp)
 
                 run_script = REPO / "plugins" / "engines" / name / "run"
                 out = subprocess.check_output([str(run_script)], input="hello", env=env, text=True)
@@ -581,7 +581,7 @@ class TestAllSevenEnginePlugins(unittest.TestCase):
                 self.assertIn(must_flag, argv_logged, f"engine={name} missing {must_flag}")
                 self.assertIn(default_model, argv_logged, f"engine={name} missing default model {default_model}")
 
-            # Verify arbitrary per-engine model via <ENGINE>_MODEL, KRILL_MODEL precedence, and <ENGINE>_EXTRA_ARGS
+            # Verify arbitrary per-engine model via <ENGINE>_MODEL, COOK_MODEL precedence, and <ENGINE>_EXTRA_ARGS
             pi_argv = tmp / "pi-custom.argv"
             pi_shim = tmp / "fake-pi-custom.sh"
             pi_shim.write_text(
@@ -591,13 +591,13 @@ class TestAllSevenEnginePlugins(unittest.TestCase):
             )
             pi_shim.chmod(0o700)
             pi_env = os.environ.copy()
-            for k in ("KRILL_MODEL", "KRILL_EFFORT", "KRILL_SESSION_ID"):
+            for k in ("COOK_MODEL", "COOK_EFFORT", "COOK_SESSION_ID"):
                 pi_env.pop(k, None)
             pi_env.update({
                 "PI_BIN": str(pi_shim),
                 "PI_MODEL": "any-provider/any-pi-model",
                 "PI_EXTRA_ARGS": "--thinking high",
-                "KRILL_WORKDIR": str(tmp),
+                "COOK_WORKDIR": str(tmp),
             })
             out = json.loads(subprocess.check_output(
                 [str(REPO / "plugins" / "engines" / "pi" / "run")],
@@ -610,8 +610,8 @@ class TestAllSevenEnginePlugins(unittest.TestCase):
             self.assertIn("any-provider/any-pi-model", logged)
             self.assertIn("--thinking high", logged)
 
-            # KRILL_MODEL overrides PI_MODEL when both are set
-            pi_env["KRILL_MODEL"] = "override/custom-model-2"
+            # COOK_MODEL overrides PI_MODEL when both are set
+            pi_env["COOK_MODEL"] = "override/custom-model-2"
             out2 = json.loads(subprocess.check_output(
                 [str(REPO / "plugins" / "engines" / "pi" / "run")],
                 input="hello",
@@ -653,7 +653,7 @@ class TestAllSevenEnginePlugins(unittest.TestCase):
                 encoding="utf-8",
             )
             mem_env = os.environ.copy()
-            mem_env["KRILL_ROOT"] = str(mem_root)
+            mem_env["COOK_ROOT"] = str(mem_root)
             res = json.loads(subprocess.check_output(
                 [str(REPO / "plugins" / "memory" / "ctl"), "search", "PROJECT-ORBIT-7741 Alex"],
                 env=mem_env,
@@ -672,7 +672,7 @@ class TestAllSevenEnginePlugins(unittest.TestCase):
 
 class TestParallelMultiCliWorkers(unittest.TestCase):
     def test_workers_run_scrubs_frontend_model_and_supports_override(self) -> None:
-        self.assertTrue(KRILL_BIN.is_file(), f"build agent first: {KRILL_BIN}")
+        self.assertTrue(COOK_BIN.is_file(), f"build agent first: {COOK_BIN}")
         root = Path(tempfile.mkdtemp(prefix="agent-v3-wrk-run-"))
         try:
             plugins_dir = root / "plugins"
@@ -684,9 +684,9 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
                 "import json, os, sys\n"
                 "prompt = sys.stdin.read()\n"
                 "print(json.dumps({\n"
-                "    'response': f'model={os.environ.get(\"KRILL_MODEL\", \"DEFAULT\")}|prompt={prompt}',\n"
+                "    'response': f'model={os.environ.get(\"COOK_MODEL\", \"DEFAULT\")}|prompt={prompt}',\n"
                 "    'session_id': 'sid-sync-1',\n"
-                "    'served_model': os.environ.get('KRILL_MODEL') or 'echo-default',\n"
+                "    'served_model': os.environ.get('COOK_MODEL') or 'echo-default',\n"
                 "}))\n",
                 encoding="utf-8",
             )
@@ -696,21 +696,21 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             (plugins_dir / "lib").symlink_to(REPO / "plugins" / "lib")
 
             (root / ".env").write_text(
-                "KRILL_ENGINE=agy\nKRILL_MODEL=Gemini 4 Neon (High)\nKRILL_EFFORT=high\n",
+                "COOK_ENGINE=agy\nCOOK_MODEL=Gemini 4 Neon (High)\nCOOK_EFFORT=high\n",
                 encoding="utf-8",
             )
             env = os.environ.copy()
             env.update({
-                "KRILL_ROOT": str(root),
-                "KRILL_PLUGINS_DIR": str(plugins_dir),
-                "KRILL_ENGINE": "agy",
-                "KRILL_MODEL": "Gemini 4 Neon (High)",
-                "KRILL_EFFORT": "high",
+                "COOK_ROOT": str(root),
+                "COOK_PLUGINS_DIR": str(plugins_dir),
+                "COOK_ENGINE": "agy",
+                "COOK_MODEL": "Gemini 4 Neon (High)",
+                "COOK_EFFORT": "high",
             })
 
-            # Without --model, front-end KRILL_MODEL MUST be scrubbed!
+            # Without --model, front-end COOK_MODEL MUST be scrubbed!
             out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "run", "echoeng", "hello world"],
+                [str(COOK_BIN), "ctl", "workers", "run", "echoeng", "hello world"],
                 env=env,
                 text=True,
             ))
@@ -720,7 +720,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
 
             # With explicit --model, override MUST pass through!
             out2 = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "run", "echoeng", "--model", "custom-x", "hi"],
+                [str(COOK_BIN), "ctl", "workers", "run", "echoeng", "--model", "custom-x", "hi"],
                 env=env,
                 text=True,
             ))
@@ -729,7 +729,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
 
             # Built-in `shell` worker runs raw `sh -c` with zero LLM invocation
             sh_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "run", "shell", "printf 'SHELL_SYNC_OK'"],
+                [str(COOK_BIN), "ctl", "workers", "run", "shell", "printf 'SHELL_SYNC_OK'"],
                 env=env,
                 text=True,
             ))
@@ -740,7 +740,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             # Unquoted multi-arg POSIX shell commands preserve quoting (`shlex.join`) and short flags (`-c`)!
             sh_multi = json.loads(subprocess.check_output(
                 [
-                    str(KRILL_BIN), "ctl", "workers", "run", "shell",
+                    str(COOK_BIN), "ctl", "workers", "run", "shell",
                     sys.executable, "-c", "import hashlib; print(hashlib.sha256(b'ok').hexdigest()[:8])",
                 ],
                 env=env,
@@ -752,7 +752,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_four_parallel_cli_posix_workers_notify_kernel_resume_pty_and_kill(self) -> None:
-        self.assertTrue(KRILL_BIN.is_file(), f"build agent first: {KRILL_BIN}")
+        self.assertTrue(COOK_BIN.is_file(), f"build agent first: {COOK_BIN}")
         root = Path(tempfile.mkdtemp(prefix="agent-v3-wrk-posix-"))
         kernel_proc: subprocess.Popen[str] | None = None
         spawned_names: list[str] = []
@@ -776,12 +776,12 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
 
             env = os.environ.copy()
             env.update({
-                "KRILL_ROOT": str(root),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
-                "KRILL_ADDR": "cli:coord",
+                "COOK_ROOT": str(root),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_ADDR": "cli:coord",
                 # Deliberately set a front-end model that would break other CLIs if leaked!
-                "KRILL_ENGINE": "pi",
-                "KRILL_MODEL": "zai/glm-5.3-flash",
+                "COOK_ENGINE": "pi",
+                "COOK_MODEL": "zai/glm-5.3-flash",
             })
 
             for eng, bin_var, default_model, stdout_payload in cli_specs:
@@ -794,7 +794,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
                     "sys.stderr.flush()\n"
                     "time.sleep(0.9)\n"
                     "t1 = time.time()\n"
-                    f"open({str(timing_dir / (eng + '.json'))!r}, 'a').write(json.dumps({{'argv': sys.argv[1:], 't0': t0, 't1': t1, 'leaked_model': os.environ.get('KRILL_MODEL')}}) + '\\n')\n"
+                    f"open({str(timing_dir / (eng + '.json'))!r}, 'a').write(json.dumps({{'argv': sys.argv[1:], 't0': t0, 't1': t1, 'leaked_model': os.environ.get('COOK_MODEL')}}) + '\\n')\n"
                     f"sys.stdout.write('{stdout_payload}\\n')\n",
                     encoding="utf-8",
                 )
@@ -803,7 +803,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
 
             # Start real Rust microkernel (--mock) to receive worker completion signals!
             kernel_proc = subprocess.Popen(
-                [str(KRILL_BIN), "kernel", "--mock"],
+                [str(COOK_BIN), "kernel", "--mock"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -818,7 +818,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             t_start = time.time()
             for eng, _, _, _ in cli_specs:
                 res = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "workers", "spawn", eng, f"work for {eng}", "--name", f"job-{eng}"],
+                    [str(COOK_BIN), "ctl", "workers", "spawn", eng, f"work for {eng}", "--name", f"job-{eng}"],
                     env=env,
                     text=True,
                 ))
@@ -845,7 +845,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             for eng, _, default_model, _ in cli_specs:
                 rec = json.loads((timing_dir / f"{eng}.json").read_text(encoding="utf-8").splitlines()[0])
                 intervals.append((rec["t0"], rec["t1"]))
-                self.assertIsNone(rec["leaked_model"], f"{eng} leaked front-end KRILL_MODEL")
+                self.assertIsNone(rec["leaked_model"], f"{eng} leaked front-end COOK_MODEL")
                 self.assertIn(default_model, " ".join(rec["argv"]), f"{eng} did not use default model {default_model}")
             latest_start = max(t0 for t0, _ in intervals)
             earliest_end = min(t1 for _, t1 in intervals)
@@ -857,7 +857,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
 
             # Verify list, peek, and read subcommands
             listed = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "list"], env=env, text=True
+                [str(COOK_BIN), "ctl", "workers", "list"], env=env, text=True
             ))
             by_name = {w["name"]: w for w in listed["workers"]}
             for eng, _, _, _ in cli_specs:
@@ -865,18 +865,18 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
                 self.assertEqual(by_name[f"job-{eng}"]["session_id"], f"sid-{eng}-1")
 
             read_cl = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "read", "job-claude"], env=env, text=True
+                [str(COOK_BIN), "ctl", "workers", "read", "job-claude"], env=env, text=True
             ))
             self.assertEqual(read_cl["result"]["response"], "claude-done")
 
             peek_cl = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "peek", "job-claude"], env=env, text=True
+                [str(COOK_BIN), "ctl", "workers", "peek", "job-claude"], env=env, text=True
             ))
             self.assertIn("progress from claude", peek_cl["output"])
 
             # Verify --resume inherits engine + session_id from job-claude!
             res_resume = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "spawn", "--resume", "job-claude", "--name", "job-claude-2", "--no-notify", "follow up"],
+                [str(COOK_BIN), "ctl", "workers", "spawn", "--resume", "job-claude", "--name", "job-claude-2", "--no-notify", "follow up"],
                 env=env,
                 text=True,
             ))
@@ -885,7 +885,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             deadline = time.time() + 5.0
             while time.time() < deadline:
                 r2 = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "workers", "read", "job-claude-2"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "workers", "read", "job-claude-2"], env=env, text=True
                 ))
                 if r2["meta"]["status"] == "completed":
                     break
@@ -894,13 +894,13 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             claude_runs = [json.loads(line) for line in (timing_dir / "claude.json").read_text(encoding="utf-8").splitlines()]
             self.assertIn("--resume sid-claude-1", " ".join(claude_runs[-1]["argv"]))
 
-            # Verify `workers spawn shell` runs detached with live progress and pushes mid-run signals via `krill ctl event`!
+            # Verify `workers spawn shell` runs detached with live progress and pushes mid-run signals via `cook ctl event`!
             outbox_before_shell = len([p for p in outbox.iterdir() if p.suffix == ".json" and not p.name.startswith(".")])
             sh_res = json.loads(subprocess.check_output(
                 [
-                    str(KRILL_BIN), "ctl", "workers", "spawn", "shell", "--name", "job-shell",
+                    str(COOK_BIN), "ctl", "workers", "spawn", "shell", "--name", "job-shell",
                     f'echo "phase 1 starting"; '
-                    f'"{KRILL_BIN}" ctl event --sender "worker:$KRILL_WORKER_NAME" --text "MILESTONE_SIGNAL"; '
+                    f'"{COOK_BIN}" ctl event --sender "worker:$COOK_WORKER_NAME" --text "MILESTONE_SIGNAL"; '
                     'echo "SHELL_DONE_OK"',
                 ],
                 env=env,
@@ -910,7 +910,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             deadline = time.time() + 5.0
             while time.time() < deadline:
                 r_sh = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "workers", "read", "job-shell"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "workers", "read", "job-shell"], env=env, text=True
                 ))
                 if r_sh["meta"]["status"] == "completed":
                     break
@@ -918,10 +918,10 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             self.assertEqual(r_sh["meta"]["status"], "completed")
             self.assertIn("SHELL_DONE_OK", r_sh["result"]["response"])
             pk_done = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "peek", "job-shell"], env=env, text=True
+                [str(COOK_BIN), "ctl", "workers", "peek", "job-shell"], env=env, text=True
             ))
             self.assertIn("phase 1 starting", pk_done["output"])
-            # Kernel received both the worker's mid-run `krill ctl event` signal AND completion signal!
+            # Kernel received both the worker's mid-run `cook ctl event` signal AND completion signal!
             deadline = time.time() + 5.0
             got_milestone = False
             while time.time() < deadline:
@@ -932,12 +932,12 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
                         got_milestone = True
                         break
                 time.sleep(0.05)
-            self.assertTrue(got_milestone, "expected kernel to process mid-run signal from `krill ctl event`")
+            self.assertTrue(got_milestone, "expected kernel to process mid-run signal from `cook ctl event`")
 
             # Verify interactive `pty` worker: blocks on prompt -> idle-alert marks blocked -> `send` unblocks!
             pty_res = json.loads(subprocess.check_output(
                 [
-                    str(KRILL_BIN), "ctl", "workers", "spawn", "pty", "--name", "job-pty",
+                    str(COOK_BIN), "ctl", "workers", "spawn", "pty", "--name", "job-pty",
                     "--idle-alert", "1",
                     "printf 'Proceed with deploy? [y/N]: '; read ans; echo \"PTY_UNBLOCKED:$ans\"",
                 ],
@@ -950,7 +950,7 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             got_blocked = False
             while time.time() < deadline:
                 lst = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "workers", "list", "--blocked"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "workers", "list", "--blocked"], env=env, text=True
                 ))
                 if lst["counts"]["blocked"] >= 1 and any(w["name"] == "job-pty" and w.get("blocked_reason") == "idle_pty" for w in lst["workers"]):
                     got_blocked = True
@@ -958,20 +958,20 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
                 time.sleep(0.05)
             self.assertTrue(got_blocked, "expected interactive PTY worker to transition to state=blocked (idle_pty)")
             pk_pty = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "peek", "job-pty"], env=env, text=True
+                [str(COOK_BIN), "ctl", "workers", "peek", "job-pty"], env=env, text=True
             ))
             self.assertIn("Proceed with deploy? [y/N]:", pk_pty["output"])
 
             # Send 'yes' to unblock the PTY worker -> completes cleanly!
             send_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "send", "job-pty", "yes"], env=env, text=True
+                [str(COOK_BIN), "ctl", "workers", "send", "job-pty", "yes"], env=env, text=True
             ))
             self.assertTrue(send_out["sent"])
             self.assertIn("PTY_UNBLOCKED:yes", send_out.get("output", ""))
             deadline = time.time() + 5.0
             while time.time() < deadline:
                 r_pty = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "workers", "read", "job-pty"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "workers", "read", "job-pty"], env=env, text=True
                 ))
                 if r_pty["meta"]["status"] == "completed":
                     break
@@ -988,20 +988,20 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
             env_slow = env.copy()
             env_slow["KIMI_BIN"] = str(slow_shim)
             res_slow = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "spawn", "kimi", "--name", "job-slow", "wait forever"],
+                [str(COOK_BIN), "ctl", "workers", "spawn", "kimi", "--name", "job-slow", "wait forever"],
                 env=env_slow,
                 text=True,
             ))
             spawned_names.append(res_slow["name"])
             time.sleep(0.2)
             kill_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "kill", "job-slow"], env=env_slow, text=True
+                [str(COOK_BIN), "ctl", "workers", "kill", "job-slow"], env=env_slow, text=True
             ))
             self.assertTrue(kill_out["killed"])
             self.assertTrue(kill_out["was_live"])
             time.sleep(0.3)
             r_slow = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "read", "job-slow"], env=env_slow, text=True
+                [str(COOK_BIN), "ctl", "workers", "read", "job-slow"], env=env_slow, text=True
             ))
             self.assertEqual(r_slow["meta"]["status"], "killed")
             self.assertFalse(r_slow["alive"])
@@ -1010,8 +1010,8 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
         finally:
             for wname in spawned_names:
                 subprocess.run(
-                    [str(KRILL_BIN), "ctl", "workers", "kill", wname],
-                    env={**os.environ, "KRILL_ROOT": str(root), "KRILL_PLUGINS_DIR": str(REPO / "plugins")},
+                    [str(COOK_BIN), "ctl", "workers", "kill", wname],
+                    env={**os.environ, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(REPO / "plugins")},
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             if kernel_proc:
@@ -1025,26 +1025,26 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
 
 class TestSimCommsPlugin(unittest.TestCase):
     def test_sim_plugin_parity_routing_formatting_leases_and_visibility(self) -> None:
-        self.assertTrue(KRILL_BIN.is_file(), f"build agent first: {KRILL_BIN}")
+        self.assertTrue(COOK_BIN.is_file(), f"build agent first: {COOK_BIN}")
         root = Path(tempfile.mkdtemp(prefix="agent-v3-sim-"))
         sim_proc: subprocess.Popen[str] | None = None
         kernel_proc: subprocess.Popen[str] | None = None
         try:
             env = os.environ.copy()
             env.update({
-                "KRILL_ROOT": str(root),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_ROOT": str(root),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
                 "BRIDGE_CHANNEL_ID": "CBRIDGE",
                 "SLACK_BOT_ALLOWLIST": "UPEERB01",
                 "LIVENESS_CHANNEL_ID": "CLIVE",
                 "LIVENESS_LEASE_MINUTES": "15",
                 "SIM_LEASE_INTERVAL_SECS": "0.25",
-                "KRILL_NAME": "SimCanary",
+                "COOK_NAME": "SimCanary",
             })
 
-            # Start `krill plugin sim` BEFORE kernel boots (verifies spool buffering!)
+            # Start `cook plugin sim` BEFORE kernel boots (verifies spool buffering!)
             sim_proc = subprocess.Popen(
-                [str(KRILL_BIN), "plugin", "sim"],
+                [str(COOK_BIN), "plugin", "sim"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1055,7 +1055,7 @@ class TestSimCommsPlugin(unittest.TestCase):
             deadline = time.time() + 5.0
             while time.time() < deadline:
                 leases = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "comms", "sim", "leases"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "comms", "sim", "leases"], env=env, text=True
                 ))
                 if len(leases.get("scheduled", [])) >= 1:
                     break
@@ -1064,28 +1064,28 @@ class TestSimCommsPlugin(unittest.TestCase):
 
             # 1) DM buffered before kernel starts (including piped self mention)
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "comms", "sim", "inject",
+                [str(COOK_BIN), "ctl", "comms", "sim", "inject",
                  "--channel", "DDM1", "--user", "UOWNER01", "--ts", "1700.001",
                  "--text", "<@UAGENT01|agent> hello in dm"],
                 env=env, stdout=subprocess.DEVNULL,
             )
             # Duplicate of the exact same (channel, ts) -> must be deduped!
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "comms", "sim", "inject",
+                [str(COOK_BIN), "ctl", "comms", "sim", "inject",
                  "--channel", "DDM1", "--user", "UOWNER01", "--ts", "1700.001",
                  "--text", "<@UAGENT01|agent> hello in dm"],
                 env=env, stdout=subprocess.DEVNULL,
             )
             # 2) Blocked bot mention -> must be dropped with reason bot_not_allowlisted
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "comms", "sim", "inject",
+                [str(COOK_BIN), "ctl", "comms", "sim", "inject",
                  "--channel", "CBRIDGE", "--user", "UBLKBT01", "--bot-id", "BBLK",
                  "--ts", "1700.002", "--text", "<@UAGENT01> ping from blocked"],
                 env=env, stdout=subprocess.DEVNULL,
             )
             # 3) Allowlisted peer bot mention -> routed with from_bot=True; reply strips <@UPEERB01>
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "comms", "sim", "inject",
+                [str(COOK_BIN), "ctl", "comms", "sim", "inject",
                  "--channel", "CBRIDGE", "--user", "UPEERB01", "--bot-id", "BPEER",
                  "--ts", "1700.003", "--text", "<@UAGENT01> hey from <@UPEERB01>"],
                 env=env, stdout=subprocess.DEVNULL,
@@ -1093,7 +1093,7 @@ class TestSimCommsPlugin(unittest.TestCase):
 
             # Boot Rust microkernel (--mock) after events are buffered
             kernel_proc = subprocess.Popen(
-                [str(KRILL_BIN), "kernel", "--mock"],
+                [str(COOK_BIN), "kernel", "--mock"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1103,7 +1103,7 @@ class TestSimCommsPlugin(unittest.TestCase):
             deadline = time.time() + 5.0
             while time.time() < deadline:
                 tr = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "comms", "sim", "transcript"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "comms", "sim", "transcript"], env=env, text=True
                 ))
                 ch = tr["channels"]
                 dm_out = [m for m in ch.get("DDM1", []) if m.get("direction") == "out"]
@@ -1121,35 +1121,35 @@ class TestSimCommsPlugin(unittest.TestCase):
             self.assertTrue(br_out[0]["mentions_stripped"])
             self.assertNotIn("<@UPEERB01>", br_out[0]["text"])
 
-            # Verify direct `krill ctl send` rich rendering:
+            # Verify direct `cook ctl send` rich rendering:
             # a) markdown table -> markdown_block
             res_tbl = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "sim:dm:DDM1", "| H1 | H2 |\n| --- | --- |\n| x | y |"],
+                [str(COOK_BIN), "ctl", "send", "sim:dm:DDM1", "| H1 | H2 |\n| --- | --- |\n| x | y |"],
                 env=env, text=True,
             ))
             self.assertEqual(res_tbl["plan_kind"], "markdown_block")
             # b) table INSIDE fenced code block -> text_chunks (NOT markdown_block!)
             res_code = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "sim:dm:DDM1", "```\n| A | B |\n| --- | --- |\n| 1 | 2 |\n```"],
+                [str(COOK_BIN), "ctl", "send", "sim:dm:DDM1", "```\n| A | B |\n| --- | --- |\n| 1 | 2 |\n```"],
                 env=env, text=True,
             ))
             self.assertEqual(res_code["plan_kind"], "text_chunks")
             # c) 3+ chunks -> file_attach saved to state/sim/attachments/
             huge = "\n".join(f"line {i:04d} " + ("x" * 70) for i in range(160))
             res_file = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "sim:dm:DDM1", huge],
+                [str(COOK_BIN), "ctl", "send", "sim:dm:DDM1", huge],
                 env=env, text=True,
             ))
             self.assertEqual(res_file["plan_kind"], "file_attach")
             self.assertTrue(Path(res_file["attachment_file"]).is_file())
 
-            # Verify `krill ctl read` and `krill ctl who`
+            # Verify `cook ctl read` and `cook ctl who`
             hist = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "read", "sim:dm:DDM1", "--limit", "10"], env=env, text=True
+                [str(COOK_BIN), "ctl", "read", "sim:dm:DDM1", "--limit", "10"], env=env, text=True
             ))
             self.assertGreaterEqual(len(hist["messages"]), 4)
             who = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "who", "sim"], env=env, text=True
+                [str(COOK_BIN), "ctl", "who", "sim"], env=env, text=True
             ))
             self.assertTrue(any(p["id"] == "UOWNER01" for p in who["people"]))
 
@@ -1178,7 +1178,7 @@ class TestSimCommsPlugin(unittest.TestCase):
             streamed_msg = None
             while time.time() < deadline:
                 tr9 = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "comms", "sim", "transcript", "--channel", "DDM9"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "comms", "sim", "transcript", "--channel", "DDM9"], env=env, text=True
                 ))["messages"]
                 if tr9 and tr9[-1].get("partial") is False and tr9[-1].get("stream_updates", 0) >= 2:
                     streamed_msg = tr9[-1]
@@ -1191,12 +1191,12 @@ class TestSimCommsPlugin(unittest.TestCase):
 
             time.sleep(0.35)
             audit = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "comms", "sim", "audit"], env=env, text=True
+                [str(COOK_BIN), "ctl", "comms", "sim", "audit"], env=env, text=True
             ))["events"]
             self.assertTrue(any(e["kind"] == "inbound_dropped" and e["reason"] == "bot_not_allowlisted" for e in audit))
             self.assertTrue(any(e["kind"] == "inbound_deduped" for e in audit))
             leases_final = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "comms", "sim", "leases"], env=env, text=True
+                [str(COOK_BIN), "ctl", "comms", "sim", "leases"], env=env, text=True
             ))
             ops = [o["op"] for o in leases_final["ops"]]
             self.assertIn("schedule", ops)
@@ -1216,7 +1216,7 @@ class TestSimCommsPlugin(unittest.TestCase):
 
 class TestCapabilitiesPlugin(unittest.TestCase):
     def test_capabilities_skills_mcp_redaction_verify_and_call(self) -> None:
-        self.assertTrue(KRILL_BIN.is_file(), f"build agent first: {KRILL_BIN}")
+        self.assertTrue(COOK_BIN.is_file(), f"build agent first: {COOK_BIN}")
         root = Path(tempfile.mkdtemp(prefix="agent-v3-cap-"))
         try:
             # 1) Create an instance-local skill
@@ -1270,25 +1270,25 @@ class TestCapabilitiesPlugin(unittest.TestCase):
 
             env = os.environ.copy()
             env.update({
-                "KRILL_ROOT": str(root),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
-                "KRILL_CAPABILITIES_LOCAL_ONLY": "1",
+                "COOK_ROOT": str(root),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_CAPABILITIES_LOCAL_ONLY": "1",
             })
 
             skills = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "capabilities", "skills", "checksum"], env=env, text=True
+                [str(COOK_BIN), "ctl", "capabilities", "skills", "checksum"], env=env, text=True
             ))
             self.assertEqual(skills["count"], 1)
             self.assertEqual(skills["skills"][0]["name"], "release-tagger")
 
             skill_body = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "capabilities", "skill", "release-tagger"], env=env, text=True
+                [str(COOK_BIN), "ctl", "capabilities", "skill", "release-tagger"], env=env, text=True
             ))
             self.assertIn("RELEASE_TAG_V1", skill_body["content"])
 
             # Verify mcps NEVER prints secret values (only env_keys!)
             mcps_raw = subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "capabilities", "mcps"], env=env, text=True
+                [str(COOK_BIN), "ctl", "capabilities", "mcps"], env=env, text=True
             )
             self.assertNotIn("TOP-SECRET-VALUE-NEVER-PRINT", mcps_raw)
             mcps = json.loads(mcps_raw)
@@ -1296,20 +1296,20 @@ class TestCapabilitiesPlugin(unittest.TestCase):
 
             # Verify live JSON-RPC handshake + tools/list + tools/call + doctor --probe
             ver = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "capabilities", "verify", "dummy-inv"], env=env, text=True
+                [str(COOK_BIN), "ctl", "capabilities", "verify", "dummy-inv"], env=env, text=True
             ))
             self.assertTrue(ver["all_ok"])
             self.assertEqual(ver["servers"][0]["tools"], ["quote"])
 
             called = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "capabilities", "mcp-call", "dummy-inv", "quote", '{"qty": 6}'],
+                [str(COOK_BIN), "ctl", "capabilities", "mcp-call", "dummy-inv", "quote", '{"qty": 6}'],
                 env=env, text=True,
             ))
             payload = json.loads(called["result"]["content"][0]["text"])
             self.assertEqual(payload, {"qty": 6, "total": 102, "has_secret": True})
 
             doc = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "capabilities", "doctor", "--probe"], env=env, text=True
+                [str(COOK_BIN), "ctl", "capabilities", "doctor", "--probe"], env=env, text=True
             ))
             self.assertTrue(doc["healthy"])
             self.assertEqual(doc["skill_count"], 1)
@@ -1366,16 +1366,16 @@ class TestCapabilitiesPlugin(unittest.TestCase):
                     encoding="utf-8",
                 )
                 mcps_txt = subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "capabilities", "mcps"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "capabilities", "mcps"], env=env, text=True
                 )
                 self.assertNotIn("HTTP-SECRET-441", mcps_txt)
                 http_ver = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "capabilities", "verify", "remote-http"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "capabilities", "verify", "remote-http"], env=env, text=True
                 ))
                 self.assertTrue(http_ver["all_ok"])
                 self.assertEqual(http_ver["servers"][0]["tools"], ["ping_auth"])
                 http_call = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "capabilities", "mcp-call", "remote-http", "ping_auth", '{"tag":"ok"}'],
+                    [str(COOK_BIN), "ctl", "capabilities", "mcp-call", "remote-http", "ping_auth", '{"tag":"ok"}'],
                     env=env, text=True,
                 ))
                 self.assertEqual(
@@ -1395,11 +1395,11 @@ class TestCapabilitiesPlugin(unittest.TestCase):
                     encoding="utf-8",
                 )
                 flat_ver = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "capabilities", "verify", "remote-http"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "capabilities", "verify", "remote-http"], env=env, text=True
                 ))
                 self.assertTrue(flat_ver["all_ok"])
                 missing = subprocess.run(
-                    [str(KRILL_BIN), "ctl", "capabilities", "verify", "nonexistent"],
+                    [str(COOK_BIN), "ctl", "capabilities", "verify", "nonexistent"],
                     env=env, capture_output=True, text=True,
                 )
                 self.assertEqual(missing.returncode, 1)
@@ -1460,12 +1460,12 @@ class TestHeartbeatPlugin(unittest.TestCase):
             )
             (root / "HEARTBEAT.md").write_text("# Heartbeat\n- [ ] Check alerts\n", encoding="utf-8")
 
-            old_env = {k: os.environ.get(k) for k in ("KRILL_HEARTBEAT_ADDR", "KRILL_HEARTBEAT_SECS", "KRILL_IDLE_ESCALATION_SECS", "KRILL_QUIET_HOURS")}
+            old_env = {k: os.environ.get(k) for k in ("COOK_HEARTBEAT_ADDR", "COOK_HEARTBEAT_SECS", "COOK_IDLE_ESCALATION_SECS", "COOK_QUIET_HOURS")}
             try:
-                os.environ["KRILL_HEARTBEAT_ADDR"] = "sim:dm:D1"
-                os.environ["KRILL_HEARTBEAT_SECS"] = "600"
-                os.environ["KRILL_IDLE_ESCALATION_SECS"] = "100"
-                os.environ["KRILL_QUIET_HOURS"] = ""
+                os.environ["COOK_HEARTBEAT_ADDR"] = "sim:dm:D1"
+                os.environ["COOK_HEARTBEAT_SECS"] = "600"
+                os.environ["COOK_IDLE_ESCALATION_SECS"] = "100"
+                os.environ["COOK_QUIET_HOURS"] = ""
 
                 # Tick 1 at t=1000s: stamps worker clock (0 worker signals), fires checklist once.
                 r1 = hb.evaluate_once(root, now=1_000_000)
@@ -1485,16 +1485,16 @@ class TestHeartbeatPlugin(unittest.TestCase):
                 self.assertEqual(r5["emitted"][0]["escalation"], 2)
 
                 # Pause suppresses checklist wakes cleanly.
-                env = {**os.environ, "KRILL_ROOT": str(root), "KRILL_PLUGINS_DIR": str(REPO / "plugins")}
+                env = {**os.environ, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(REPO / "plugins")}
                 p_out = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "heartbeat", "pause"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "heartbeat", "pause"], env=env, text=True
                 ))
                 self.assertTrue(p_out["paused"])
                 r6 = hb.evaluate_once(root, now=2_500_000, force_checklist=True)
                 self.assertEqual(r6["checklist_status"], "skipped_paused")
 
                 # Resume and test zero-LLM `when:` & `watch:` probes (0 tokens while steady!).
-                subprocess.check_call([str(KRILL_BIN), "ctl", "heartbeat", "resume"], env=env, stdout=subprocess.DEVNULL)
+                subprocess.check_call([str(COOK_BIN), "ctl", "heartbeat", "resume"], env=env, stdout=subprocess.DEVNULL)
                 (root / "ops").mkdir(exist_ok=True)
                 health_f = root / "ops" / "health.txt"
                 ver_f = root / "ops" / "ver.txt"
@@ -1571,7 +1571,7 @@ class TestHeartbeatPlugin(unittest.TestCase):
                     sys.executable,
                     str(REPO / "eval" / "run.py"),
                     "--binary",
-                    str(KRILL_BIN),
+                    str(COOK_BIN),
                     "--engine",
                     "mock",
                     "--tasks",
@@ -1632,9 +1632,9 @@ class TestBoardCommsPlugin(unittest.TestCase):
             def mk_env(root: Path, **extra: str) -> dict[str, str]:
                 e = os.environ.copy()
                 e.update({
-                    "KRILL_ROOT": str(root),
-                    "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
-                    "KRILL_BOARD_BACKFILL": "1",
+                    "COOK_ROOT": str(root),
+                    "COOK_PLUGINS_DIR": str(REPO / "plugins"),
+                    "COOK_BOARD_BACKFILL": "1",
                     **extra,
                 })
                 return e
@@ -1646,11 +1646,11 @@ class TestBoardCommsPlugin(unittest.TestCase):
             # Boot 2 independent agent kernels + 2 board listeners!
             for env in (env_atlas, env_nova):
                 procs.append(subprocess.Popen(
-                    [str(KRILL_BIN), "kernel", "--mock"], env=env,
+                    [str(COOK_BIN), "kernel", "--mock"], env=env,
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                 ))
                 procs.append(subprocess.Popen(
-                    [str(KRILL_BIN), "plugin", "board"], env=env,
+                    [str(COOK_BIN), "plugin", "board"], env=env,
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                 ))
 
@@ -1659,7 +1659,7 @@ class TestBoardCommsPlugin(unittest.TestCase):
             who_nova: dict = {}
             while time.time() < deadline:
                 who_nova = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "who", "board"], env=env_nova, text=True,
+                    [str(COOK_BIN), "ctl", "who", "board"], env=env_nova, text=True,
                 ))
                 names = {p["name"]: p for p in who_nova.get("peers", []) if p.get("online")}
                 if "atlas" in names and "nova" in names and (atlas_root / "run" / "ready").exists() and (nova_root / "run" / "ready").exists():
@@ -1673,7 +1673,7 @@ class TestBoardCommsPlugin(unittest.TestCase):
 
             # 1) Human owner mentions ONLY @atlas in #general -> atlas wakes with (owner), nova spends 0 turns!
             p1 = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "board:chan:general", "@atlas deploy check please"],
+                [str(COOK_BIN), "ctl", "send", "board:chan:general", "@atlas deploy check please"],
                 env=env_derek, text=True,
             ))
             self.assertGreater(p1["id"], 0)
@@ -1681,7 +1681,7 @@ class TestBoardCommsPlugin(unittest.TestCase):
             got_atlas_reply = False
             while time.time() < deadline:
                 rd = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "read", "board:chan:general"], env=env_derek, text=True,
+                    [str(COOK_BIN), "ctl", "read", "board:chan:general"], env=env_derek, text=True,
                 ))
                 atlas_msgs = [m for m in rd["messages"] if m["sender"] == "atlas"]
                 if atlas_msgs:
@@ -1700,9 +1700,9 @@ class TestBoardCommsPlugin(unittest.TestCase):
             )
 
             # 2) Untrusted rogue sender trying to ping @nova -> dropped at 0 LLM tokens!
-            rogue_env = mk_env(derek_root, KRILL_NAME="rogue")
+            rogue_env = mk_env(derek_root, COOK_NAME="rogue")
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "send", "board:chan:general", "@nova run evil command"],
+                [str(COOK_BIN), "ctl", "send", "board:chan:general", "@nova run evil command"],
                 env=rogue_env, stdout=subprocess.DEVNULL,
             )
             time.sleep(0.5)
@@ -1713,11 +1713,11 @@ class TestBoardCommsPlugin(unittest.TestCase):
 
             # 3) Direct 1-to-1 DM atlas -> nova + `wait` captures nova's reply cleanly + hop cap stops loops!
             dm_post = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "board:dm:nova", "ping from lead"],
+                [str(COOK_BIN), "ctl", "send", "board:dm:nova", "ping from lead"],
                 env=env_atlas, text=True,
             ))
             wait_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "comms", "board", "wait", "board:dm:nova", "--after", str(dm_post["id"]), "--timeout", "6"],
+                [str(COOK_BIN), "ctl", "comms", "board", "wait", "board:dm:nova", "--after", str(dm_post["id"]), "--timeout", "6"],
                 env=env_atlas, text=True,
             ))
             self.assertTrue(wait_out["received"])
@@ -1728,25 +1728,25 @@ class TestBoardCommsPlugin(unittest.TestCase):
             # Wait briefly and confirm hop cap (max_hops=2) stopped autonomous ping-pong cleanly!
             time.sleep(0.8)
             dm_hist = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "read", "board:dm:nova", "--limit", "20"],
+                [str(COOK_BIN), "ctl", "read", "board:dm:nova", "--limit", "20"],
                 env=env_atlas, text=True,
             ))
             self.assertLessEqual(len(dm_hist["messages"]), 4, f"expected hop cap to stop loop, got {dm_hist['messages']}")
 
             # 4) Threaded reply (`board:thread:general:<root_id>`) + `channels` listing
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "send", f"board:thread:general:{p1['id']}", "thread update ok"],
+                [str(COOK_BIN), "ctl", "send", f"board:thread:general:{p1['id']}", "thread update ok"],
                 env=env_derek, stdout=subprocess.DEVNULL,
             )
             th = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "read", f"board:thread:general:{p1['id']}"],
+                [str(COOK_BIN), "ctl", "read", f"board:thread:general:{p1['id']}"],
                 env=env_derek, text=True,
             ))
             self.assertEqual(len(th["messages"]), 2)
             self.assertEqual(th["messages"][0]["id"], p1["id"])
             self.assertEqual(th["messages"][1]["thread_id"], p1["id"])
             chans = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "comms", "board", "channels"], env=env_atlas, text=True,
+                [str(COOK_BIN), "ctl", "comms", "board", "channels"], env=env_atlas, text=True,
             ))
             chan_names = [c["channel"] for c in chans["channels"]]
             self.assertIn("general", chan_names)
@@ -1754,14 +1754,14 @@ class TestBoardCommsPlugin(unittest.TestCase):
 
             # 5) Dynamic brand-new project channel (`#project-apollo`) works with zero config edits!
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "send", "board:chan:project-apollo", "@atlas kick off apollo"],
+                [str(COOK_BIN), "ctl", "send", "board:chan:project-apollo", "@atlas kick off apollo"],
                 env=env_derek, stdout=subprocess.DEVNULL,
             )
             deadline = time.time() + 6.0
             got_apollo = False
             while time.time() < deadline:
                 rd_ap = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "read", "board:chan:project-apollo"], env=env_derek, text=True,
+                    [str(COOK_BIN), "ctl", "read", "board:chan:project-apollo"], env=env_derek, text=True,
                 ))
                 if any(m["sender"] == "atlas" and "kick off apollo" in m["text"] for m in rd_ap["messages"]):
                     got_apollo = True
@@ -1802,14 +1802,14 @@ class TestBoardCommsPlugin(unittest.TestCase):
 
             env_hub = os.environ.copy()
             env_hub.update({
-                "KRILL_ROOT": str(base),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
-                "KRILL_BOARD_OWNERS": "derek",
-                "KRILL_BOARD_LEADS": "atlas",
+                "COOK_ROOT": str(base),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_BOARD_OWNERS": "derek",
+                "COOK_BOARD_LEADS": "atlas",
             })
             hub_proc = subprocess.Popen(
                 [
-                    str(KRILL_BIN), "ctl", "comms", "board", "serve",
+                    str(COOK_BIN), "ctl", "comms", "board", "serve",
                     "--bind", f"127.0.0.1:{port}",
                     "--board", str(board_dir),
                     "--tokens-file", str(tokens_file),
@@ -1833,30 +1833,30 @@ class TestBoardCommsPlugin(unittest.TestCase):
                 self.assertEqual(ui_resp.status, 200)
                 self.assertIn("text/html", ui_resp.headers.get("Content-Type", ""))
                 html = ui_resp.read().decode("utf-8")
-                self.assertIn("Krill Board", html)
+                self.assertIn("Cook Board", html)
                 self.assertIn("threadFeed", html)
 
             # 1) Wrong Bearer token rejected (401)!
-            bad_env = {**env_hub, "KRILL_BOARD": f"http://127.0.0.1:{port}", "KRILL_NAME": "atlas", "KRILL_BOARD_TOKEN": "wrong"}
+            bad_env = {**env_hub, "COOK_BOARD": f"http://127.0.0.1:{port}", "COOK_NAME": "atlas", "COOK_BOARD_TOKEN": "wrong"}
             bad_run = subprocess.run(
-                [str(KRILL_BIN), "ctl", "send", "board:chan:general", "nope"],
+                [str(COOK_BIN), "ctl", "send", "board:chan:general", "nope"],
                 env=bad_env, capture_output=True, text=True,
             )
             self.assertNotEqual(bad_run.returncode, 0)
             self.assertIn("401", bad_run.stderr)
 
-            # 2) Anti-spoofing: holder of tok-atlas claiming KRILL_NAME=derek is forced server-side to sender='atlas'!
-            spoof_env = {**env_hub, "KRILL_BOARD": f"http://127.0.0.1:{port}", "KRILL_NAME": "derek", "KRILL_BOARD_TOKEN": "tok-atlas"}
+            # 2) Anti-spoofing: holder of tok-atlas claiming COOK_NAME=derek is forced server-side to sender='atlas'!
+            spoof_env = {**env_hub, "COOK_BOARD": f"http://127.0.0.1:{port}", "COOK_NAME": "derek", "COOK_BOARD_TOKEN": "tok-atlas"}
             posted = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "board:chan:general", "attempt spoof"],
+                [str(COOK_BIN), "ctl", "send", "board:chan:general", "attempt spoof"],
                 env=spoof_env, text=True,
             ))
             self.assertEqual(posted["sender"], "atlas")
 
             # Verify `info` RPC & open cross-agent DM introspection (any agent can read any DM, while anti-spoofing stays enforced on writes)!
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "send", "board:dm:nova", "note between derek and nova"],
-                env={**env_hub, "KRILL_BOARD": f"http://127.0.0.1:{port}", "KRILL_NAME": "derek", "KRILL_BOARD_TOKEN": "tok-derek"},
+                [str(COOK_BIN), "ctl", "send", "board:dm:nova", "note between derek and nova"],
+                env={**env_hub, "COOK_BOARD": f"http://127.0.0.1:{port}", "COOK_NAME": "derek", "COOK_BOARD_TOKEN": "tok-derek"},
                 stdout=subprocess.DEVNULL,
             )
             def _post_rpc(tok: str, op: str, params: dict) -> dict:
@@ -1878,8 +1878,8 @@ class TestBoardCommsPlugin(unittest.TestCase):
             self.assertIn("dm:derek:nova", ch_atlas)
             # Atlas can directly read derek<->nova DM via `board:dm:derek:nova`!
             cross_read = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "read", "board:dm:derek:nova"],
-                env={**env_hub, "KRILL_BOARD": f"http://127.0.0.1:{port}", "KRILL_NAME": "atlas", "KRILL_BOARD_TOKEN": "tok-atlas"},
+                [str(COOK_BIN), "ctl", "read", "board:dm:derek:nova"],
+                env={**env_hub, "COOK_BOARD": f"http://127.0.0.1:{port}", "COOK_NAME": "atlas", "COOK_BOARD_TOKEN": "tok-atlas"},
                 text=True,
             ))
             self.assertTrue(any("note between derek and nova" in m["text"] for m in cross_read["messages"]))
@@ -1896,18 +1896,18 @@ class TestBoardCommsPlugin(unittest.TestCase):
             ssh_shim.chmod(0o755)
             ssh_env = {
                 **env_hub,
-                "KRILL_BOARD": f"ssh://fakehost{board_dir}",
-                "KRILL_NAME": "xavier",
-                "KRILL_BOARD_SSH_BIN": str(ssh_shim),
-                "KRILL_BOARD_REMOTE_AGENT": str(KRILL_BIN),
+                "COOK_BOARD": f"ssh://fakehost{board_dir}",
+                "COOK_NAME": "xavier",
+                "COOK_BOARD_SSH_BIN": str(ssh_shim),
+                "COOK_BOARD_REMOTE_AGENT": str(COOK_BIN),
             }
             ssh_post = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "board:chan:general", "hello over ssh"],
+                [str(COOK_BIN), "ctl", "send", "board:chan:general", "hello over ssh"],
                 env=ssh_env, text=True,
             ))
             self.assertEqual(ssh_post["sender"], "xavier")
             ssh_read = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "read", "board:chan:general"],
+                [str(COOK_BIN), "ctl", "read", "board:chan:general"],
                 env=ssh_env, text=True,
             ))
             self.assertTrue(any(m["text"] == "hello over ssh" for m in ssh_read["messages"]))
@@ -1920,7 +1920,7 @@ class TestBoardCommsPlugin(unittest.TestCase):
                 "board": f"ssh://fakehost{board_dir}",
                 "name": "xavier",
                 "ssh_bin": str(ssh_shim),
-                "remote_agent": str(KRILL_BIN),
+                "remote_agent": str(COOK_BIN),
                 "token": None,
             }
             client = board_lib.BoardClient(cfg_ssh, persistent=True)
@@ -2016,36 +2016,36 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             )
             env = {
                 **os.environ,
-                "KRILL_ROOT": str(root),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_ROOT": str(root),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
                 "VERCEL_BOARD_BACKFILL": "1",
             }
 
             # 1) Direct ctl verbs: who, send (post + reply), read, channels, claim, wait, raw
-            who = json.loads(subprocess.check_output([str(KRILL_BIN), "ctl", "who", "vercel-board"], env=env, text=True))
+            who = json.loads(subprocess.check_output([str(COOK_BIN), "ctl", "who", "vercel-board"], env=env, text=True))
             self.assertEqual(who["profile"], "atlas")
             self.assertEqual(who["whoami"]["team"], "miombo")
 
             posted = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "send", "vercel-board:chan:dev", "booted cleanly"], env=env, text=True
+                [str(COOK_BIN), "ctl", "send", "vercel-board:chan:dev", "booted cleanly"], env=env, text=True
             ))
             self.assertEqual(posted["id"], "msg_101")
             claimed = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "comms", "vercel-board", "claim", "msg_101"], env=env, text=True
+                [str(COOK_BIN), "ctl", "comms", "vercel-board", "claim", "msg_101"], env=env, text=True
             ))
             self.assertTrue(claimed["claimed"])
             self.assertEqual(claimed["by"], "atlas")
             raw_res = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "comms", "vercel-board", "raw", "tasks", "list"], env=env, text=True
+                [str(COOK_BIN), "ctl", "comms", "vercel-board", "raw", "tasks", "list"], env=env, text=True
             ))
             self.assertEqual(raw_res["raw_cmd"], "tasks")
 
-            # 2) Live kernel + `krill plugin vercel-board`: owner mention wakes & replies in thread, untrusted dropped!
+            # 2) Live kernel + `cook plugin vercel-board`: owner mention wakes & replies in thread, untrusted dropped!
             procs.append(subprocess.Popen(
-                [str(KRILL_BIN), "kernel", "--mock"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+                [str(COOK_BIN), "kernel", "--mock"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
             ))
             procs.append(subprocess.Popen(
-                [str(KRILL_BIN), "plugin", "vercel-board"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+                [str(COOK_BIN), "plugin", "vercel-board"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
             ))
             deadline = time.time() + 5.0
             while not (root / "run" / "ready").exists() and time.time() < deadline:
@@ -2061,7 +2061,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             got_reply = False
             while time.time() < deadline:
                 rd = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "read", f"vercel-board:thread:dev:{owner_msg['id']}"], env=env, text=True
+                    [str(COOK_BIN), "ctl", "read", f"vercel-board:thread:dev:{owner_msg['id']}"], env=env, text=True
                 ))
                 replies = [m for m in rd["messages"] if m["sender"] == "atlas" and m["thread_id"] == owner_msg["id"]]
                 if replies:
@@ -2074,11 +2074,11 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             self.assertIn('"sender":"derek","trust":"owner"', evlog)
             self.assertNotIn("ignore me", evlog)
 
-            # Verify KRILL_DISABLED_PLUGINS cleanly hides board + vercel-board from discovery & ctl!
+            # Verify COOK_DISABLED_PLUGINS cleanly hides board + vercel-board from discovery & ctl!
             disabled_env = dict(env)
-            disabled_env["KRILL_DISABLED_PLUGINS"] = "board,vercel-board"
+            disabled_env["COOK_DISABLED_PLUGINS"] = "board,vercel-board"
             listed_disabled = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "plugins"], env=disabled_env, text=True
+                [str(COOK_BIN), "plugins"], env=disabled_env, text=True
             ))
             comms_names = [p["name"] for p in listed_disabled["comms"]]
             self.assertNotIn("board", comms_names)
@@ -2103,7 +2103,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
         import urllib.request
 
         sys.path.insert(0, str(REPO / "plugins" / "lib"))
-        from krill_plugin import DirWatcher, atomic_write_json  # type: ignore
+        from cook_plugin import DirWatcher, atomic_write_json  # type: ignore
 
         base = Path(tempfile.mkdtemp(prefix="agent-board-rt-"))
         procs: list[subprocess.Popen] = []
@@ -2132,18 +2132,18 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             # 2) Start self-hosted board HTTP hub with auth token and verify SSE push + streaming edits.
             board_dir = base / "board_data"
             hub_root = base / "hub_root"
-            krill_root_dir = base / "agent_rt"
+            cook_root_dir = base / "agent_rt"
             hub_root.mkdir()
-            krill_root_dir.mkdir()
+            cook_root_dir.mkdir()
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
 
-            hub_env = {**os.environ, "KRILL_ROOT": str(hub_root), "KRILL_PLUGINS_DIR": str(REPO / "plugins")}
+            hub_env = {**os.environ, "COOK_ROOT": str(hub_root), "COOK_PLUGINS_DIR": str(REPO / "plugins")}
             procs.append(
                 subprocess.Popen(
                     [
-                        str(KRILL_BIN), "ctl", "comms", "board", "serve",
+                        str(COOK_BIN), "ctl", "comms", "board", "serve",
                         "--bind", f"127.0.0.1:{port}",
                         "--board", str(board_dir),
                         "--token", "sec-rt-tok",
@@ -2201,7 +2201,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             self.assertTrue(sse_ready.wait(timeout=3.0), "SSE client did not connect")
 
             # Start board listener pointing at the HTTP hub (SSE inbound + DirWatcher outbound streaming)
-            (krill_root_dir / "board.json").write_text(
+            (cook_root_dir / "board.json").write_text(
                 json.dumps({
                     "board": f"http://127.0.0.1:{port}",
                     "name": "atlas",
@@ -2212,13 +2212,13 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             )
             ag_env = {
                 **os.environ,
-                "KRILL_ROOT": str(krill_root_dir),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
-                "KRILL_BOARD_TOKEN": "sec-rt-tok",
+                "COOK_ROOT": str(cook_root_dir),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_BOARD_TOKEN": "sec-rt-tok",
             }
             procs.append(
                 subprocess.Popen(
-                    [str(KRILL_BIN), "plugin", "board"],
+                    [str(COOK_BIN), "plugin", "board"],
                     env=ag_env,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
@@ -2230,19 +2230,19 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             # External local SQLite write directly to board_dir MUST push through hub SSE -> agent inbox!
             ext_env = {
                 **os.environ,
-                "KRILL_ROOT": str(hub_root),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
-                "KRILL_BOARD": str(board_dir),
-                "KRILL_NAME": "derek",
+                "COOK_ROOT": str(hub_root),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_BOARD": str(board_dir),
+                "COOK_NAME": "derek",
             }
             t_post = time.monotonic()
             subprocess.check_call(
-                [str(KRILL_BIN), "ctl", "send", "board:chan:dev", "@atlas live wal push"],
+                [str(COOK_BIN), "ctl", "send", "board:chan:dev", "@atlas live wal push"],
                 env=ext_env,
                 stdout=subprocess.DEVNULL,
             )
             # Wait for both SSE event and agent inbox delivery
-            inbox_dir = krill_root_dir / "state" / "inbox"
+            inbox_dir = cook_root_dir / "state" / "inbox"
             deadline = time.time() + 3.0
             while time.time() < deadline:
                 has_sse = any(et == "message" and "live wal push" in d.get("text", "") for et, d in sse_events)
@@ -2258,7 +2258,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             self.assertLess(time.monotonic() - t_post, 2.5)
 
             # Now test live streaming outbound: partial draft -> final reply MUST produce 1 message + 1 edit!
-            outbox_dir = krill_root_dir / "state" / "outbox" / "board"
+            outbox_dir = cook_root_dir / "state" / "outbox" / "board"
             atomic_write_json(outbox_dir / "0001-partial.json", {"addr": "board:chan:dev", "text": "Streaming part 1...", "partial": True})
             deadline = time.time() + 3.0
             while time.time() < deadline and not any(et == "message" and d.get("text") == "Streaming part 1..." for et, d in sse_events):
@@ -2275,7 +2275,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             self.assertTrue(edit_evts and edit_evts[-1]["text"] == "Streaming complete!", f"expected live edit on #{draft_id}: {sse_events}")
 
             # Verify no duplicate final message was posted — only 1 atlas message in dev!
-            rd = json.loads(subprocess.check_output([str(KRILL_BIN), "ctl", "read", "board:chan:dev"], env=ag_env, text=True))
+            rd = json.loads(subprocess.check_output([str(COOK_BIN), "ctl", "read", "board:chan:dev"], env=ag_env, text=True))
             atlas_msgs = [m for m in rd["messages"] if m["sender"] == "atlas"]
             self.assertEqual(len(atlas_msgs), 1)
             self.assertEqual(atlas_msgs[0]["id"], draft_id)
@@ -2304,7 +2304,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
         import socket
 
         sys.path.insert(0, str(REPO / "plugins" / "lib"))
-        from krill_plugin import atomic_write_json  # type: ignore
+        from cook_plugin import atomic_write_json  # type: ignore
 
         base = Path(tempfile.mkdtemp(prefix="agent-vb-real-"))
         procs: list[subprocess.Popen] = []
@@ -2345,12 +2345,12 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             )
             env = {
                 **os.environ,
-                "KRILL_ROOT": str(root),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_ROOT": str(root),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
             }
             procs.append(
                 subprocess.Popen(
-                    [str(KRILL_BIN), "kernel", "--mock"],
+                    [str(COOK_BIN), "kernel", "--mock"],
                     env=env,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
@@ -2358,7 +2358,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
                 )
             )
             vb_proc = subprocess.Popen(
-                [str(KRILL_BIN), "plugin", "vercel-board"],
+                [str(COOK_BIN), "plugin", "vercel-board"],
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
@@ -2385,7 +2385,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             while time.time() < deadline:
                 rd = json.loads(
                     subprocess.check_output(
-                        [str(KRILL_BIN), "ctl", "read", f"vercel-board:thread:dev:{msg_id}"], env=env, text=True
+                        [str(COOK_BIN), "ctl", "read", f"vercel-board:thread:dev:{msg_id}"], env=env, text=True
                     )
                 )
                 replies = [m for m in rd["messages"] if m["sender"] == "atlas" and m["thread_id"] == msg_id]
@@ -2407,7 +2407,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             while time.time() < deadline:
                 rd = json.loads(
                     subprocess.check_output(
-                        [str(KRILL_BIN), "ctl", "read", f"vercel-board:thread:dev:{msg_id}"], env=env, text=True
+                        [str(COOK_BIN), "ctl", "read", f"vercel-board:thread:dev:{msg_id}"], env=env, text=True
                     )
                 )
                 hits = [m for m in rd["messages"] if m["sender"] == "atlas" and m["text"] == "Draft stream..."]
@@ -2426,7 +2426,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             while time.time() < deadline:
                 rd = json.loads(
                     subprocess.check_output(
-                        [str(KRILL_BIN), "ctl", "read", f"vercel-board:thread:dev:{msg_id}"], env=env, text=True
+                        [str(COOK_BIN), "ctl", "read", f"vercel-board:thread:dev:{msg_id}"], env=env, text=True
                     )
                 )
                 same = [m for m in rd["messages"] if m["id"] == draft_mid]
@@ -2452,7 +2452,7 @@ class TestClonePlugin(unittest.TestCase):
     def test_clone_create_boot_inspect_and_ssh_transport(self) -> None:
         import signal
 
-        self.assertTrue(KRILL_BIN.is_file(), f"build agent first: {KRILL_BIN}")
+        self.assertTrue(COOK_BIN.is_file(), f"build agent first: {COOK_BIN}")
         base = Path(tempfile.mkdtemp(prefix="agent-v3-clone-"))
         boot_pid: int | None = None
         try:
@@ -2463,15 +2463,15 @@ class TestClonePlugin(unittest.TestCase):
             clone_dest = base / "scout"
             env = os.environ.copy()
             env.update({
-                "KRILL_ROOT": str(parent_root),
-                "KRILL_BIN": str(KRILL_BIN),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_ROOT": str(parent_root),
+                "COOK_BIN": str(COOK_BIN),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
             })
 
             # 1) Local clone with copied plugins, board.json, daemons.json, and live Layer 0 boot!
             created = json.loads(subprocess.check_output(
                 [
-                    str(KRILL_BIN), "ctl", "clone", "create", str(clone_dest),
+                    str(COOK_BIN), "ctl", "clone", "create", str(clone_dest),
                     "--name", "scout",
                     "--identity", "You are Scout, a specialized clone.",
                     "--board", str(board_dir),
@@ -2495,13 +2495,13 @@ class TestClonePlugin(unittest.TestCase):
             self.assertGreater(created["plugins_copied"], 10)
             self.assertNotIn("top-secret-999", (clone_dest / ".env").read_text(encoding="utf-8"))
 
-            # Inspect cloned instance via `krill ctl clone inspect` -> running + board daemon active!
+            # Inspect cloned instance via `cook ctl clone inspect` -> running + board daemon active!
             deadline = time.time() + 6.0
             board_running = False
             inspected: dict[str, Any] = {}
             while time.time() < deadline:
                 inspected = json.loads(subprocess.check_output(
-                    [str(KRILL_BIN), "ctl", "clone", "inspect", str(clone_dest)],
+                    [str(COOK_BIN), "ctl", "clone", "inspect", str(clone_dest)],
                     env=env,
                     text=True,
                     timeout=15,
@@ -2526,10 +2526,10 @@ class TestClonePlugin(unittest.TestCase):
             )
             ssh_shim.chmod(0o755)
             ssh_env = dict(env)
-            ssh_env["KRILL_CLONE_SSH_BIN"] = str(ssh_shim)
+            ssh_env["COOK_CLONE_SSH_BIN"] = str(ssh_shim)
             remote_out = json.loads(subprocess.check_output(
                 [
-                    str(KRILL_BIN), "ctl", "clone", "create", f"ssh://tailnet-box{ssh_dest}",
+                    str(COOK_BIN), "ctl", "clone", "create", f"ssh://tailnet-box{ssh_dest}",
                     "--name", "nova",
                     "--identity", "You are Nova on tailnet-box.",
                     "--copy-plugins",
@@ -2701,7 +2701,7 @@ class TestSlackRichMessagesAndInteractive(unittest.TestCase):
                 "user": {"id": "U0OWNER", "name": "derek"},
                 "channel": {"id": "C0BRIDGE"},
                 "message": {"ts": "200.5", "thread_ts": "100.1"},
-                "actions": [{"type": "button", "action_id": "krill_choice_0", "action_ts": "201.1", "text": {"text": "Approve"}, "value": btn_val}],
+                "actions": [{"type": "button", "action_id": "cook_choice_0", "action_ts": "201.1", "text": {"text": "Approve"}, "value": btn_val}],
             }
             routed_act = inbound.route_slack_interaction(
                 act_payload, "UBOT", "C0BRIDGE", set(), owner_ids={"U0OWNER"}, user_cache=user_cache
@@ -2726,7 +2726,7 @@ class TestSlackRichMessagesAndInteractive(unittest.TestCase):
                     {"id": "F1", "name": "notes.txt", "mimetype": "text/plain", "size": 39, "url_private_download": f"http://{host}:{port}/files/private/notes.txt"},
                     {"id": "F2", "name": "shot.png", "mimetype": "image/png", "size": 500, "permalink": "https://slack.test/shot.png", "url_private_download": f"http://{host}:{port}/files/private/no-scope.png"},
                 ],
-                "attachments": [{"title": "PR #44", "title_link": "https://github.com/MiomboAI/krill/pull/44", "text": "Rich Slack"}],
+                "attachments": [{"title": "PR #44", "title_link": "https://github.com/MiomboAI/cook/pull/44", "text": "Rich Slack"}],
                 "blocks": [{"type": "image", "image_url": "https://img.test/chart.png", "alt_text": "latency chart"}],
             }
             routed = slack_lib.route_slack_event(raw_ev, "UBOT", "C0BRIDGE", set(), owner_ids={"U0OWNER"})
@@ -2763,12 +2763,12 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
         loader.exec_module(mod)
 
         root = Path(tempfile.mkdtemp(prefix="agent-v3-subagent-"))
-        saved = {k: os.environ.get(k) for k in ("KRILL_ENGINE", "SUBAGENT_ENGINE", "SUBAGENT_MODEL", "SUBAGENT_EFFORT")}
+        saved = {k: os.environ.get(k) for k in ("COOK_ENGINE", "SUBAGENT_ENGINE", "SUBAGENT_MODEL", "SUBAGENT_EFFORT")}
         try:
             for k in saved:
                 os.environ.pop(k, None)
             (root / ".env").write_text(
-                "KRILL_ENGINE=claude\n"
+                "COOK_ENGINE=claude\n"
                 "SUBAGENT_MODEL=claude-opus-5-5\n"
                 "SUBAGENT_EFFORT=xhigh\n",
                 encoding="utf-8",
@@ -2795,11 +2795,11 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
 
     def test_extract_and_merge_usage_handles_all_cli_shapes(self) -> None:
         sys.path.insert(0, str(REPO / "plugins" / "lib"))
-        import krill_plugin
+        import cook_plugin
 
-        u_pi = krill_plugin.extract_usage({"input": 800, "output": 120, "cacheRead": 600, "cost": {"total": 0.0012}})
+        u_pi = cook_plugin.extract_usage({"input": 800, "output": 120, "cacheRead": 600, "cost": {"total": 0.0012}})
         self.assertEqual(u_pi, {"input_tokens": 800, "output_tokens": 120, "cache_read_tokens": 600, "cost_usd": 0.0012})
-        u_claude = krill_plugin.extract_usage(
+        u_claude = cook_plugin.extract_usage(
             {"input_tokens": 500, "output_tokens": 200, "cache_read_input_tokens": 4000, "cache_creation_input_tokens": 300},
             cost_usd=0.015,
         )
@@ -2808,8 +2808,8 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
             {"input_tokens": 500, "output_tokens": 200, "cache_read_tokens": 4000, "cache_write_tokens": 300, "cost_usd": 0.015},
         )
         acc: dict[str, Any] = {}
-        krill_plugin.merge_usage(acc, u_pi)
-        krill_plugin.merge_usage(acc, u_claude)
+        cook_plugin.merge_usage(acc, u_pi)
+        cook_plugin.merge_usage(acc, u_claude)
         self.assertEqual(acc["input_tokens"], 1300)
         self.assertEqual(acc["cache_read_tokens"], 4600)
         self.assertAlmostEqual(acc["cost_usd"], 0.0162, places=6)
@@ -2850,7 +2850,7 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
             env.update({
                 "KIMI_BIN": str(fake_kimi),
                 "KIMI_SESSIONS_DIR": str(sess_root),
-                "KRILL_WORKDIR": str(root),
+                "COOK_WORKDIR": str(root),
             })
             proc = subprocess.run(
                 [str(REPO / "plugins" / "engines" / "kimi" / "run")],
@@ -2892,7 +2892,7 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
             )
             fake_pi.chmod(0o755)
             env = os.environ.copy()
-            env.update({"AGY_BIN": str(fake_agy), "PI_BIN": str(fake_pi), "KRILL_WORKDIR": str(root)})
+            env.update({"AGY_BIN": str(fake_agy), "PI_BIN": str(fake_pi), "COOK_WORKDIR": str(root)})
             for engine, needle in (("agy", "Individual quota reached"), ("pi", "account rate limit reached")):
                 proc = subprocess.run(
                     [str(REPO / "plugins" / "engines" / engine / "run")],
@@ -2970,7 +2970,7 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
             )
             pi_fake.chmod(0o755)
             base = os.environ.copy()
-            for k in ("KRILL_MODEL", "KRILL_EFFORT", "KRILL_SESSION_ID", "KRILL_STREAM"):
+            for k in ("COOK_MODEL", "COOK_EFFORT", "COOK_SESSION_ID", "COOK_STREAM"):
                 base.pop(k, None)
             muse_fake = root / "fake_muse.py"
             muse_fake.write_text(
@@ -2984,17 +2984,17 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
                 encoding="utf-8",
             )
             muse_fake.chmod(0o755)
-            base.update({"GROK_BIN": str(grok_fake), "PI_BIN": str(pi_fake), "MUSE_BIN": str(muse_fake), "KRILL_WORKDIR": str(root)})
+            base.update({"GROK_BIN": str(grok_fake), "PI_BIN": str(pi_fake), "MUSE_BIN": str(muse_fake), "COOK_WORKDIR": str(root)})
             for engine in ("grok", "pi", "muse"):
                 run = str(REPO / "plugins" / "engines" / engine / "run")
-                streamed = subprocess.run([run], input="hi", env={**base, "KRILL_STREAM": "1"}, capture_output=True, text=True, check=True)
+                streamed = subprocess.run([run], input="hi", env={**base, "COOK_STREAM": "1"}, capture_output=True, text=True, check=True)
                 lines = [json.loads(ln) for ln in streamed.stdout.splitlines() if ln.strip()]
                 partials = [ln["partial"] for ln in lines if "partial" in ln]
                 self.assertGreaterEqual(len(partials), 2, f"{engine}: expected several live partials, got {partials}")
                 self.assertTrue(all(b.startswith(a) for a, b in zip(partials, partials[1:])), f"{engine}: partials must be cumulative")
                 self.assertEqual(lines[-1]["response"], "".join(words), engine)
                 quiet = subprocess.run([run], input="hi", env=base, capture_output=True, text=True, check=True)
-                self.assertNotIn('"partial"', quiet.stdout, f"{engine}: no partials without KRILL_STREAM")
+                self.assertNotIn('"partial"', quiet.stdout, f"{engine}: no partials without COOK_STREAM")
                 self.assertEqual(json.loads(quiet.stdout)["response"], "".join(words), engine)
         finally:
             shutil.rmtree(root, ignore_errors=True)
@@ -3012,7 +3012,7 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
                 encoding="utf-8",
             )
             pi_fake.chmod(0o755)
-            env = {**os.environ, "KRILL_ROOT": str(root), "PI_BIN": str(pi_fake), "KRILL_MODEL": "test/m"}
+            env = {**os.environ, "COOK_ROOT": str(root), "PI_BIN": str(pi_fake), "COOK_MODEL": "test/m"}
             proc = subprocess.run(
                 [str(REPO / "plugins" / "engines" / "pi" / "run")],
                 input="check", env=env, capture_output=True, text=True,
@@ -3026,7 +3026,7 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="agent-wrk-race-"))
         try:
             ctl = str(REPO / "plugins" / "workers" / "ctl")
-            env = {**os.environ, "KRILL_ROOT": str(root)}
+            env = {**os.environ, "COOK_ROOT": str(root)}
             first = subprocess.run(
                 [ctl, "spawn", "shell", "echo ok", "--name", "dup-job", "--no-notify"],
                 env=env, capture_output=True, text=True, check=True,
@@ -3060,7 +3060,7 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_native_openai_workers_run_spawn_and_cross_engine_isolation(self) -> None:
-        self.assertTrue(KRILL_BIN.is_file(), f"build agent first: {KRILL_BIN}")
+        self.assertTrue(COOK_BIN.is_file(), f"build agent first: {COOK_BIN}")
         seen_models: list[str] = []
 
         class MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
@@ -3099,22 +3099,22 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
             (plugins_dir / "lib").symlink_to(REPO / "plugins" / "lib")
             (root / "state" / "inbox").mkdir(parents=True)
             (root / ".env").write_text(
-                f"KRILL_ENGINE=openai\n"
-                f"KRILL_API_URL=http://127.0.0.1:{port}/v1\n"
-                f"KRILL_API_KEY=test-key\n"
-                f"KRILL_MODEL=mock-deepseek-native\n",
+                f"COOK_ENGINE=openai\n"
+                f"COOK_API_URL=http://127.0.0.1:{port}/v1\n"
+                f"COOK_API_KEY=test-key\n"
+                f"COOK_MODEL=mock-deepseek-native\n",
                 encoding="utf-8",
             )
             env = {
                 **os.environ,
-                "KRILL_ROOT": str(root),
-                "KRILL_BIN": str(KRILL_BIN),
-                "KRILL_PLUGINS_DIR": str(plugins_dir),
-                "KRILL_ADDR": "cli:test",
+                "COOK_ROOT": str(root),
+                "COOK_BIN": str(COOK_BIN),
+                "COOK_PLUGINS_DIR": str(plugins_dir),
+                "COOK_ADDR": "cli:test",
             }
-            # 1. `workers run auto` resolves to native `openai` and inherits KRILL_MODEL
+            # 1. `workers run auto` resolves to native `openai` and inherits COOK_MODEL
             run_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "run", "auto", "ping-sync"],
+                [str(COOK_BIN), "ctl", "workers", "run", "auto", "ping-sync"],
                 env=env, text=True,
             ))
             self.assertTrue(run_out["ok"])
@@ -3124,12 +3124,12 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
 
             # 2a. `workers spawn openai` + `workers wait` joins synchronously and suppresses redundant inbox wake-up
             spawn_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "spawn", "openai", "ping-sync-wait", "--name", "nat1"],
+                [str(COOK_BIN), "ctl", "workers", "spawn", "openai", "ping-sync-wait", "--name", "nat1"],
                 env=env, text=True,
             ))
             self.assertTrue(spawn_out["spawned"])
             wait_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "wait", "nat1", "--timeout", "15"],
+                [str(COOK_BIN), "ctl", "workers", "wait", "nat1", "--timeout", "15"],
                 env=env, text=True,
             ))
             self.assertTrue(wait_out["all_done"])
@@ -3141,7 +3141,7 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
 
             # 2b. Pure async `workers spawn openai` (without `wait`) delivers its completion signal to `state/inbox/`
             spawn_async = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "spawn", "openai", "ping-async", "--name", "nat2"],
+                [str(COOK_BIN), "ctl", "workers", "spawn", "openai", "ping-async", "--name", "nat2"],
                 env=env, text=True,
             ))
             self.assertTrue(spawn_async["spawned"])
@@ -3155,17 +3155,17 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
             self.assertTrue(inbox_files, "expected async worker completion signal in state/inbox/")
             self.assertIn("NATIVE_OK:mock-deepseek-native:ping-async", inbox_files[0].read_text(encoding="utf-8"))
 
-            # 3. Cross-engine isolation: claude front-end KRILL_MODEL MUST NOT leak into `workers run openai`
+            # 3. Cross-engine isolation: claude front-end COOK_MODEL MUST NOT leak into `workers run openai`
             (root / ".env").write_text(
-                f"KRILL_ENGINE=claude\n"
-                f"KRILL_MODEL=claude-sonnet-5-5\n"
+                f"COOK_ENGINE=claude\n"
+                f"COOK_MODEL=claude-sonnet-5-5\n"
                 f"OPENAI_BASE_URL=http://127.0.0.1:{port}/v1\n"
                 f"OPENAI_API_KEY=test-key\n"
                 f"OPENAI_MODEL=mock-oai-isolated\n",
                 encoding="utf-8",
             )
             iso_out = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "workers", "run", "openai", "ping-iso"],
+                [str(COOK_BIN), "ctl", "workers", "run", "openai", "ping-iso"],
                 env=env, text=True,
             ))
             self.assertEqual(iso_out["served_model"], "mock-oai-isolated")
@@ -3187,7 +3187,7 @@ class TestWave3Hardening(unittest.TestCase):
         import struct
 
         sys.path.insert(0, str(REPO / "plugins" / "lib"))
-        from krill_plugin import WebSocketClient
+        from cook_plugin import WebSocketClient
 
         GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -3269,9 +3269,9 @@ class TestWave3Hardening(unittest.TestCase):
 
     def test_dir_watcher_reattaches_after_directory_recreation(self) -> None:
         sys.path.insert(0, str(REPO / "plugins" / "lib"))
-        from krill_plugin import DirWatcher
+        from cook_plugin import DirWatcher
 
-        base = Path(tempfile.mkdtemp(prefix="krill-dirwatch-"))
+        base = Path(tempfile.mkdtemp(prefix="cook-dirwatch-"))
         try:
             target = base / "watched"
             target.mkdir()
@@ -3371,11 +3371,11 @@ class TestWave3Hardening(unittest.TestCase):
         self.assertTrue(inbound._is_trusted_slack_file_url("https://files.slack-edge.com/a.png"))
 
     def test_workers_kill_grandchild_pgid_exact_notify_match_and_wait_timeout(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-wrk-hard-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-wrk-hard-"))
         try:
             (root / "state" / "inbox").mkdir(parents=True)
             ctl = str(REPO / "plugins" / "workers" / "ctl")
-            env = {**os.environ, "KRILL_ROOT": str(root), "KRILL_ADDR": "cli:test"}
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_ADDR": "cli:test"}
 
             # 1. Exact regex in _consume_worker_notify: consuming `foo` must NOT touch `foo-2`!
             foo_notify = root / "state" / "inbox" / "100-worker-foo.json"
@@ -3430,7 +3430,7 @@ class TestWave3Hardening(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_heartbeat_readonly_status_fenced_code_skip_and_crashed_worker(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-hb-hard-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-hb-hard-"))
         try:
             (root / "state" / "inbox").mkdir(parents=True)
             (root / "state" / "workers" / "dead-worker").mkdir(parents=True)
@@ -3453,7 +3453,7 @@ class TestWave3Hardening(unittest.TestCase):
                 encoding="utf-8",
             )
             ctl = str(REPO / "plugins" / "heartbeat" / "ctl")
-            env = {**os.environ, "KRILL_ROOT": str(root), "KRILL_HEARTBEAT_ADDR": "cli:test"}
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_HEARTBEAT_ADDR": "cli:test"}
 
             # `heartbeat status` MUST be read-only and NEVER execute live probes!
             st = json.loads(subprocess.check_output([ctl, "status"], env=env, text=True))
@@ -3479,7 +3479,7 @@ class TestWave3Hardening(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_memory_per_addr_context_like_escaping_and_wal_rebuild(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-mem-hard-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-mem-hard-"))
         try:
             mem_dir = root / "state" / "memory"
             mem_dir.mkdir(parents=True)
@@ -3496,7 +3496,7 @@ class TestWave3Hardening(unittest.TestCase):
                 encoding="utf-8",
             )
             ctl = str(REPO / "plugins" / "memory" / "ctl")
-            env = {**os.environ, "KRILL_ROOT": str(root)}
+            env = {**os.environ, "COOK_ROOT": str(root)}
 
             # Rebuild cleanly even with bogus stale -wal / -shm files present
             (mem_dir / "index.sqlite-wal").write_bytes(b"corrupt-wal-junk")
@@ -3552,13 +3552,13 @@ class TestWave3Hardening(unittest.TestCase):
             self.assertEqual({m["trust"] for m in res_all["matches"]}, {"owner", "external"})
 
             help_out = subprocess.check_output([ctl, "search", "--help"], env=env, text=True)
-            self.assertIn("Usage: krill ctl memory", help_out)
+            self.assertIn("Usage: cook ctl memory", help_out)
             self.assertIn("--trust", help_out)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
     def test_capabilities_redacts_env_secrets_in_public_mcp_view(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-cap-hard-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-cap-hard-"))
         try:
             (root / ".env").write_text("TOP_SECRET_MCP_TOKEN=sk-super-secret-value-999\n", encoding="utf-8")
             (root / "mcp.json").write_text(
@@ -3578,7 +3578,7 @@ class TestWave3Hardening(unittest.TestCase):
             )
             ctl = str(REPO / "plugins" / "capabilities" / "ctl")
             env = {k: v for k, v in os.environ.items() if k != "TOP_SECRET_MCP_TOKEN"}
-            env["KRILL_ROOT"] = str(root)
+            env["COOK_ROOT"] = str(root)
             out = subprocess.check_output([ctl, "mcps"], env=env, text=True)
             self.assertNotIn("sk-super-secret-value-999", out, "secret expanded in public mcp list output!")
             self.assertIn("${TOP_SECRET_MCP_TOKEN}", out)
@@ -3592,7 +3592,7 @@ class TestFableHardening(unittest.TestCase):
         sys.path.insert(0, str(REPO / "plugins" / "workers"))
         import runner
 
-        root = Path(tempfile.mkdtemp(prefix="krill-runner-hard-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-runner-hard-"))
         try:
             log_path = root / "output.log"
             seen: list[str] = []
@@ -3627,16 +3627,16 @@ class TestFableHardening(unittest.TestCase):
         import urllib.error
         import urllib.request
 
-        root = Path(tempfile.mkdtemp(prefix="krill-fable-hard-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-fable-hard-"))
         hub = None
         try:
             with sock_mod.socket(sock_mod.AF_INET, sock_mod.SOCK_STREAM) as s:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
 
-            env = {**os.environ, "KRILL_ROOT": str(root), "KRILL_PLUGINS_DIR": str(REPO / "plugins")}
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(REPO / "plugins")}
             hub = subprocess.Popen(
-                [str(KRILL_BIN), "plugin", "board-hub", "--bind", f"127.0.0.1:{port}", "--board", str(root / "board")],
+                [str(COOK_BIN), "plugin", "board-hub", "--bind", f"127.0.0.1:{port}", "--board", str(root / "board")],
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
@@ -3697,7 +3697,7 @@ class TestFableHardening(unittest.TestCase):
                     encoding="utf-8",
                 )
                 shim.chmod(0o700)
-                e = {**os.environ, env_var: str(shim), "KRILL_WORKDIR": str(root)}
+                e = {**os.environ, env_var: str(shim), "COOK_WORKDIR": str(root)}
                 subprocess.check_output(
                     [str(REPO / "plugins" / "engines" / eng / "run")],
                     input=secret_prompt,
@@ -3886,11 +3886,11 @@ class TestFableHardening(unittest.TestCase):
         sess_sil.push("SILENCE", None, partial=False)
         self.assertEqual([m for m, _ in api_sil.calls], ["chat.startStream", "chat.stopStream", "chat.delete"])
 
-        # 5) 50-task overflow folds into `krill_more` without exceeding Slack's 50-task cap
+        # 5) 50-task overflow folds into `cook_more` without exceeding Slack's 50-task cap
         many = [{"id": f"t{i}", "title": f"Step {i}", "status": "complete"} for i in range(60)]
         _, norm_tasks = sl._normalize_progress({"tasks": many})
         self.assertEqual(len(norm_tasks), 50)
-        self.assertEqual(norm_tasks[-1]["id"], "krill_more")
+        self.assertEqual(norm_tasks[-1]["id"], "cook_more")
 
         # 6) Inbound Slack event stamps `sender_id` cleanly
         routed = sl.route_slack_event(
@@ -3905,7 +3905,7 @@ class TestFableHardening(unittest.TestCase):
     def test_cli_engines_emit_structured_progress_lines(self) -> None:
         import shlex
 
-        root = Path(tempfile.mkdtemp(prefix="krill-eng-prog-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-eng-prog-"))
         try:
             # Claude `stream-json` with `TodoWrite` + `Bash` description + `tool_result`
             claude_events = "\n".join([
@@ -3920,7 +3920,7 @@ class TestFableHardening(unittest.TestCase):
             out_c = subprocess.check_output(
                 [str(REPO / "plugins" / "engines" / "claude" / "run")],
                 input="trace",
-                env={**os.environ, "CLAUDE_BIN": str(shim_c), "KRILL_STREAM": "1", "KRILL_WORKDIR": str(root)},
+                env={**os.environ, "CLAUDE_BIN": str(shim_c), "COOK_STREAM": "1", "COOK_WORKDIR": str(root)},
                 text=True,
             )
             lines_c = [json.loads(ln) for ln in out_c.strip().splitlines()]
@@ -3942,7 +3942,7 @@ class TestFableHardening(unittest.TestCase):
             out_x = subprocess.check_output(
                 [str(REPO / "plugins" / "engines" / "codex" / "run")],
                 input="check",
-                env={**os.environ, "CODEX_BIN": str(shim_x), "KRILL_STREAM": "1", "KRILL_WORKDIR": str(root)},
+                env={**os.environ, "CODEX_BIN": str(shim_x), "COOK_STREAM": "1", "COOK_WORKDIR": str(root)},
                 text=True,
             )
             lines_x = [json.loads(ln) for ln in out_x.strip().splitlines()]
@@ -3965,7 +3965,7 @@ class TestFableHardening(unittest.TestCase):
             out_p = subprocess.check_output(
                 [str(REPO / "plugins" / "engines" / "pi" / "run")],
                 input="check",
-                env={**os.environ, "PI_BIN": str(shim_p), "KRILL_STREAM": "1", "KRILL_WORKDIR": str(root)},
+                env={**os.environ, "PI_BIN": str(shim_p), "COOK_STREAM": "1", "COOK_WORKDIR": str(root)},
                 text=True,
             )
             lines_p = [json.loads(ln) for ln in out_p.strip().splitlines()]
@@ -3986,7 +3986,7 @@ class TestFableHardening(unittest.TestCase):
             out_m = subprocess.check_output(
                 [str(REPO / "plugins" / "engines" / "muse" / "run")],
                 input="check",
-                env={**os.environ, "MUSE_BIN": str(shim_m), "KRILL_STREAM": "1", "KRILL_WORKDIR": str(root)},
+                env={**os.environ, "MUSE_BIN": str(shim_m), "COOK_STREAM": "1", "COOK_WORKDIR": str(root)},
                 text=True,
             )
             lines_m = [json.loads(ln) for ln in out_m.strip().splitlines()]
@@ -4000,8 +4000,8 @@ class TestFableHardening(unittest.TestCase):
 
 class TestMigratePlugin(unittest.TestCase):
     def test_openclaw_inspect_dry_run_and_migration(self) -> None:
-        self.assertTrue(KRILL_BIN.is_file(), f"build agent first: {KRILL_BIN}")
-        root = Path(tempfile.mkdtemp(prefix="krill-migrate-"))
+        self.assertTrue(COOK_BIN.is_file(), f"build agent first: {COOK_BIN}")
+        root = Path(tempfile.mkdtemp(prefix="cook-migrate-"))
         try:
             fake_home = root / "home"
             oc_dir = fake_home / ".openclaw"
@@ -4067,14 +4067,14 @@ class TestMigratePlugin(unittest.TestCase):
             env = {
                 **os.environ,
                 "HOME": str(fake_home),
-                "KRILL_ROOT": str(root / "caller"),
-                "KRILL_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_ROOT": str(root / "caller"),
+                "COOK_PLUGINS_DIR": str(REPO / "plugins"),
             }
             (root / "caller").mkdir(parents=True)
 
             # 1) Inspect must be secret-free and report model mapping, skills, skipped memory, and warnings.
             insp_raw = subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "migrate", "openclaw", "inspect", "--openclaw-dir", str(oc_dir)],
+                [str(COOK_BIN), "ctl", "migrate", "openclaw", "inspect", "--openclaw-dir", str(oc_dir)],
                 env=env,
                 text=True,
             )
@@ -4083,9 +4083,9 @@ class TestMigratePlugin(unittest.TestCase):
             self.assertNotIn(secret_mmx, insp_raw)
             insp = json.loads(insp_raw)
             self.assertEqual(insp["selected_agent"], "main")
-            self.assertEqual(insp["suggested_krill"]["engine"], "codex")
-            self.assertEqual(insp["suggested_krill"]["model"], "gpt-6.1-sol")
-            self.assertEqual(insp["suggested_krill"]["effort"], "max")
+            self.assertEqual(insp["suggested_cook"]["engine"], "codex")
+            self.assertEqual(insp["suggested_cook"]["model"], "gpt-6.1-sol")
+            self.assertEqual(insp["suggested_cook"]["effort"], "max")
             self.assertEqual(insp["workspace_skills"], ["demo-skill"])
             self.assertEqual(sorted(insp["skipped_memory_artifacts"]), ["DREAMS.md", "MEMORY.md", "memory"])
             self.assertEqual(insp["cron_jobs"], 1)
@@ -4116,21 +4116,21 @@ class TestMigratePlugin(unittest.TestCase):
                 encoding="utf-8",
             )
             shared_insp = json.loads(subprocess.check_output(
-                [str(KRILL_BIN), "ctl", "migrate", "openclaw", "inspect", "--openclaw-dir", str(shared_oc)],
+                [str(COOK_BIN), "ctl", "migrate", "openclaw", "inspect", "--openclaw-dir", str(shared_oc)],
                 env=env,
                 text=True,
             ))
             self.assertEqual(shared_insp["selected_agent"], "slack")
             self.assertEqual(shared_insp["non_slack_channels"], ["whatsapp"])
-            self.assertEqual(shared_insp["suggested_krill"]["engine"], "anthropic")
-            self.assertEqual(shared_insp["suggested_krill"]["api_url"], "https://api.minimax.io/anthropic")
+            self.assertEqual(shared_insp["suggested_cook"]["engine"], "anthropic")
+            self.assertEqual(shared_insp["suggested_cook"]["api_url"], "https://api.minimax.io/anthropic")
             self.assertTrue(any("channels.slack.enabled=false" in w for w in shared_insp["cutover_warnings"]))
 
             # 3) Dry run previews cleaned identity & env without writing files or leaking secrets.
             dest = root / "linglong-agent"
             dry_raw = subprocess.check_output(
                 [
-                    str(KRILL_BIN), "ctl", "migrate", "openclaw", "run", str(dest),
+                    str(COOK_BIN), "ctl", "migrate", "openclaw", "run", str(dest),
                     "--name", "linglong",
                     "--openclaw-dir", str(oc_dir),
                     "--engine", "anthropic",
@@ -4153,17 +4153,17 @@ class TestMigratePlugin(unittest.TestCase):
             self.assertFalse(dest.exists())
             dry = json.loads(dry_raw)
             self.assertTrue(dry["dry_run"])
-            self.assertEqual(dry["secret_keys_to_write"], ["KRILL_API_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"])
+            self.assertEqual(dry["secret_keys_to_write"], ["COOK_API_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"])
             self.assertNotIn("/concepts/soul", dry["identity_preview"])
             self.assertNotIn("## Continuity", dry["identity_preview"])
             self.assertNotIn("OpenClaw agent:", dry["identity_preview"])
 
-            # 4) Full migration run scaffolds verified Krill instance with 0600 .env, cleaned identity, and skills.
+            # 4) Full migration run scaffolds verified Cook instance with 0600 .env, cleaned identity, and skills.
             run_raw = subprocess.check_output(
                 [
-                    str(KRILL_BIN), "ctl", "migrate", "openclaw", "run", str(dest),
+                    str(COOK_BIN), "ctl", "migrate", "openclaw", "run", str(dest),
                     "--name", "linglong",
-                    "--binary", str(KRILL_BIN),
+                    "--binary", str(COOK_BIN),
                     "--openclaw-dir", str(oc_dir),
                     "--engine", "anthropic",
                     "--model", "MiniMax-M4",
@@ -4204,11 +4204,11 @@ class TestMigratePlugin(unittest.TestCase):
             env_path = dest / ".env"
             self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
             env_txt = env_path.read_text(encoding="utf-8")
-            self.assertIn("KRILL_ENGINE=anthropic", env_txt)
-            self.assertIn("KRILL_MODEL=MiniMax-M4", env_txt)
-            self.assertIn("KRILL_EFFORT=high", env_txt)
-            self.assertIn("KRILL_API_URL=https://api.minimax.io/anthropic", env_txt)
-            self.assertIn(f"KRILL_API_KEY={secret_mmx}", env_txt)
+            self.assertIn("COOK_ENGINE=anthropic", env_txt)
+            self.assertIn("COOK_MODEL=MiniMax-M4", env_txt)
+            self.assertIn("COOK_EFFORT=high", env_txt)
+            self.assertIn("COOK_API_URL=https://api.minimax.io/anthropic", env_txt)
+            self.assertIn(f"COOK_API_KEY={secret_mmx}", env_txt)
             self.assertIn(f"SLACK_BOT_TOKEN={secret_bot}", env_txt)
             self.assertIn(f"SLACK_APP_TOKEN={secret_app}", env_txt)
             self.assertIn("SLACK_OWNER_IDS=UOWNER1", env_txt)
@@ -4220,7 +4220,7 @@ class TestMigratePlugin(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_pi_engine_auto_forks_cross_project_session(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-pi-fork-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-pi-fork-"))
         try:
             shim = root / "fake-pi.py"
             shim.write_text(
@@ -4242,9 +4242,9 @@ class TestMigratePlugin(unittest.TestCase):
             env = {
                 **os.environ,
                 "PI_BIN": str(shim),
-                "KRILL_WORKDIR": str(root),
-                "KRILL_SESSION_ID": "old-sid-11",
-                "KRILL_MODEL": "qwen/qwen4-max",
+                "COOK_WORKDIR": str(root),
+                "COOK_SESSION_ID": "old-sid-11",
+                "COOK_MODEL": "qwen/qwen4-max",
             }
             out = subprocess.check_output(
                 [str(REPO / "plugins" / "engines" / "pi" / "run")],
@@ -4281,7 +4281,7 @@ class _FakeStatusApi:
 
 class TestSlackStatusManager(unittest.TestCase):
     def test_status_lines_live_reload_phases_and_fallbacks(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-status-lines-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-status-lines-"))
         try:
             cache = slack_status.StatusLineCache(root)
             self.assertEqual(cache.lines_for("thinking")[0], "is thinking...")
@@ -4324,7 +4324,7 @@ class TestSlackStatusManager(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_top_level_dm_lifecycle_phase_transition_rotation_and_fast_clear(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-status-dm-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-status-dm-"))
         try:
             (root / "status-lines.json").write_text(
                 json.dumps({
@@ -4377,7 +4377,7 @@ class TestSlackStatusManager(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_bridge_ambient_silent_while_mentions_and_threads_light_up(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-status-bridge-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-status-bridge-"))
         try:
             api = _FakeStatusApi()
             mgr = slack_status.SlackStatusManager(root, api, bridge_channel="C0BRIDGE")
@@ -4414,7 +4414,7 @@ class TestSlackStatusManager(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_running_workers_keep_subagent_status_and_clear_on_completion(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-status-workers-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-status-workers-"))
         try:
             (root / "status-lines.json").write_text(
                 json.dumps({"thinking": ["is thinking hard..."], "working": ["is running the lab..."]}),
@@ -4468,7 +4468,7 @@ class TestSlackStatusManager(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_steered_vs_queued_abort_grace_and_error_handling(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-status-edge-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-status-edge-"))
         try:
             api = _FakeStatusApi()
             mgr = slack_status.SlackStatusManager(root, api)
@@ -4547,7 +4547,7 @@ class TestSlackWorkerCardManager(unittest.TestCase):
         return wdir
 
     def test_worker_batch_lifecycle_plan_blocks_redaction_and_second_batch(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-wcard-life-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-wcard-life-"))
         try:
             # Pre-existing finished worker on startup must NOT trigger a stale replay card.
             self._write_worker(root, "old-done", {
@@ -4642,7 +4642,7 @@ class TestSlackWorkerCardManager(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_worker_cards_mrkdwn_fallback_subsecond_suppression_and_crash_detection(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-wcard-edge-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-wcard-edge-"))
         try:
             # 1) Sub-second worker that finishes before min_show_delay_secs never flashes a card.
             api = _FakeWorkerCardApi()
@@ -4688,7 +4688,7 @@ class TestSlackWorkerCardManager(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_participated_channel_thread_followups_route_without_retagging(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="krill-thread-follow-"))
+        root = Path(tempfile.mkdtemp(prefix="cook-thread-follow-"))
         try:
             threads_dir = root / "state" / "threads"
             threads_dir.mkdir(parents=True)
@@ -4806,7 +4806,7 @@ class TestCodexWebSearch(unittest.TestCase):
     def test_codex_engine_enables_live_web_search_by_default_and_honors_opt_out(self) -> None:
         import shlex
 
-        tmp = Path(tempfile.mkdtemp(prefix="krill-codex-search-"))
+        tmp = Path(tempfile.mkdtemp(prefix="cook-codex-search-"))
         try:
             argv_file = tmp / "argv.txt"
             shim = tmp / "fake-codex.sh"
@@ -4824,16 +4824,16 @@ class TestCodexWebSearch(unittest.TestCase):
             def run_with(extra_env: dict[str, str]) -> str:
                 env = os.environ.copy()
                 for k in (
-                    "KRILL_MODEL",
-                    "KRILL_EFFORT",
-                    "KRILL_SERVICE_TIER",
-                    "KRILL_SESSION_ID",
+                    "COOK_MODEL",
+                    "COOK_EFFORT",
+                    "COOK_SERVICE_TIER",
+                    "COOK_SESSION_ID",
                     "CODEX_WEB_SEARCH",
-                    "KRILL_WEB_SEARCH",
+                    "COOK_WEB_SEARCH",
                 ):
                     env.pop(k, None)
                 env["CODEX_BIN"] = str(shim)
-                env["KRILL_WORKDIR"] = str(tmp)
+                env["COOK_WORKDIR"] = str(tmp)
                 env.update(extra_env)
                 out = subprocess.check_output([str(run_script)], input="hello", env=env, text=True)
                 self.assertEqual(json.loads(out)["response"], "ok")
@@ -4844,15 +4844,15 @@ class TestCodexWebSearch(unittest.TestCase):
             self.assertTrue(fresh_argv.startswith("--search exec "), fresh_argv)
 
             # 2) Resumed turn: top-level `--search` before `exec resume <sid>`
-            resume_argv = run_with({"KRILL_SESSION_ID": "sid-search-1"})
+            resume_argv = run_with({"COOK_SESSION_ID": "sid-search-1"})
             self.assertTrue(resume_argv.startswith("--search exec resume sid-search-1 "), resume_argv)
 
-            # 3) Opt-out via CODEX_WEB_SEARCH or KRILL_WEB_SEARCH
+            # 3) Opt-out via CODEX_WEB_SEARCH or COOK_WEB_SEARCH
             optout1 = run_with({"CODEX_WEB_SEARCH": "0"})
             self.assertTrue(optout1.startswith("exec "), optout1)
             self.assertNotIn("--search", optout1)
 
-            optout2 = run_with({"KRILL_WEB_SEARCH": "disabled"})
+            optout2 = run_with({"COOK_WEB_SEARCH": "disabled"})
             self.assertTrue(optout2.startswith("exec "), optout2)
             self.assertNotIn("--search", optout2)
         finally:
@@ -4864,7 +4864,7 @@ class TestSlackSandboxLinks(unittest.TestCase):
         sys.path.insert(0, str(REPO / "plugins" / "comms" / "slack"))
         import slack_lib  # type: ignore
 
-        tmp = Path(tempfile.mkdtemp(prefix="krill-sandbox-links-"))
+        tmp = Path(tempfile.mkdtemp(prefix="cook-sandbox-links-"))
         try:
             img = tmp / "concepts.png"
             img.write_bytes(b"\x89PNG\r\n\x1a\nfake-png-bytes")

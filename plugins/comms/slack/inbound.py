@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from krill_plugin import atomic_write_bytes
+from cook_plugin import atomic_write_bytes
 
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_DOWNLOAD_BYTES = 50 * 1024 * 1024

@@ -2,7 +2,7 @@
 //!
 //! Everything in `state/` uses one atomic `0600` JSON file per item (`inbox/`,
 //! `outbox/<comms>/`, `threads/`, `timers/`) so separate processes (kernel, comms
-//! plugins, `krill ctl`, Layer 0) collaborate cleanly without sockets or locks.
+//! plugins, `cook ctl`, Layer 0) collaborate cleanly without sockets or locks.
 
 mod fs;
 mod os;
@@ -15,7 +15,7 @@ pub use self::fs::{
     is_executable_file, is_safe_identifier, iso_utc, next_id, now_ms, parse_env_file,
     replace_symlink_atomic, sanitize_endpoint_url, sanitize_session_id, write_json_atomic,
     write_json_atomic_ephemeral, write_json_compact_atomic, write_private_atomic,
-    write_private_atomic_ephemeral, KRILL_ENV_FRESH_VAR,
+    write_private_atomic_ephemeral, COOK_ENV_FRESH_VAR,
 };
 pub use self::os::{host_name, is_pid_alive, signal_pgid, signal_pid, DirWatcher};
 pub use self::plugins::{
@@ -333,7 +333,7 @@ pub struct Outbound {
     pub progress: Option<TurnProgress>,
 }
 
-/// Metadata recorded by `krill ctl promote` so Layer 0 knows where to send rollback reports
+/// Metadata recorded by `cook ctl promote` so Layer 0 knows where to send rollback reports
 /// and whether the current release is still awaiting its post-promotion health gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromoteMeta {
@@ -371,7 +371,7 @@ impl Layout {
         }
     }
 
-    /// Resolve `KRILL_ROOT`, `KRILL_ENV_FILE`, and `KRILL_PLUGINS_DIR` from environment.
+    /// Resolve `COOK_ROOT`, `COOK_ENV_FILE`, and `COOK_PLUGINS_DIR` from environment.
     #[must_use]
     pub fn from_env() -> Self {
         let env_path = |key: &str| {
@@ -379,12 +379,12 @@ impl Layout {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        let root = env_path("KRILL_ROOT")
+        let root = env_path("COOK_ROOT")
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         Self {
             root,
-            env_override: env_path("KRILL_ENV_FILE"),
-            plugins_override: env_path("KRILL_PLUGINS_DIR"),
+            env_override: env_path("COOK_ENV_FILE"),
+            plugins_override: env_path("COOK_PLUGINS_DIR"),
         }
     }
 
@@ -438,7 +438,7 @@ impl Layout {
         self.root.join("run")
     }
 
-    /// Private shim directory (`run/bin/`) prepended to `PATH` so bare `krill` always
+    /// Private shim directory (`run/bin/`) prepended to `PATH` so bare `cook` always
     /// resolves to this microkernel binary (never shadowed by unrelated CLIs on `PATH`).
     #[must_use]
     pub fn run_bin_dir(&self) -> PathBuf {
@@ -563,7 +563,7 @@ impl Layout {
         self.root.join("state").join("timers")
     }
 
-    /// Default agent workspace directory (`<KRILL_ROOT>/workspace`).
+    /// Default agent workspace directory (`<COOK_ROOT>/workspace`).
     #[must_use]
     pub fn workspace_dir(&self) -> PathBuf {
         self.root.join("workspace")
@@ -599,7 +599,7 @@ impl Layout {
         dirs
     }
 
-    /// Resolve the first non-empty trimmed value from process env, falling back to `<KRILL_ROOT>/.env`.
+    /// Resolve the first non-empty trimmed value from process env, falling back to `<COOK_ROOT>/.env`.
     #[must_use]
     pub fn resolve_env(&self, keys: &[&str]) -> Option<String> {
         for key in keys {
@@ -622,8 +622,8 @@ impl Layout {
         None
     }
 
-    /// Resolve the first non-empty trimmed value preferring on-disk `<KRILL_ROOT>/.env` over
-    /// inherited process env (used by pre-reload config validators like `krill ctl check` so
+    /// Resolve the first non-empty trimmed value preferring on-disk `<COOK_ROOT>/.env` over
+    /// inherited process env (used by pre-reload config validators like `cook ctl check` so
     /// edits to `.env` take effect immediately even when invoked from inside a running kernel
     /// whose process env still holds pre-reload values). An explicit empty assignment (`KEY=`)
     /// in `.env` clears that key instead of falling back to stale process env.
@@ -648,10 +648,10 @@ impl Layout {
         None
     }
 
-    /// Resolve the active working directory (`KRILL_WORKDIR` in process env or `.env`, falling back to `<KRILL_ROOT>/workspace`).
+    /// Resolve the active working directory (`COOK_WORKDIR` in process env or `.env`, falling back to `<COOK_ROOT>/workspace`).
     #[must_use]
     pub fn resolve_workdir(&self) -> PathBuf {
-        match self.resolve_env(&["KRILL_WORKDIR"]) {
+        match self.resolve_env(&["COOK_WORKDIR"]) {
             Some(raw) => {
                 let p = PathBuf::from(&raw);
                 if p.is_absolute() {
@@ -668,9 +668,9 @@ impl Layout {
     #[must_use]
     pub fn subagent_config(&self) -> serde_json::Value {
         serde_json::json!({
-            "engine": self.resolve_env(&["SUBAGENT_ENGINE", "KRILL_SUBAGENT_ENGINE"]),
-            "model": self.resolve_env(&["SUBAGENT_MODEL", "KRILL_SUBAGENT_MODEL"]),
-            "effort": self.resolve_env(&["SUBAGENT_EFFORT", "KRILL_SUBAGENT_EFFORT"]),
+            "engine": self.resolve_env(&["SUBAGENT_ENGINE", "COOK_SUBAGENT_ENGINE"]),
+            "model": self.resolve_env(&["SUBAGENT_MODEL", "COOK_SUBAGENT_MODEL"]),
+            "effort": self.resolve_env(&["SUBAGENT_EFFORT", "COOK_SUBAGENT_EFFORT"]),
         })
     }
 
@@ -706,7 +706,7 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "krill-store-{tag}-{}-{}",
+            "cook-store-{tag}-{}-{}",
             std::process::id(),
             self::fs::next_temp_seq()
         ));

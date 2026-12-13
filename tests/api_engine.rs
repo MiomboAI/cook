@@ -1,12 +1,12 @@
 //! Offline integration tests for the native Rust OpenAI & Anthropic SSE direct-API engine
-//! and in-process `krill ctl` fast-path.
+//! and in-process `cook ctl` fast-path.
 
-use krill::api_engine::{ApiConfig, ApiEngine, ApiProtocol};
-use krill::ctl::{dispatch_ctl, CtlDispatch};
-use krill::engine::{
+use cook::api_engine::{ApiConfig, ApiEngine, ApiProtocol};
+use cook::ctl::{dispatch_ctl, CtlDispatch};
+use cook::engine::{
     Engine, InterruptCallback, InterruptMask, StreamCallback, TurnInterrupt, TurnRequest,
 };
-use krill::store::{create_private_dirs, now_ms, Address, Layout, ThreadRecord, ThreadStore};
+use cook::store::{create_private_dirs, now_ms, Address, Layout, ThreadRecord, ThreadStore};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -162,7 +162,7 @@ fn openai_sse_runs_parallel_bash_and_in_process_ctl_fast_path_and_resumes() {
             match *n {
                 1 => {
                     // Stream 2 tool calls via SSE chunks:
-                    //   call_0 -> in-process `krill ctl status` fast-path (works even with empty PATH!)
+                    //   call_0 -> in-process `cook ctl status` fast-path (works even with empty PATH!)
                     //   call_1 -> parallel bash `sleep 0.2; echo PAR_TWO`
                     MockReply::Sse(vec![
                         format!(
@@ -170,7 +170,7 @@ fn openai_sse_runs_parallel_bash_and_in_process_ctl_fast_path_and_resumes() {
                             json!({
                                 "model": "gpt-test-sse",
                                 "choices": [{"delta": {"tool_calls": [
-                                    {"index": 0, "id": "call_0", "function": {"name": "bash", "arguments": "{\"command\":\"krill ctl "}},
+                                    {"index": 0, "id": "call_0", "function": {"name": "bash", "arguments": "{\"command\":\"cook ctl "}},
                                     {"index": 1, "id": "call_1", "function": {"name": "bash", "arguments": "{\"command\":\"sleep 0.2; echo "}}
                                 ]}}]
                             })
@@ -254,7 +254,7 @@ fn openai_sse_runs_parallel_bash_and_in_process_ctl_fast_path_and_resumes() {
             prompt: "Run both jobs.",
             session_id: None,
             workdir: &dir,
-            env: &[("KRILL_ADDR".into(), "sim:dm:D1".into())],
+            env: &[("COOK_ADDR".into(), "sim:dm:D1".into())],
             on_delta: Some(&cb as StreamCallback<'_>),
             on_progress: None,
             poll_interrupt: None,
@@ -729,7 +729,7 @@ fn sse_usage_telemetry_mid_turn_steer_cancel_and_session_surgery() {
     drop(engine);
     server.join().expect("server");
 
-    // Bind thread record and inspect via `krill ctl session` -> verify SSE usage + cache_hit_pct!
+    // Bind thread record and inspect via `cook ctl session` -> verify SSE usage + cache_hit_pct!
     let addr = Address::try_new("cli:telemetry").expect("addr");
     ThreadStore::new(layout.threads_dir())
         .save(&ThreadRecord {
@@ -2566,8 +2566,8 @@ fn mid_sse_turn_deadline_routes_to_graceful_wrap_up() {
 
 #[test]
 fn api_engine_emits_structured_tool_progress_and_redacts_secrets() {
-    use krill::engine::ProgressCallback;
-    use krill::store::{TaskStatus, TurnProgress};
+    use cook::engine::ProgressCallback;
+    use cook::store::{TaskStatus, TurnProgress};
 
     let dir = temp_dir("progress");
     let layout = Layout::new(dir.clone());
@@ -2688,9 +2688,9 @@ fn api_engine_honors_per_turn_effort_model_and_ephemeral_session() {
     cfg.effort = Some("high".into());
     let engine = ApiEngine::new(cfg);
     let env = vec![
-        ("KRILL_EFFORT".into(), "low".into()),
-        ("KRILL_MODEL".into(), "lean-model".into()),
-        ("KRILL_EPHEMERAL_SESSION".into(), "1".into()),
+        ("COOK_EFFORT".into(), "low".into()),
+        ("COOK_MODEL".into(), "lean-model".into()),
+        ("COOK_EPHEMERAL_SESSION".into(), "1".into()),
     ];
     let res = engine
         .run_turn(&TurnRequest {
@@ -2897,8 +2897,8 @@ fn pre_tool_live_steer_preempts_stale_tool_batch_and_drains_burst_atomically() {
     );
     let engine = ApiEngine::new(cfg);
 
-    let poll_cb = |mask: krill::engine::InterruptMask| -> Option<TurnInterrupt> {
-        if mask == krill::engine::InterruptMask::CancelOnly {
+    let poll_cb = |mask: cook::engine::InterruptMask| -> Option<TurnInterrupt> {
+        if mask == cook::engine::InterruptMask::CancelOnly {
             return None;
         }
         if !steer_armed.load(Ordering::SeqCst) {

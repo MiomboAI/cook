@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic $0 local system & engine micro-benchmark suite for Krill.
+"""Deterministic $0 local system & engine micro-benchmark suite for Cook.
 
 Runs against a local HTTP/1.1 chunked SSE mock server (zero network, zero API credits).
 Measures:
@@ -10,7 +10,7 @@ Measures:
   E. 4-way concurrent 200ms bash batch (parallel tool execution)
   F. 1.5 MB stdout spool + end-needle preservation without memory blowup
   G. 150-turn / ~340 KB history + 5 tool steps (compact checkpoint I/O & RSS)
-  H. 10x `krill ctl status` in-process zero-fork fast-path
+  H. 10x `cook ctl status` in-process zero-fork fast-path
   I. 16-address concurrent fan-out + SQLite FTS5 memory query latency
 
 Pass `--compare-freehand` (with `BENCH_FREEHAND_SRC` pointing at Freehand's `src/`
@@ -36,8 +36,8 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_KRILL_BIN = Path(
-    os.environ.get("BENCH_KRILL_BIN", str(REPO_ROOT / "target" / "release" / "krill"))
+DEFAULT_COOK_BIN = Path(
+    os.environ.get("BENCH_COOK_BIN", str(REPO_ROOT / "target" / "release" / "cook"))
 )
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
@@ -243,14 +243,14 @@ def sse_tool_calls(calls: list[tuple[str, str, dict[str, Any]]], delay_between: 
     return chunks
 
 
-class KrillBenchRunner:
+class CookBenchRunner:
     def __init__(
         self,
-        krill_bin: Path,
+        cook_bin: Path,
         api_url: str,
         preseed_messages: list[dict[str, Any]] | None = None,
     ) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="bench_krill_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="bench_cook_"))
         for sub in ("state/inbox", "state/outbox/cli", "state/threads", "state/sessions", "state/memory", "run"):
             (self.tmp / sub).mkdir(parents=True, exist_ok=True)
 
@@ -272,18 +272,18 @@ class KrillBenchRunner:
             )
 
         (self.tmp / ".env").write_text(
-            f"KRILL_ENGINE=openai\n"
-            f"KRILL_API_URL={api_url}\n"
-            f"KRILL_API_KEY=mock-key\n"
-            f"KRILL_MODEL=mock-model\n"
-            f"KRILL_MAX_HISTORY_CHARS=2000000\n"
-            f"KRILL_MAX_TOOL_STEPS=60\n",
+            f"COOK_ENGINE=openai\n"
+            f"COOK_API_URL={api_url}\n"
+            f"COOK_API_KEY=mock-key\n"
+            f"COOK_MODEL=mock-model\n"
+            f"COOK_MAX_HISTORY_CHARS=2000000\n"
+            f"COOK_MAX_TOOL_STEPS=60\n",
             encoding="utf-8",
         )
-        env = {**os.environ, "KRILL_ROOT": str(self.tmp), "KRILL_PLUGINS_DIR": str(REPO_ROOT / "plugins")}
+        env = {**os.environ, "COOK_ROOT": str(self.tmp), "COOK_PLUGINS_DIR": str(REPO_ROOT / "plugins")}
         self.t_boot0 = time.perf_counter()
         self.proc = subprocess.Popen(
-            [str(krill_bin), "kernel"],
+            [str(cook_bin), "kernel"],
             cwd=str(self.tmp),
             env=env,
             stdout=subprocess.DEVNULL,
@@ -294,7 +294,7 @@ class KrillBenchRunner:
         while not ready.exists() and time.perf_counter() < deadline:
             time.sleep(0.002)
         if not ready.exists():
-            raise RuntimeError("krill kernel did not become ready within 5s")
+            raise RuntimeError("cook kernel did not become ready within 5s")
         self.boot_ms = (time.perf_counter() - self.t_boot0) * 1000.0
         self._out_lock = threading.Lock()
         self._seen_out: set[Path] = set()
@@ -344,7 +344,7 @@ class KrillBenchRunner:
                 dt_ms = (time.perf_counter() - t0) * 1000.0
                 return str(data.get("text") or ""), dt_ms, read_vm_hwm_kb(self.proc.pid)
             time.sleep(0.001)
-        raise TimeoutError(f"krill timed out waiting for outbox ({addr})")
+        raise TimeoutError(f"cook timed out waiting for outbox ({addr})")
 
     def close(self) -> tuple[int, str]:
         hwm = read_vm_hwm_kb(self.proc.pid)
@@ -431,28 +431,28 @@ def run_freehand_warm(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Deterministic $0 Krill system & loop micro-benchmark suite")
-    ap.add_argument("--krill-bin", type=Path, default=DEFAULT_KRILL_BIN, help="Path to krill binary")
+    ap = argparse.ArgumentParser(description="Deterministic $0 Cook system & loop micro-benchmark suite")
+    ap.add_argument("--cook-bin", type=Path, default=DEFAULT_COOK_BIN, help="Path to cook binary")
     ap.add_argument("--compare-freehand", action="store_true", help="Also benchmark Freehand when BENCH_FREEHAND_SRC exists")
     ap.add_argument("--freehand-src", type=Path, default=Path(os.environ.get("BENCH_FREEHAND_SRC", "")))
     args = ap.parse_args()
 
-    args.krill_bin = args.krill_bin.resolve()
-    if not args.krill_bin.is_file():
-        sys.exit(f"krill binary not found at {args.krill_bin} — run `cargo build --release` first")
+    args.cook_bin = args.cook_bin.resolve()
+    if not args.cook_bin.is_file():
+        sys.exit(f"cook binary not found at {args.cook_bin} — run `cargo build --release` first")
 
     fh_src = args.freehand_src if (args.compare_freehand and str(args.freehand_src) and args.freehand_src.is_dir()) else None
     srv = ScriptedOpenAIServer(keep_alive=True)
     work = Path(tempfile.mkdtemp(prefix="bench_work_"))
     results: dict[str, Any] = {
-        "binary": str(args.krill_bin),
-        "binary_size_mb": round(args.krill_bin.stat().st_size / (1024 * 1024), 2),
+        "binary": str(args.cook_bin),
+        "binary_size_mb": round(args.cook_bin.stat().st_size / (1024 * 1024), 2),
     }
 
     try:
         # A & C. Cold boot, 5x warm ping, and HTTP/1.1 chunked SSE keep-alive TCP socket reuse
         srv.reset(lambda idx, body: sse_text("PONG"))
-        kr = KrillBenchRunner(args.krill_bin, srv.url)
+        kr = CookBenchRunner(args.cook_bin, srv.url)
         a_times = []
         for i in range(5):
             _, dt, _ = kr.run_turn(f"ping {i}", addr="cli:ping_reuse")
@@ -471,9 +471,9 @@ def main() -> None:
         a_hwm, _ = kr.close()
 
         results["A_ping_and_boot"] = {
-            "krill_boot_ms": round(kr.boot_ms, 2),
-            "krill_warm_median_ms": round(sorted(a_times)[len(a_times) // 2], 2),
-            "krill_hwm_mb": round(a_hwm / 1024.0, 2),
+            "cook_boot_ms": round(kr.boot_ms, 2),
+            "cook_warm_median_ms": round(sorted(a_times)[len(a_times) // 2], 2),
+            "cook_hwm_mb": round(a_hwm / 1024.0, 2),
             "wire_turn1_bytes": req0["raw_bytes"],
             "wire_tools": [t["function"]["name"] for t in req0["body"].get("tools", [])],
             "wire_max_tokens": req0["body"].get("max_tokens") or req0["body"].get("max_completion_tokens"),
@@ -504,13 +504,13 @@ def main() -> None:
             return sse_text("ALL_10_DONE")
 
         srv.reset(ten_step_handler)
-        kr = KrillBenchRunner(args.krill_bin, srv.url)
+        kr = CookBenchRunner(args.cook_bin, srv.url)
         _, k_10_ms, k_10_hwm = kr.run_turn("run 10 steps")
         kr.close()
         results["D_10step_bash"] = {
-            "krill_ms": round(k_10_ms, 1),
-            "krill_ms_per_step": round(k_10_ms / 10.0, 2),
-            "krill_hwm_mb": round(k_10_hwm / 1024.0, 2),
+            "cook_ms": round(k_10_ms, 1),
+            "cook_ms_per_step": round(k_10_ms / 10.0, 2),
+            "cook_hwm_mb": round(k_10_hwm / 1024.0, 2),
             "api_calls": len(srv.requests),
         }
         if fh_src is not None:
@@ -529,10 +529,10 @@ def main() -> None:
             return sse_text("BATCH_DONE")
 
         srv.reset(batch4_handler)
-        kr = KrillBenchRunner(args.krill_bin, srv.url)
+        kr = CookBenchRunner(args.cook_bin, srv.url)
         _, k_par_ms, _ = kr.run_turn("run 4 jobs")
         kr.close()
-        results["E_4parallel_200ms_stream50ms"] = {"krill_ms": round(k_par_ms, 1)}
+        results["E_4parallel_200ms_stream50ms"] = {"cook_ms": round(k_par_ms, 1)}
         if fh_src is not None:
             srv.reset(batch4_handler)
             _, fh_par_ms, _ = run_freehand_warm(fh_src, srv.url, "run 4 jobs", work)
@@ -549,15 +549,15 @@ def main() -> None:
             return sse_text("CHECKED_BIG")
 
         srv.reset(big_out_handler)
-        kr = KrillBenchRunner(args.krill_bin, srv.url)
+        kr = CookBenchRunner(args.cook_bin, srv.url)
         _, k_big_ms, k_big_hwm = kr.run_turn("run big output")
         tool_msg = [m for m in srv.requests[1]["body"]["messages"] if m.get("role") == "tool"][-1]["content"]
         m_path = re.search(r"saved at ([^\s\])]+)", tool_msg)
         saved_has_needle = bool(m_path and Path(m_path.group(1)).is_file() and needle in Path(m_path.group(1)).read_text(errors="replace"))
         kr.close()
         results["F_1_5MB_stdout_spool"] = {
-            "krill_ms": round(k_big_ms, 1),
-            "krill_hwm_mb": round(k_big_hwm / 1024.0, 2),
+            "cook_ms": round(k_big_ms, 1),
+            "cook_hwm_mb": round(k_big_hwm / 1024.0, 2),
             "tool_result_chars": len(tool_msg),
             "model_saw_end_needle": needle in tool_msg,
             "spool_file_has_end_needle": saved_has_needle,
@@ -576,7 +576,7 @@ def main() -> None:
             return sse_text("HIST_DONE")
 
         srv.reset(five_step_handler)
-        kr = KrillBenchRunner(args.krill_bin, srv.url, preseed_messages=preseed)
+        kr = CookBenchRunner(args.cook_bin, srv.url, preseed_messages=preseed)
         _, k_hist_ms, k_hist_hwm = kr.run_turn("5 steps on big history")
         sess_file = kr.tmp / "state" / "sessions" / "api-preseed-1.json"
         sess_bytes = sess_file.stat().st_size if sess_file.is_file() else 0
@@ -584,8 +584,8 @@ def main() -> None:
         results["G_150turns_340KB_5steps"] = {
             "preseed_json_kb": round(len(json.dumps(preseed)) / 1024.0, 1),
             "saved_compact_kb": round(sess_bytes / 1024.0, 1),
-            "krill_ms": round(k_hist_ms, 1),
-            "krill_hwm_mb": round(k_hist_hwm / 1024.0, 2),
+            "cook_ms": round(k_hist_ms, 1),
+            "cook_hwm_mb": round(k_hist_hwm / 1024.0, 2),
         }
         if fh_src is not None:
             srv.reset(five_step_handler)
@@ -593,24 +593,24 @@ def main() -> None:
             results["G_150turns_340KB_5steps"]["freehand_warm_ms"] = round(fh_hist_ms, 1)
             results["G_150turns_340KB_5steps"]["freehand_warm_hwm_mb"] = round(fh_hist_hwm / 1024.0, 2)
 
-        # H. 10x `krill ctl status` in-process zero-fork fast-path
+        # H. 10x `cook ctl status` in-process zero-fork fast-path
         def ctl_handler(idx: int, _body: dict[str, Any]) -> list[Any]:
             if idx < 10:
-                return sse_tool_calls([(f"ctl_{idx}", "bash", {"command": "krill ctl status"})])
+                return sse_tool_calls([(f"ctl_{idx}", "bash", {"command": "cook ctl status"})])
             return sse_text("CTL_DONE")
 
         srv.reset(ctl_handler)
-        kr = KrillBenchRunner(args.krill_bin, srv.url)
+        kr = CookBenchRunner(args.cook_bin, srv.url)
         _, k_ctl_ms, _ = kr.run_turn("run ctl 10x")
         kr.close()
-        results["H_10x_krill_ctl_status"] = {
-            "krill_in_process_ms": round(k_ctl_ms, 1),
-            "krill_ms_per_call": round(k_ctl_ms / 10.0, 2),
+        results["H_10x_cook_ctl_status"] = {
+            "cook_in_process_ms": round(k_ctl_ms, 1),
+            "cook_ms_per_call": round(k_ctl_ms / 10.0, 2),
         }
 
         # I. 16-address concurrent fan-out + SQLite FTS5 memory query latency
         srv.reset(lambda idx, body: sse_text(f"FANOUT_OK_{idx}"))
-        kr = KrillBenchRunner(args.krill_bin, srv.url)
+        kr = CookBenchRunner(args.cook_bin, srv.url)
         t_fan0 = time.perf_counter()
         with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
             futs = [pool.submit(kr.run_turn, f"fanout token_{i} payload", f"cli:fan{i}") for i in range(16)]
@@ -624,7 +624,7 @@ def main() -> None:
         mem_out = json.loads(
             subprocess.check_output(
                 [str(mem_ctl), "search", "token_7"],
-                env={**os.environ, "KRILL_ROOT": str(kr.tmp)},
+                env={**os.environ, "COOK_ROOT": str(kr.tmp)},
                 text=True,
                 timeout=10,
             )
@@ -633,7 +633,7 @@ def main() -> None:
         t_mem1 = time.perf_counter()
         subprocess.check_output(
             [str(mem_ctl), "search", "token_7"],
-            env={**os.environ, "KRILL_ROOT": str(kr.tmp)},
+            env={**os.environ, "COOK_ROOT": str(kr.tmp)},
             text=True,
             timeout=10,
         )

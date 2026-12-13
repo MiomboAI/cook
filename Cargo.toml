@@ -1,9 +1,9 @@
 [package]
-name = "krill"
+name = "cook"
 version = "0.3.0"
 edition = "2021"
 rust-version = "1.91"
-description = "Krill — ultra-minimal file-spool microkernel agent harness with pluggable engine and comms plugins and Layer 0 rollback supervision."
+description = "Cook — the agent that steps back and lets the model cook. Ultra-minimal file-spool microkernel agent harness in Rust with pluggable engine and comms plugins and Layer 0 rollback supervision."
 license = "MIT"
 
 [dependencies]

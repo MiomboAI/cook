@@ -34,9 +34,9 @@ if __package__ in (None, ""):
         summarize_calls,
     )
     from harness_bench.runners import (  # type: ignore
-        DEFAULT_KRILL_BIN,
+        DEFAULT_COOK_BIN,
         DEFAULT_FREEHAND_SRC,
-        run_krill,
+        run_cook,
         run_freehand,
         run_openclaw,
     )
@@ -58,7 +58,7 @@ else:
         load_provider_credentials,
         summarize_calls,
     )
-    from .runners import DEFAULT_KRILL_BIN, DEFAULT_FREEHAND_SRC, run_krill, run_freehand, run_openclaw
+    from .runners import DEFAULT_COOK_BIN, DEFAULT_FREEHAND_SRC, run_cook, run_freehand, run_openclaw
     from .tasks_agentic import AGENTIC_TASKS
     from .tasks_coding import CODING_TASKS
     from .tasks_ecosystem import ECOSYSTEM_TASKS
@@ -287,7 +287,7 @@ def _run_task_pair(
     model_id: str,
     task: BenchTask,
     arm_order: list[str],
-    krill_bin: Path,
+    cook_bin: Path,
     fh_src: Path,
     print_lock: threading.Lock,
 ) -> list[dict[str, Any]]:
@@ -301,13 +301,13 @@ def _run_task_pair(
                 prompts, verifier = task.setup(ws)
                 h_cfg = task.harness_env(ws) if task.harness_env else None
                 proxy.reset()
-                if arm == "krill":
-                    replies, wall_ms, run_err = run_krill(
+                if arm == "cook":
+                    replies, wall_ms, run_err = run_cook(
                         proxy.url,
                         model_id,
                         ws,
                         prompts,
-                        krill_bin=krill_bin,
+                        cook_bin=cook_bin,
                         timeout_s=task.timeout_s,
                         max_steps=task.max_steps,
                         harness_cfg=h_cfg,
@@ -398,13 +398,13 @@ def main() -> int:
         default="deepseek-direct",
         help="Comma-separated model aliases (deepseek-direct,deepseek,kimi,kimi-direct,glm,mimo,grok) or full IDs",
     )
-    ap.add_argument("--arms", default="krill,freehand", help="Comma-separated arms: krill,freehand,openclaw")
+    ap.add_argument("--arms", default="cook,freehand", help="Comma-separated arms: cook,freehand,openclaw")
     ap.add_argument("--split", choices=["all", "dev", "holdout"], default="all", help="Task split filter")
     ap.add_argument("--tasks", default="", help="Comma-separated task IDs (overrides --split)")
     ap.add_argument("--categories", default="", help="Filter by category")
     ap.add_argument("--rounds", type=int, default=1, help="Number of rounds per task (alternates arm order)")
     ap.add_argument("--concurrency", type=int, default=1, help="Parallel task pairs (isolated proxy per worker)")
-    ap.add_argument("--krill-bin", default=str(DEFAULT_KRILL_BIN))
+    ap.add_argument("--cook-bin", default=str(DEFAULT_COOK_BIN))
     ap.add_argument("--freehand-src", default=str(DEFAULT_FREEHAND_SRC))
     ap.add_argument("--out", default="", help="Write full JSON results to this path")
     ap.add_argument("--compare", nargs=2, metavar=("BASE", "CAND"), help="Print scorecards for two saved JSON runs")
@@ -432,7 +432,7 @@ def main() -> int:
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     arms = [a.strip() for a in args.arms.split(",") if a.strip()]
-    krill_bin = Path(args.krill_bin)
+    cook_bin = Path(args.cook_bin)
     fh_src = Path(args.freehand_src)
     model_specs = {m: resolve_model_spec(m) for m in models}
     print_lock = threading.Lock()
@@ -452,7 +452,7 @@ def main() -> int:
             _, api_key, upstream_base = model_specs[m_alias]
             records.extend(
                 _run_task_pair(
-                    api_key, upstream_base, rnd, m_alias, model_id, task, arm_order, krill_bin, fh_src, print_lock
+                    api_key, upstream_base, rnd, m_alias, model_id, task, arm_order, cook_bin, fh_src, print_lock
                 )
             )
     else:
@@ -468,7 +468,7 @@ def main() -> int:
                     model_id,
                     task,
                     arm_order,
-                    krill_bin,
+                    cook_bin,
                     fh_src,
                     print_lock,
                 ): idx

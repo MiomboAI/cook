@@ -1,13 +1,13 @@
-"""Harbor adapter for Krill native Rust engine (Terminal-Bench 2.0 / Harbor benchmarks).
+"""Harbor adapter for Cook native Rust engine (Terminal-Bench 2.0 / Harbor benchmarks).
 
-Uploads a single static musl `krill` binary into the task container (zero Python or glibc
-dependencies inside the container) and runs `krill turn openai` directly in the container's
+Uploads a single static musl `cook` binary into the task container (zero Python or glibc
+dependencies inside the container) and runs `cook turn openai` directly in the container's
 workdir with symmetric parameters matching Microsoft Freehand's Harbor adapter.
 
 Usage:
     PYTHONPATH=/root/projects/agent/eval harbor run \
         -p /root/.cache/harbor-tb2/terminal-bench \
-        -a harness_bench.harbor_adapter:KrillHarborAgent \
+        -a harness_bench.harbor_adapter:CookHarborAgent \
         -m fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast \
         --ak api_base=https://api.fireworks.ai/inference/v1 \
         --ak max_turns=100 \
@@ -36,13 +36,13 @@ except ImportError as exc:  # optional: only needed when running Harbor benchmar
         "the Harbor adapter requires `harbor` (install in an isolated venv, e.g. `uv pip install harbor`)"
     ) from exc
 
-log = logging.getLogger("krill.harbor")
+log = logging.getLogger("cook.harbor")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MUSL_BIN = Path(
     os.environ.get(
-        "BENCH_KRILL_MUSL_BIN",
-        str(REPO_ROOT / "target" / "x86_64-unknown-linux-musl" / "release" / "krill"),
+        "BENCH_COOK_MUSL_BIN",
+        str(REPO_ROOT / "target" / "x86_64-unknown-linux-musl" / "release" / "cook"),
     )
 )
 
@@ -52,10 +52,10 @@ You are a coding and systems agent running inside a Linux task container (cwd: {
 - Complete the task accurately and efficiently: verify the requirements directly, then conclude concisely without redundant checks."""
 
 
-class KrillHarborAgent(BaseAgent):
-    """Run Krill's native Rust direct-API engine (`krill turn`) inside a Harbor container."""
+class CookHarborAgent(BaseAgent):
+    """Run Cook's native Rust direct-API engine (`cook turn`) inside a Harbor container."""
 
-    _ROOT_CANDIDATES = ("/tmp/.krill", "$HOME/.krill", "/var/tmp/.krill")
+    _ROOT_CANDIDATES = ("/tmp/.cook", "$HOME/.cook", "/var/tmp/.cook")
 
     def __init__(
         self,
@@ -82,8 +82,8 @@ class KrillHarborAgent(BaseAgent):
             environment_logs_dir=environment_logs_dir,
         )
         self.overrides: dict[str, Any] = dict(kwargs)
-        self.root = str(self.overrides.pop("session_root", "/tmp/.krill"))
-        self.krill_bin = Path(str(self.overrides.pop("krill_bin", DEFAULT_MUSL_BIN)))
+        self.root = str(self.overrides.pop("session_root", "/tmp/.cook"))
+        self.cook_bin = Path(str(self.overrides.pop("cook_bin", DEFAULT_MUSL_BIN)))
         self.protocol = str(self.overrides.pop("protocol", "openai")).strip().lower()
         self.api_base = str(self.overrides.pop("api_base", "https://api.fireworks.ai/inference/v1"))
         self.max_turns = int(self.overrides.pop("max_turns", 250))
@@ -107,7 +107,7 @@ class KrillHarborAgent(BaseAgent):
 
     @staticmethod
     def name() -> str:
-        return "krill"
+        return "cook"
 
     def version(self) -> str | None:
         return "0.3.0"
@@ -128,7 +128,7 @@ class KrillHarborAgent(BaseAgent):
         picked = (r.stdout or "").strip().splitlines()[-1].strip() if (r.stdout or "").strip() else ""
         if not picked:
             raise RuntimeError(
-                f"krill setup failed: no writable root among {cands} (user={self._user}): {(r.stderr or '')[-400:]}"
+                f"cook setup failed: no writable root among {cands} (user={self._user}): {(r.stderr or '')[-400:]}"
             )
         self.root = picked
 
@@ -146,20 +146,20 @@ class KrillHarborAgent(BaseAgent):
                     if t is not None and float(t) > 0:
                         return max(60, int(float(t)) - 30)
                 except Exception:
-                    log.warning("krill: failed reading timeout_sec from %s", task_toml, exc_info=True)
+                    log.warning("cook: failed reading timeout_sec from %s", task_toml, exc_info=True)
         return 870
 
     async def setup(self, environment: BaseEnvironment) -> None:
-        if not self.krill_bin.is_file():
+        if not self.cook_bin.is_file():
             raise FileNotFoundError(
-                f"krill static binary not found at {self.krill_bin}; build target x86_64-unknown-linux-musl first"
+                f"cook static binary not found at {self.cook_bin}; build target x86_64-unknown-linux-musl first"
             )
         u = await environment.exec("id -un 2>/dev/null || id -u")
         self._user = (u.stdout or "").strip() or "root"
         p = await environment.exec("pwd")
         self._workdir = (p.stdout or "").strip() or "/app"
         await self._pick_root(environment)
-        log.info("krill setup: user=%s workdir=%s root=%s", self._user, self._workdir, self.root)
+        log.info("cook setup: user=%s workdir=%s root=%s", self._user, self._workdir, self.root)
 
     async def run(
         self,
@@ -175,51 +175,51 @@ class KrillHarborAgent(BaseAgent):
 
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            bin_copy = tmp / "krill"
-            shutil.copy2(self.krill_bin, bin_copy)
+            bin_copy = tmp / "cook"
+            shutil.copy2(self.cook_bin, bin_copy)
             bin_copy.chmod(0o755)
             task_md = tmp / "task.md"
             task_md.write_text(instruction.strip() + "\n", encoding="utf-8")
             task_md.chmod(0o644)
 
             await environment.exec(f"rm -rf {q_stage} && mkdir -p {q_stage}")
-            await environment.upload_file(bin_copy, f"{stage}/krill")
+            await environment.upload_file(bin_copy, f"{stage}/cook")
             await environment.upload_file(task_md, f"{stage}/task.md")
 
         install_cmd = (
             f"set -e; mkdir -p {q_root}/state/sessions; "
-            f"cp {q_stage}/krill {q_root}/krill; cp {q_stage}/task.md {q_root}/task.md; "
-            f"chmod 755 {q_root}/krill; chmod 644 {q_root}/task.md; "
+            f"cp {q_stage}/cook {q_root}/cook; cp {q_stage}/task.md {q_root}/task.md; "
+            f"chmod 755 {q_root}/cook; chmod 644 {q_root}/task.md; "
             f"rm -rf {q_stage} 2>/dev/null || true"
         )
         r_inst = await environment.exec(f"sh -c {shlex.quote(install_cmd)} 2>&1")
         if r_inst.return_code != 0:
             raise RuntimeError(
-                f"krill install failed (rc={r_inst.return_code}): {(r_inst.stdout or '')[-500:]}"
+                f"cook install failed (rc={r_inst.return_code}): {(r_inst.stdout or '')[-500:]}"
             )
 
         sys_prompt = CONTAINER_SYSTEM_PROMPT.format(workdir=self._workdir, user=self._user)
         api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("FIREWORKS_API_KEY") or ""
         turn_timeout_s = self._resolve_turn_timeout_s(environment)
         run_env = {
-            "KRILL_ROOT": self.root,
-            "KRILL_WORKDIR": self._workdir,
-            "KRILL_ENGINE": self.protocol,
-            "KRILL_API_URL": self.api_base,
-            "KRILL_MODEL": model,
-            "KRILL_MAX_TOOL_STEPS": str(self.max_turns),
-            "KRILL_TURN_TIMEOUT_SECS": str(turn_timeout_s),
-            "KRILL_HTTP_TIMEOUT_MS": str(self.http_timeout_ms),
-            "KRILL_MAX_HISTORY_CHARS": str(self.max_history_chars),
-            "KRILL_SYSTEM_PROMPT": sys_prompt,
+            "COOK_ROOT": self.root,
+            "COOK_WORKDIR": self._workdir,
+            "COOK_ENGINE": self.protocol,
+            "COOK_API_URL": self.api_base,
+            "COOK_MODEL": model,
+            "COOK_MAX_TOOL_STEPS": str(self.max_turns),
+            "COOK_TURN_TIMEOUT_SECS": str(turn_timeout_s),
+            "COOK_HTTP_TIMEOUT_MS": str(self.http_timeout_ms),
+            "COOK_MAX_HISTORY_CHARS": str(self.max_history_chars),
+            "COOK_SYSTEM_PROMPT": sys_prompt,
         }
         if self.max_output_tokens is not None:
-            run_env["KRILL_MAX_TOKENS"] = str(self.max_output_tokens)
+            run_env["COOK_MAX_TOKENS"] = str(self.max_output_tokens)
         if api_key:
             run_env["OPENAI_API_KEY"] = api_key
-        cmd = f"{q_root}/krill turn {shlex.quote(self.protocol)} < {q_root}/task.md > {q_root}/result.json 2> {q_root}/stderr.log"
+        cmd = f"{q_root}/cook turn {shlex.quote(self.protocol)} < {q_root}/task.md > {q_root}/result.json 2> {q_root}/stderr.log"
         log.info(
-            "krill run: model=%s api=%s max_steps=%s max_tok=%s timeout=%ss",
+            "cook run: model=%s api=%s max_steps=%s max_tok=%s timeout=%ss",
             model,
             self.api_base,
             self.max_turns,
@@ -228,7 +228,7 @@ class KrillHarborAgent(BaseAgent):
         )
         try:
             r = await environment.exec(f"sh -c {shlex.quote(cmd)}", cwd=self._workdir, env=run_env)
-            log.info("krill exited rc=%s elapsed=%.1fs", r.return_code, time.time() - self._t0)
+            log.info("cook exited rc=%s elapsed=%.1fs", r.return_code, time.time() - self._t0)
         finally:
             await self._collect(environment, context)
 
@@ -247,7 +247,7 @@ class KrillHarborAgent(BaseAgent):
                         result_data = json.loads(line)
                         break
         except Exception:
-            log.warning("krill: failed parsing result.json", exc_info=True)
+            log.warning("cook: failed parsing result.json", exc_info=True)
 
         try:
             r_err = await environment.exec(f"cat {q_root}/stderr.log 2>/dev/null")
@@ -269,7 +269,7 @@ class KrillHarborAgent(BaseAgent):
         context.n_cache_tokens = cache_tok
         context.n_output_tokens = out_tok
         context.metadata = {
-            "harness": "krill",
+            "harness": "cook",
             "version": self.version(),
             "served_model": result_data.get("served_model"),
             "session_id": result_data.get("session_id"),

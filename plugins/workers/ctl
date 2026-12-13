@@ -3,7 +3,7 @@
 
 Runs any installed coding CLI (`agy`, `claude`, `codex`, `grok`, `kimi`, `muse`, `pi`),
 non-interactive `shell` commands, or interactive `pty` sessions detached in their own
-POSIX process group under `$KRILL_ROOT/state/workers/<name>/` (per-agent isolated,
+POSIX process group under `$COOK_ROOT/state/workers/<name>/` (per-agent isolated,
 zero `tmux` dependency, Linux & macOS native, unlimited duration by default):
 
   - spawn <engine|shell|pty> <prompt-or-cmd...> [--name X] [--cwd DIR] [--model M]
@@ -19,8 +19,8 @@ zero `tmux` dependency, Linux & macOS native, unlimited duration by default):
                                                 Send input/keystrokes to an interactive PTY
   - kill  <name>                                Cleanly terminate the worker's process group
 
-Proactive stall monitoring lives in `krill ctl heartbeat` (diff-gated, zero LLM cost).
-Workers that want to ping the coordinator mid-run simply call `krill ctl event --text ...`.
+Proactive stall monitoring lives in `cook ctl heartbeat` (diff-gated, zero LLM cost).
+Workers that want to ping the coordinator mid-run simply call `cook ctl event --text ...`.
 """
 
 from __future__ import annotations
@@ -39,9 +39,9 @@ from typing import Any, Callable
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent / "lib"))
-from krill_plugin import (
+from cook_plugin import (
     DirWatcher,
-    krill_root,
+    cook_root,
     atomic_write_json,
     atomic_write_text,
     ensure_private_dir,
@@ -59,13 +59,13 @@ ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 ANSI_ESC_RE = re.compile(r"\x1b[@-Z\\-_]")
 
 SCRUB_FRONTEND_ENV = {
-    "KRILL_ENGINE",
-    "KRILL_MODEL",
-    "KRILL_EFFORT",
-    "KRILL_SERVICE_TIER",
-    "KRILL_SESSION_ID",
-    "KRILL_COMMAND",
-    "KRILL_STREAM",  # live-streaming is for the front-end turn only, never detached workers
+    "COOK_ENGINE",
+    "COOK_MODEL",
+    "COOK_EFFORT",
+    "COOK_SERVICE_TIER",
+    "COOK_SESSION_ID",
+    "COOK_COMMAND",
+    "COOK_STREAM",  # live-streaming is for the front-end turn only, never detached workers
 }
 
 SPECIAL_KEYS: dict[str, str] = {
@@ -178,7 +178,7 @@ def _has_live_send_marker(wdir: Path) -> bool:
 
 def plugin_search_dirs(root: Path) -> list[Path]:
     dirs: list[Path] = []
-    override = os.environ.get("KRILL_PLUGINS_DIR", "").strip()
+    override = os.environ.get("COOK_PLUGINS_DIR", "").strip()
     if override:
         dirs.append(Path(override))
     dirs.append(root / "plugins")
@@ -189,7 +189,7 @@ def plugin_search_dirs(root: Path) -> list[Path]:
 
 
 def discover_engine_names(root: Path) -> list[str]:
-    if os.environ.get("KRILL_WORKERS_NATIVE_ONLY", "").strip().lower() in ("1", "true", "yes"):
+    if os.environ.get("COOK_WORKERS_NATIVE_ONLY", "").strip().lower() in ("1", "true", "yes"):
         return []
     names: set[str] = set()
     for base in plugin_search_dirs(root):
@@ -203,18 +203,18 @@ def discover_engine_names(root: Path) -> list[str]:
     return sorted(names)
 
 
-def resolve_krill_bin(root: Path) -> str:
+def resolve_cook_bin(root: Path) -> str:
     for candidate in (
-        os.environ.get("KRILL_BIN", "").strip(),
-        str(root / "run" / "bin" / "krill"),
+        os.environ.get("COOK_BIN", "").strip(),
+        str(root / "run" / "bin" / "cook"),
         str(root / "bin" / "current"),
     ):
         if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
-    found = shutil.which("krill")
+    found = shutil.which("cook")
     if found:
         return found
-    raise ValueError("native worker requires `krill` binary (set KRILL_BIN or install on PATH)")
+    raise ValueError("native worker requires `cook` binary (set COOK_BIN or install on PATH)")
 
 
 def find_engine_entrypoint(root: Path, engine: str) -> Path | None:
@@ -223,7 +223,7 @@ def find_engine_entrypoint(root: Path, engine: str) -> Path | None:
         return None
     if not ENGINE_RE.match(clean):
         raise ValueError(f"invalid engine name: {engine!r}")
-    if os.environ.get("KRILL_WORKERS_NATIVE_ONLY", "").strip().lower() in ("1", "true", "yes"):
+    if os.environ.get("COOK_WORKERS_NATIVE_ONLY", "").strip().lower() in ("1", "true", "yes"):
         available = list(NATIVE_ENGINES) + ["shell", "pty"]
         raise ValueError(f"external engine plugin disabled in native-only mode: {clean} (available: {', '.join(available)})")
     for base in plugin_search_dirs(root):
@@ -239,7 +239,7 @@ def find_engine_command(root: Path, engine: str) -> list[str] | Path | None:
     if clean in ("shell", "pty"):
         return None
     if clean in NATIVE_ENGINES:
-        return [resolve_krill_bin(root), "turn", clean]
+        return [resolve_cook_bin(root), "turn", clean]
     return find_engine_entrypoint(root, clean)
 
 
@@ -267,9 +267,9 @@ def resolve_subagent_defaults(
     load_env(root)
     sub_engine = (
         os.environ.get("SUBAGENT_ENGINE", "").strip()
-        or os.environ.get("KRILL_SUBAGENT_ENGINE", "").strip()
+        or os.environ.get("COOK_SUBAGENT_ENGINE", "").strip()
     ).lower()
-    front_engine = os.environ.get("KRILL_ENGINE", "").strip().lower()
+    front_engine = os.environ.get("COOK_ENGINE", "").strip().lower()
     resolved = engine.strip().lower()
     if resolved in ("auto", "default"):
         resolved = sub_engine or front_engine
@@ -288,13 +288,13 @@ def resolve_subagent_defaults(
         if not model:
             model = (
                 os.environ.get("SUBAGENT_MODEL", "").strip()
-                or os.environ.get("KRILL_SUBAGENT_MODEL", "").strip()
+                or os.environ.get("COOK_SUBAGENT_MODEL", "").strip()
                 or None
             )
         if not effort:
             effort = (
                 os.environ.get("SUBAGENT_EFFORT", "").strip()
-                or os.environ.get("KRILL_SUBAGENT_EFFORT", "").strip()
+                or os.environ.get("COOK_SUBAGENT_EFFORT", "").strip()
                 or None
             )
     return resolved, model, effort
@@ -311,19 +311,19 @@ def build_worker_env(
     engine: str | None = None,
 ) -> dict[str, str]:
     load_env(root)
-    front_engine = os.environ.get("KRILL_ENGINE", "").strip().lower()
-    front_model = os.environ.get("KRILL_MODEL", "").strip()
-    front_effort = os.environ.get("KRILL_EFFORT", "").strip()
+    front_engine = os.environ.get("COOK_ENGINE", "").strip().lower()
+    front_model = os.environ.get("COOK_MODEL", "").strip()
+    front_effort = os.environ.get("COOK_EFFORT", "").strip()
     env = os.environ.copy()
     for key in SCRUB_FRONTEND_ENV:
         env.pop(key, None)
 
-    env["KRILL_ROOT"] = str(root)
-    env["KRILL_WORKDIR"] = cwd
+    env["COOK_ROOT"] = str(root)
+    env["COOK_WORKDIR"] = cwd
     if worker_name:
-        env["KRILL_WORKER_NAME"] = worker_name
+        env["COOK_WORKER_NAME"] = worker_name
     if notify_addr:
-        env["KRILL_ADDR"] = notify_addr
+        env["COOK_ADDR"] = notify_addr
 
     run_bin = root / "run" / "bin"
     if run_bin.is_dir():
@@ -339,13 +339,13 @@ def build_worker_env(
             if not effort and front_effort:
                 effort = front_effort
         else:
-            # Prevent cross-engine `.env` front-end KRILL_MODEL/EFFORT from leaking into `krill turn`.
+            # Prevent cross-engine `.env` front-end COOK_MODEL/EFFORT from leaking into `cook turn`.
             if not model:
-                env["KRILL_MODEL"] = ""
+                env["COOK_MODEL"] = ""
             if not effort:
-                env["KRILL_EFFORT"] = ""
+                env["COOK_EFFORT"] = ""
 
-    for key, val in (("KRILL_MODEL", model), ("KRILL_EFFORT", effort), ("KRILL_SESSION_ID", session_id)):
+    for key, val in (("COOK_MODEL", model), ("COOK_EFFORT", effort), ("COOK_SESSION_ID", session_id)):
         if val:
             env[key] = val
     return env
@@ -480,7 +480,7 @@ def cmd_spawn(root: Path, args: list[str]) -> None:
     else:
         if not positional:
             raise ValueError(
-                "usage: krill ctl workers spawn <engine|shell|pty> <prompt-or-cmd...> "
+                "usage: cook ctl workers spawn <engine|shell|pty> <prompt-or-cmd...> "
                 "[--name X] [--cwd DIR] [--model M] [--effort E] [--session ID] "
                 "[--resume WORKER] [--idle-alert SECS] [--timeout SECS]"
             )
@@ -508,7 +508,7 @@ def cmd_spawn(root: Path, args: list[str]) -> None:
     except FileExistsError:
         raise ValueError(f"worker {name!r} already exists; pick a new --name or omit --name") from None
 
-    notify_addr = None if opts["no_notify"] else (opts["addr"] or os.environ.get("KRILL_ADDR", "").strip() or None)
+    notify_addr = None if opts["no_notify"] else (opts["addr"] or os.environ.get("COOK_ADDR", "").strip() or None)
     idle_alert = opts["idle_alert"]
     if idle_alert is None and engine == "pty":
         idle_alert = DEFAULT_PTY_IDLE_ALERT_SECS
@@ -602,7 +602,7 @@ def cmd_internal_run(args: list[str]) -> None:
     if not positional:
         raise ValueError("internal _run requires <name>")
     name = positional[0]
-    root = root_override or krill_root()
+    root = root_override or cook_root()
     wdir, meta_path, meta = load_worker(root, name)
     my_pid, my_pgid = os.getpid(), os.getpgrp()
     my_ticks = _read_proc_start_ticks(my_pid)
@@ -783,7 +783,7 @@ def cmd_internal_run(args: list[str]) -> None:
     ):
         preview = (response_text if ok else (meta.get("error") or "(no error output)")).strip()
         if len(preview) > MAX_NOTIFY_PREVIEW_CHARS:
-            preview = preview[:MAX_NOTIFY_PREVIEW_CHARS] + "\n…(truncated; run `krill ctl workers read` for full output)"
+            preview = preview[:MAX_NOTIFY_PREVIEW_CHARS] + "\n…(truncated; run `cook ctl workers read` for full output)"
         notify_err = None
         for attempt in range(2):
             try:
@@ -795,7 +795,7 @@ def cmd_internal_run(args: list[str]) -> None:
                     "\n".join([
                         f"Worker `{name}` ({engine}, model={meta.get('served_model') or 'default'}) {meta['status']} "
                         f"in {duration_ms / 1000.0:.1f}s (exit={rc}, session_id={meta.get('session_id') or 'none'}).",
-                        f"Full output: `krill ctl workers read {name}`",
+                        f"Full output: `cook ctl workers read {name}`",
                         "",
                         preview or "(empty output)",
                     ]),
@@ -821,7 +821,7 @@ def cmd_run(root: Path, args: list[str]) -> None:
     positional = opts["positional"]
     if not positional:
         raise ValueError(
-            "usage: krill ctl workers run <engine|shell> <prompt...> [--cwd DIR] [--model M] [--effort E] [--session ID]"
+            "usage: cook ctl workers run <engine|shell> <prompt...> [--cwd DIR] [--model M] [--effort E] [--session ID]"
         )
     engine = positional[0].strip().lower()
     if engine == "pty":
@@ -938,7 +938,7 @@ def cmd_peek(root: Path, args: list[str]) -> None:
             positional.append(args[i])
             i += 1
     if not positional:
-        raise ValueError("usage: krill ctl workers peek <name> [--lines N] [--raw]")
+        raise ValueError("usage: cook ctl workers peek <name> [--lines N] [--raw]")
     name = positional[0]
     wdir, _, raw_meta = load_worker(root, name)
     meta = _enrich_live_meta(raw_meta, wdir=wdir)
@@ -964,7 +964,7 @@ def cmd_peek(root: Path, args: list[str]) -> None:
 
 def cmd_read(root: Path, args: list[str]) -> None:
     if not args:
-        raise ValueError("usage: krill ctl workers read <name>")
+        raise ValueError("usage: cook ctl workers read <name>")
     wdir, _, raw_meta = load_worker(root, args[0])
     meta = _enrich_live_meta(raw_meta, wdir=wdir)
     if not meta["alive"]:
@@ -1029,7 +1029,7 @@ def _wait_pty_delta(
 def cmd_send(root: Path, args: list[str]) -> None:
     if not args:
         raise ValueError(
-            "usage: krill ctl workers send <name> [text...] [--no-enter] [--no-wait] [--key enter|ctrl-c|ctrl-d|esc|tab|up|down]"
+            "usage: cook ctl workers send <name> [text...] [--no-enter] [--no-wait] [--key enter|ctrl-c|ctrl-d|esc|tab|up|down]"
         )
     name, no_enter, no_wait, key_name, parts, i = args[0], False, False, None, [], 1
     while i < len(args):
@@ -1132,7 +1132,7 @@ def _is_same_proc(pid: int | None, expected_ticks: int | None) -> bool:
 
 def cmd_kill(root: Path, args: list[str]) -> None:
     if not args:
-        raise ValueError("usage: krill ctl workers kill <name>")
+        raise ValueError("usage: cook ctl workers kill <name>")
     name = args[0]
     wdir, _, meta = load_worker(root, name)
     pid = meta.get("pid")
@@ -1210,7 +1210,7 @@ def cmd_wait(root: Path, args: list[str]) -> None:
             names.append(args[i])
             i += 1
     if not names:
-        raise ValueError("usage: krill ctl workers wait <name...> [--timeout SECS]")
+        raise ValueError("usage: cook ctl workers wait <name...> [--timeout SECS]")
     wdirs = [load_worker(root, n)[0] for n in names]
 
     deadline = time.monotonic() + float(timeout_secs)
@@ -1248,7 +1248,7 @@ def cmd_wait(root: Path, args: list[str]) -> None:
             except Exception:
                 resp = ""
         if len(resp) > 4000:
-            resp = resp[:4000] + "\n…(truncated; run `krill ctl workers read` for full output)"
+            resp = resp[:4000] + "\n…(truncated; run `cook ctl workers read` for full output)"
         results.append({
             "name": n,
             "engine": meta.get("engine"),
@@ -1264,7 +1264,7 @@ def cmd_wait(root: Path, args: list[str]) -> None:
 
 def usage() -> str:
     return (
-        "Usage: krill ctl workers <command> [args]\n"
+        "Usage: cook ctl workers <command> [args]\n"
         "Commands:\n"
         "  spawn <engine|shell|pty> <prompt...> [--name X] [--cwd DIR] [--model M] [--effort E]\n"
         "                                       [--session ID] [--resume WORKER] [--addr A]\n"
@@ -1305,7 +1305,7 @@ def main() -> int:
         if handler is None:
             sys.stderr.write(f"unknown workers command: {cmd}\n{usage()}")
             return 1
-        handler(krill_root(), rest)
+        handler(cook_root(), rest)
         return 0
     except Exception as exc:
         sys.stderr.write(f"workers: {exc}\n")

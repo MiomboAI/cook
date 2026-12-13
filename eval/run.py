@@ -2,8 +2,8 @@
 """Isolated end-to-end evaluation harness for Agent (`eval/run.py`).
 
 Runs deterministic standard, coding, memory, capability, worker, streaming, and discretion
-tasks in clean isolated temporary `KRILL_ROOT` workspaces through the real `krill kernel`
-+ `krill plugin sim` stack. Reports per-task pass/fail, latency, TTFT, LLM tool steps,
+tasks in clean isolated temporary `COOK_ROOT` workspaces through the real `cook kernel`
++ `cook plugin sim` stack. Reports per-task pass/fail, latency, TTFT, LLM tool steps,
 kernel peak RSS (full process tree), and optional diff against a saved baseline JSON.
 
 Examples:
@@ -127,7 +127,7 @@ def count_session_tool_steps(root: Path) -> int | None:
 
 
 class IsolatedTaskHarness:
-    """Controls one isolated `krill kernel` + `krill plugin sim` pair for a single eval task."""
+    """Controls one isolated `cook kernel` + `cook plugin sim` pair for a single eval task."""
 
     def __init__(
         self,
@@ -229,16 +229,16 @@ def run_one_task(
     try:
         ctx = task.setup(root)
         env = dict(base_env)
-        env["KRILL_ROOT"] = str(root)
-        env.setdefault("KRILL_WORKDIR", str(root))
-        # Only set KRILL_PLUGINS_DIR when binary lives outside the repo; otherwise let
-        # `$KRILL_ROOT/plugins` take priority ahead of bundled `<repo>/plugins` naturally!
+        env["COOK_ROOT"] = str(root)
+        env.setdefault("COOK_WORKDIR", str(root))
+        # Only set COOK_PLUGINS_DIR when binary lives outside the repo; otherwise let
+        # `$COOK_ROOT/plugins` take priority ahead of bundled `<repo>/plugins` naturally!
         try:
             binary.resolve().relative_to(REPO_ROOT.resolve())
-            env.pop("KRILL_PLUGINS_DIR", None)
+            env.pop("COOK_PLUGINS_DIR", None)
         except ValueError:
-            env["KRILL_PLUGINS_DIR"] = str(REPO_ROOT / "plugins")
-        env["KRILL_BIN"] = str(binary)
+            env["COOK_PLUGINS_DIR"] = str(REPO_ROOT / "plugins")
+        env["COOK_BIN"] = str(binary)
         for k, v in task.extra_env:
             env[k] = v
 
@@ -339,11 +339,11 @@ def print_summary(report: dict[str, Any], baseline: dict[str, Any] | None = None
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run isolated end-to-end Agent evaluations.")
-    ap.add_argument("--binary", default=str(REPO_ROOT / "target" / "release" / "krill"))
+    ap.add_argument("--binary", default=str(REPO_ROOT / "target" / "release" / "cook"))
     ap.add_argument("--engine", default="openai", help="Engine name (openai, anthropic, pi, codex, agy, mock, ...)")
-    ap.add_argument("--model", default="", help="Optional KRILL_MODEL override")
-    ap.add_argument("--effort", default="", help="Optional KRILL_EFFORT override")
-    ap.add_argument("--api-url", default="", help="Optional KRILL_API_URL override")
+    ap.add_argument("--model", default="", help="Optional COOK_MODEL override")
+    ap.add_argument("--effort", default="", help="Optional COOK_EFFORT override")
+    ap.add_argument("--api-url", default="", help="Optional COOK_API_URL override")
     ap.add_argument("--api-key-env", default="", help="Env var holding API key (e.g. CEREBRAS_API_KEY)")
     ap.add_argument("--tasks", default="", help="Comma-separated task IDs (default: all)")
     ap.add_argument("--parallel", type=int, default=1, help="Number of isolated tasks to run in parallel (default: 1)")
@@ -361,7 +361,7 @@ def main() -> int:
 
     binary = Path(args.binary)
     if not binary.is_file():
-        binary = REPO_ROOT / "target" / "debug" / "krill"
+        binary = REPO_ROOT / "target" / "debug" / "cook"
     if not binary.is_file():
         print(f"eval: agent binary not found at {args.binary}; run `cargo build --release`", file=sys.stderr)
         return 2
@@ -379,19 +379,19 @@ def main() -> int:
     env = os.environ.copy()
     use_mock = args.engine == "mock"
     if not use_mock:
-        env["KRILL_ENGINE"] = args.engine
+        env["COOK_ENGINE"] = args.engine
     if args.model:
-        env["KRILL_MODEL"] = args.model
+        env["COOK_MODEL"] = args.model
     if args.effort:
-        env["KRILL_EFFORT"] = args.effort
+        env["COOK_EFFORT"] = args.effort
     if args.api_url:
-        env["KRILL_API_URL"] = args.api_url
+        env["COOK_API_URL"] = args.api_url
     if args.api_key_env:
         val = os.environ.get(args.api_key_env, "").strip()
         if not val:
             print(f"eval: env var {args.api_key_env} is empty", file=sys.stderr)
             return 2
-        env["KRILL_API_KEY"] = val
+        env["COOK_API_KEY"] = val
 
     keep_failed = Path(args.keep_failed_dir) if args.keep_failed_dir else None
     workers = max(1, int(args.parallel))
@@ -440,7 +440,7 @@ def main() -> int:
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "git_head": subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, text=True).strip(),
         "engine": args.engine,
-        "model": args.model or env.get("KRILL_MODEL", ""),
+        "model": args.model or env.get("COOK_MODEL", ""),
         "tasks": task_results,
         "summary": {
             "passed": passed,

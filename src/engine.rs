@@ -2,7 +2,7 @@
 //!
 //! Under the plugin model, the Rust kernel knows zero CLI flags or model catalogs.
 //! Every engine (`agy`, `claude`, `codex`, `pi`, `kimi`, `grok`, `muse`, or custom)
-//! is an executable plugin at `plugins/engines/<name>/run` (or `KRILL_COMMAND`).
+//! is an executable plugin at `plugins/engines/<name>/run` (or `COOK_COMMAND`).
 
 use crate::api_engine::{ApiEngine, ApiProtocol};
 use crate::error::{Error, Result};
@@ -34,7 +34,7 @@ pub type ProgressCallback<'a> = &'a (dyn Fn(&TurnProgress) + Send + Sync);
 /// Asynchronous mid-turn control signal polled between tool-loop steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnInterrupt {
-    /// Abort the in-flight turn cleanly (`krill ctl cancel <addr>`).
+    /// Abort the in-flight turn cleanly (`cook ctl cancel <addr>`).
     Cancel,
     /// Inject a newly arrived urgent message directly into the active turn.
     Steer(String),
@@ -62,7 +62,7 @@ pub struct TurnRequest<'a> {
     pub session_id: Option<&'a str>,
     /// Working directory for the turn subprocess.
     pub workdir: &'a Path,
-    /// Extra environment variables (`KRILL_ROOT`, `KRILL_ADDR`, `KRILL_BIN`, etc.).
+    /// Extra environment variables (`COOK_ROOT`, `COOK_ADDR`, `COOK_BIN`, etc.).
     pub env: &'a [(String, String)],
     /// Optional progressive streaming callback for cumulative visible text deltas.
     pub on_delta: Option<StreamCallback<'a>>,
@@ -108,7 +108,7 @@ pub trait Engine: Send + Sync {
     /// Returns an error if spawning, timeout, or non-zero exit occurs.
     fn run_turn(&self, req: &TurnRequest<'_>) -> Result<TurnResult>;
 
-    /// Secret-safe runtime metadata for self-introspection (`run/ready` & `krill ctl status`).
+    /// Secret-safe runtime metadata for self-introspection (`run/ready` & `cook ctl status`).
     #[must_use]
     fn info(&self) -> Value {
         json!({ "kind": "unknown" })
@@ -121,7 +121,7 @@ pub trait Engine: Send + Sync {
     }
 
     /// Whether this engine stores native JSON session transcripts compatible with
-    /// `krill ctl session compact|fork`.
+    /// `cook ctl session compact|fork`.
     #[must_use]
     fn supports_session_surgery(&self) -> bool {
         false
@@ -134,7 +134,7 @@ pub trait Engine: Send + Sync {
     }
 }
 
-/// Runs any executable plugin (`plugins/engines/<name>/run` or `KRILL_COMMAND`).
+/// Runs any executable plugin (`plugins/engines/<name>/run` or `COOK_COMMAND`).
 #[derive(Debug, Clone)]
 pub struct PluginEngine {
     program: PathBuf,
@@ -162,26 +162,26 @@ impl PluginEngine {
         }
     }
 
-    /// Resolve `KRILL_ENGINE` (or `KRILL_ENGINE=command` + `KRILL_COMMAND`) from environment.
+    /// Resolve `COOK_ENGINE` (or `COOK_ENGINE=command` + `COOK_COMMAND`) from environment.
     ///
     /// # Errors
     ///
-    /// Returns an error if `KRILL_ENGINE` is missing or the plugin executable cannot be found.
+    /// Returns an error if `COOK_ENGINE` is missing or the plugin executable cannot be found.
     pub fn from_env(layout: &Layout) -> Result<Self> {
-        let engine_name = std::env::var("KRILL_ENGINE")
+        let engine_name = std::env::var("COOK_ENGINE")
             .ok()
             .map(|v| v.trim().to_ascii_lowercase())
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
                 Error::invalid_input(
-                    "KRILL_ENGINE must be set (plugin name under plugins/engines/ or \"command\")",
+                    "COOK_ENGINE must be set (plugin name under plugins/engines/ or \"command\")",
                 )
             })?;
         Self::from_name_with_scope(layout, &engine_name, false)
     }
 
-    /// Resolve an optional 1-hop fallback plugin engine from `KRILL_FALLBACK_ENGINE` and
-    /// `KRILL_FALLBACK_{MODEL,EFFORT,SERVICE_TIER,COMMAND}` overrides.
+    /// Resolve an optional 1-hop fallback plugin engine from `COOK_FALLBACK_ENGINE` and
+    /// `COOK_FALLBACK_{MODEL,EFFORT,SERVICE_TIER,COMMAND}` overrides.
     ///
     /// # Errors
     ///
@@ -191,7 +191,7 @@ impl PluginEngine {
     }
 
     fn from_name_with_scope(layout: &Layout, engine_name: &str, fallback: bool) -> Result<Self> {
-        let timeout_ms = std::env::var("KRILL_TIMEOUT_MS")
+        let timeout_ms = std::env::var("COOK_TIMEOUT_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v > 0)
@@ -200,9 +200,9 @@ impl PluginEngine {
 
         if engine_name == "command" {
             let cmd_var = if fallback {
-                "KRILL_FALLBACK_COMMAND"
+                "COOK_FALLBACK_COMMAND"
             } else {
-                "KRILL_COMMAND"
+                "COOK_COMMAND"
             };
             let cmd = std::env::var(cmd_var)
                 .ok()
@@ -245,9 +245,9 @@ impl PluginEngine {
         };
         let pick = |shared: &str, manifest_key: &str| -> Option<String> {
             let scoped = if fallback {
-                env_nonempty(&format!("KRILL_FALLBACK_{shared}"))
+                env_nonempty(&format!("COOK_FALLBACK_{shared}"))
             } else {
-                env_nonempty(&format!("KRILL_{shared}"))
+                env_nonempty(&format!("COOK_{shared}"))
             };
             scoped
                 .or_else(|| env_nonempty(&format!("{prefix}_{shared}")))
@@ -258,14 +258,14 @@ impl PluginEngine {
         let service_tier = pick("SERVICE_TIER", "default_service_tier");
         let mut eng = Self::new(&run, Vec::new(), timeout);
         if fallback {
-            // Isolate fallback plugin from primary KRILL_MODEL/KRILL_EFFORT/KRILL_SERVICE_TIER
+            // Isolate fallback plugin from primary COOK_MODEL/COOK_EFFORT/COOK_SERVICE_TIER
             // while still letting per-turn req.env overrides win when present.
             eng.extra_env
-                .push(("KRILL_MODEL".into(), model.clone().unwrap_or_default()));
+                .push(("COOK_MODEL".into(), model.clone().unwrap_or_default()));
             eng.extra_env
-                .push(("KRILL_EFFORT".into(), effort.clone().unwrap_or_default()));
+                .push(("COOK_EFFORT".into(), effort.clone().unwrap_or_default()));
             eng.extra_env.push((
-                "KRILL_SERVICE_TIER".into(),
+                "COOK_SERVICE_TIER".into(),
                 service_tier.clone().unwrap_or_default(),
             ));
         }
@@ -295,14 +295,14 @@ impl Engine for PluginEngine {
     fn run_turn(&self, req: &TurnRequest<'_>) -> Result<TurnResult> {
         let mut env = self.extra_env.clone();
         env.extend_from_slice(req.env);
-        if !env.iter().any(|(k, _)| k == "KRILL_WORKDIR") {
-            env.push(("KRILL_WORKDIR".into(), req.workdir.display().to_string()));
+        if !env.iter().any(|(k, _)| k == "COOK_WORKDIR") {
+            env.push(("COOK_WORKDIR".into(), req.workdir.display().to_string()));
         }
         if let Some(sid) = req.session_id {
-            env.push(("KRILL_SESSION_ID".into(), sid.to_string()));
+            env.push(("COOK_SESSION_ID".into(), sid.to_string()));
         }
         if req.on_delta.is_some() || req.on_progress.is_some() {
-            env.push(("KRILL_STREAM".into(), "1".into()));
+            env.push(("COOK_STREAM".into(), "1".into()));
         }
         let stdin_owned = match req.system {
             Some(sys) if !sys.trim().is_empty() => {
@@ -382,7 +382,7 @@ impl Engine for MockEngine {
 /// Engine selection mode for [`resolve_engine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineMode {
-    /// Production mode: resolves `KRILL_ENGINE` plugin or command.
+    /// Production mode: resolves `COOK_ENGINE` plugin or command.
     Production,
     /// Offline smoke mode: uses a deterministic [`MockEngine`].
     Mock,
@@ -392,7 +392,7 @@ pub enum EngineMode {
 ///
 /// # Errors
 ///
-/// Returns an error if `KRILL_ENGINE` is missing or invalid in [`EngineMode::Production`].
+/// Returns an error if `COOK_ENGINE` is missing or invalid in [`EngineMode::Production`].
 pub fn resolve_engine(layout: &Layout, mode: EngineMode) -> Result<Arc<dyn Engine>> {
     if mode == EngineMode::Mock {
         return Ok(Arc::new(MockEngine::from_fn(|req| {
@@ -416,7 +416,7 @@ pub fn resolve_engine(layout: &Layout, mode: EngineMode) -> Result<Arc<dyn Engin
             })
         })));
     }
-    if let Ok(raw) = std::env::var("KRILL_ENGINE") {
+    if let Ok(raw) = std::env::var("COOK_ENGINE") {
         match raw.trim().to_ascii_lowercase().as_str() {
             "openai" => return Ok(Arc::new(ApiEngine::from_env(layout, ApiProtocol::OpenAi)?)),
             "anthropic" => {
@@ -431,7 +431,7 @@ pub fn resolve_engine(layout: &Layout, mode: EngineMode) -> Result<Arc<dyn Engin
     Ok(Arc::new(PluginEngine::from_env(layout)?))
 }
 
-/// Resolve an optional 1-hop quota/auth fallback [`Engine`] configured via `KRILL_FALLBACK_ENGINE`.
+/// Resolve an optional 1-hop quota/auth fallback [`Engine`] configured via `COOK_FALLBACK_ENGINE`.
 ///
 /// Misconfigured fallbacks log a warning and return `None` rather than blocking startup.
 #[must_use]
@@ -439,7 +439,7 @@ pub fn resolve_fallback_engine(layout: &Layout, mode: EngineMode) -> Option<Arc<
     if mode == EngineMode::Mock {
         return None;
     }
-    let raw = std::env::var("KRILL_FALLBACK_ENGINE")
+    let raw = std::env::var("COOK_FALLBACK_ENGINE")
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty())?;
@@ -455,7 +455,7 @@ pub fn resolve_fallback_engine(layout: &Layout, mode: EngineMode) -> Option<Arc<
     match res {
         Ok(eng) => Some(eng),
         Err(err) => {
-            eprintln!("kernel: ignoring invalid KRILL_FALLBACK_ENGINE={raw:?}: {err}");
+            eprintln!("kernel: ignoring invalid COOK_FALLBACK_ENGINE={raw:?}: {err}");
             None
         }
     }

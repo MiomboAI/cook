@@ -1,6 +1,6 @@
-"""Live Slack progress cards for detached `krill ctl workers` sub-agents.
+"""Live Slack progress cards for detached `cook ctl workers` sub-agents.
 
-Watches `$KRILL_ROOT/state/workers/*/meta.json` and maintains one live, in-place
+Watches `$COOK_ROOT/state/workers/*/meta.json` and maintains one live, in-place
 updated Slack Block Kit `plan` card (with automatic mrkdwn fallback) per Slack
 `notify_addr` for each active worker batch:
 
@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from krill_plugin import is_pid_alive
+from cook_plugin import is_pid_alive
 from slack_lib import SlackApiError, build_plan_block, parse_slack_addr
 
 WORKER_SPAWN_GRACE_MS = 5_000

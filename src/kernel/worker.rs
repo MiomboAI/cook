@@ -214,7 +214,7 @@ impl KernelCore {
             let core = Arc::clone(self);
             let spawn_addr = addr.clone();
             if let Err(err) = thread::Builder::new()
-                .name("krill-turn".into())
+                .name("cook-turn".into())
                 .spawn(move || core.run_address_worker(spawn_addr))
             {
                 eprintln!("kernel: failed spawning worker thread for {addr}: {err}");
@@ -518,7 +518,7 @@ impl KernelCore {
         let stateless_heartbeat = is_heartbeat
             && self
                 .layout
-                .resolve_env(&["KRILL_HEARTBEAT_STATELESS"])
+                .resolve_env(&["COOK_HEARTBEAT_STATELESS"])
                 .as_deref()
                 .is_none_or(|v| {
                     !matches!(
@@ -591,18 +591,15 @@ impl KernelCore {
             inbound_seq,
         );
         let base_env = vec![
-            (
-                "KRILL_ROOT".into(),
-                self.layout.root().display().to_string(),
-            ),
-            ("KRILL_WORKDIR".into(), workdir.display().to_string()),
-            ("KRILL_ADDR".into(), event.addr.to_string()),
-            ("KRILL_BIN".into(), self.current_exe.clone()),
+            ("COOK_ROOT".into(), self.layout.root().display().to_string()),
+            ("COOK_WORKDIR".into(), workdir.display().to_string()),
+            ("COOK_ADDR".into(), event.addr.to_string()),
+            ("COOK_BIN".into(), self.current_exe.clone()),
             ("PATH".into(), self.path_with_shim.clone()),
         ];
         let mut env = base_env.clone();
         if stateless_heartbeat {
-            env.push(("KRILL_EPHEMERAL_SESSION".into(), "1".into()));
+            env.push(("COOK_EPHEMERAL_SESSION".into(), "1".into()));
         }
         if is_heartbeat {
             Self::apply_heartbeat_overrides(&self.layout, &primary_info, &mut env);
@@ -753,7 +750,7 @@ impl KernelCore {
                     inbound_seq,
                 );
                 fresh_prompt = format!(
-                    "[harness: previous CLI session was unavailable in this workdir; started a fresh session — query `krill ctl memory` if prior thread context is needed]\n{fresh_prompt}"
+                    "[harness: previous CLI session was unavailable in this workdir; started a fresh session — query `cook ctl memory` if prior thread context is needed]\n{fresh_prompt}"
                 );
                 let fresh_req = TurnRequest {
                     system: fresh_sys.as_deref(),
@@ -830,10 +827,10 @@ impl KernelCore {
                     inbound_seq,
                 );
                 fb_prompt = format!(
-                    "[harness: primary engine unavailable ({short_reason}); running 1-hop fallback — query `krill ctl memory` if prior thread context is needed]\n{fb_prompt}"
+                    "[harness: primary engine unavailable ({short_reason}); running 1-hop fallback — query `cook ctl memory` if prior thread context is needed]\n{fb_prompt}"
                 );
                 let mut fb_env = base_env.clone();
-                fb_env.push(("KRILL_EPHEMERAL_SESSION".into(), "1".into()));
+                fb_env.push(("COOK_EPHEMERAL_SESSION".into(), "1".into()));
                 if is_heartbeat {
                     Self::apply_heartbeat_overrides(&self.layout, &fb_info, &mut fb_env);
                 }
@@ -1078,9 +1075,9 @@ impl KernelCore {
         engine_info: &Value,
         env: &mut Vec<(String, String)>,
     ) {
-        if let Some(effort) = layout.resolve_env(&["KRILL_HEARTBEAT_EFFORT"]) {
+        if let Some(effort) = layout.resolve_env(&["COOK_HEARTBEAT_EFFORT"]) {
             if !effort.eq_ignore_ascii_case("inherit") && !effort.eq_ignore_ascii_case("default") {
-                env.push(("KRILL_EFFORT".into(), effort));
+                env.push(("COOK_EFFORT".into(), effort));
             }
         } else if engine_info
             .get("effort")
@@ -1088,10 +1085,10 @@ impl KernelCore {
             .is_some_and(|s| !s.trim().is_empty())
         {
             // Default heartbeat triage to low reasoning effort whenever the engine uses effort.
-            env.push(("KRILL_EFFORT".into(), "low".into()));
+            env.push(("COOK_EFFORT".into(), "low".into()));
         }
-        if let Some(model) = layout.resolve_env(&["KRILL_HEARTBEAT_MODEL"]) {
-            env.push(("KRILL_MODEL".into(), model));
+        if let Some(model) = layout.resolve_env(&["COOK_HEARTBEAT_MODEL"]) {
+            env.push(("COOK_MODEL".into(), model));
         }
     }
 

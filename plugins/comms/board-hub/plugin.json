@@ -1,11 +1,11 @@
 {
   "name": "board-hub",
   "kind": "comms",
-  "description": "Supervised Layer 0 HTTP JSON-RPC + live SSE + Web UI hub for the local Krill Board",
+  "description": "Supervised Layer 0 HTTP JSON-RPC + live SSE + Web UI hub for the local Cook Board",
   "entrypoints": {
     "listen": "listen"
   },
   "env": {
-    "optional": ["KRILL_BOARD_BIND", "KRILL_BOARD_TOKEN", "KRILL_BOARD_TOKENS_FILE"]
+    "optional": ["COOK_BOARD_BIND", "COOK_BOARD_TOKEN", "COOK_BOARD_TOKENS_FILE"]
   }
 }

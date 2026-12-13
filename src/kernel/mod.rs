@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Exit code returned on graceful reload so Layer 0 (`krill boot`) respawns `bin/current`.
+/// Exit code returned on graceful reload so Layer 0 (`cook boot`) respawns `bin/current`.
 pub const EXIT_RELOAD: i32 = 75;
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -71,16 +71,16 @@ pub fn run_kernel_with_fallback(
     layout.ensure_dirs()?;
     let _ = fs::remove_file(layout.reload_path());
     let started_ms = now_ms();
-    let current_exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("krill"));
+    let current_exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cook"));
     let current_exe = current_exe_path.display().to_string();
     let run_bin = layout.run_bin_dir();
     create_private_dirs(&run_bin)?;
     if current_exe_path.is_absolute() {
-        let _ = replace_symlink_atomic(&run_bin.join("krill"), &current_exe_path);
+        let _ = replace_symlink_atomic(&run_bin.join("cook"), &current_exe_path);
     }
     let path_with_shim = build_path_with_shim(&run_bin);
 
-    let max_concurrent = std::env::var("KRILL_MAX_CONCURRENT_TURNS")
+    let max_concurrent = std::env::var("COOK_MAX_CONCURRENT_TURNS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|&v| v > 0)
@@ -105,7 +105,7 @@ pub fn run_kernel_with_fallback(
         max_concurrent,
     );
 
-    let source_dir = std::env::var("KRILL_SOURCE_DIR")
+    let source_dir = std::env::var("COOK_SOURCE_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
@@ -118,7 +118,7 @@ pub fn run_kernel_with_fallback(
         &json!({
             "pid": std::process::id(),
             "version": env!("CARGO_PKG_VERSION"),
-            "name": layout.resolve_env(&["KRILL_NAME"]),
+            "name": layout.resolve_env(&["COOK_NAME"]),
             "host": {
                 "hostname": host_name(),
                 "os": std::env::consts::OS,

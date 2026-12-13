@@ -1,10 +1,10 @@
 //! Layer 0 supervision for configured long-running plugin daemons (`slack`, `board`, `heartbeat`, ...).
 //!
-//! Reads `$KRILL_ROOT/daemons.json` and/or `KRILL_DAEMONS`, spawns each daemon via
+//! Reads `$COOK_ROOT/daemons.json` and/or `COOK_DAEMONS`, spawns each daemon via
 //! `<bin/current> plugin <name> <args...>` in its own POSIX process group with logs in
 //! `run/logs/<name>.log`, writes live status atomically to `run/daemons.json`, auto-restarts
 //! crashes with exponential backoff, hot-reloads valid config changes (preserving live daemons on
-//! parse errors), and honors `krill ctl restart <name|all>` markers (`run/restart.<name>`).
+//! parse errors), and honors `cook ctl restart <name|all>` markers (`run/restart.<name>`).
 
 use super::resolve_link_or_file;
 use crate::error::{Error, Result};
@@ -222,7 +222,7 @@ fn run_daemon_loop(layout: Layout, initial_env_keys: BTreeSet<String>, stop: Arc
         let mut dirty = first_pass;
         first_pass = false;
 
-        // Reconcile `daemons.json` + `KRILL_DAEMONS` on startup and whenever `daemons.json` or `.env` changes.
+        // Reconcile `daemons.json` + `COOK_DAEMONS` on startup and whenever `daemons.json` or `.env` changes.
         let cfg_stamp = config_stamp(&layout.daemons_config_path());
         let env_stamp = config_stamp(&layout.env_path());
         if dirty || cfg_stamp != last_cfg_stamp || env_stamp != last_env_stamp {
@@ -275,7 +275,7 @@ fn run_daemon_loop(layout: Layout, initial_env_keys: BTreeSet<String>, stop: Arc
             }
         }
 
-        // Handle `krill ctl restart all` or `krill ctl restart <name>` markers.
+        // Handle `cook ctl restart all` or `cook ctl restart <name>` markers.
         let all_marker = layout.restart_marker_path("all");
         let restart_all = all_marker.exists();
         if restart_all {
@@ -406,9 +406,9 @@ fn load_daemon_specs(
 ) -> Result<Vec<DaemonSpec>> {
     let mut specs: BTreeMap<String, DaemonSpec> = BTreeMap::new();
     let dotenv = parse_env_file(&layout.env_path());
-    let raw_env = dotenv.get("KRILL_DAEMONS").cloned().or_else(|| {
-        (!initial_env_keys.contains("KRILL_DAEMONS"))
-            .then(|| std::env::var("KRILL_DAEMONS").ok())
+    let raw_env = dotenv.get("COOK_DAEMONS").cloned().or_else(|| {
+        (!initial_env_keys.contains("COOK_DAEMONS"))
+            .then(|| std::env::var("COOK_DAEMONS").ok())
             .flatten()
     });
     if let Some(raw_env) = raw_env {

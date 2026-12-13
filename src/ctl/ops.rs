@@ -49,7 +49,7 @@ pub(super) fn wake_value(
             }
             other if other.starts_with("--") => {
                 return Err(Error::invalid_input(format!(
-                    "unknown wake option: {other}\nusage: krill ctl wake <delay_secs> <prompt...> [--addr <addr>] [--every <secs>]"
+                    "unknown wake option: {other}\nusage: cook ctl wake <delay_secs> <prompt...> [--addr <addr>] [--every <secs>]"
                 )));
             }
             other => {
@@ -60,7 +60,7 @@ pub(super) fn wake_value(
     }
     if positional.len() < 2 {
         return Err(Error::invalid_input(
-            "usage: krill ctl wake <delay_secs> <prompt...> [--addr <addr>] [--every <secs>]",
+            "usage: cook ctl wake <delay_secs> <prompt...> [--addr <addr>] [--every <secs>]",
         ));
     }
     let delay_secs = positional[0]
@@ -142,7 +142,7 @@ pub(super) fn event_value(
     }
     if text.trim().is_empty() {
         return Err(Error::invalid_input(
-            "usage: krill ctl event --text <text> [--addr <addr>] [--sender S] [--trust owner|lead|peer|external] [--kind signal|message]",
+            "usage: cook ctl event --text <text> [--addr <addr>] [--sender S] [--trust owner|lead|peer|external] [--kind signal|message]",
         ));
     }
     let addr = match addr {
@@ -191,9 +191,7 @@ pub(super) fn cancel_value(
 
 pub(super) fn restart_daemon_value(layout: &Layout, args: &[String]) -> Result<Value> {
     let Some(name) = args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-        return Err(Error::invalid_input(
-            "usage: krill ctl restart <daemon|all>",
-        ));
+        return Err(Error::invalid_input("usage: cook ctl restart <daemon|all>"));
     };
     if !is_safe_identifier(name) {
         return Err(Error::invalid_input(format!(
@@ -224,7 +222,7 @@ pub(super) fn restart_daemon_value(layout: &Layout, args: &[String]) -> Result<V
 
 fn read_known_daemon_names(layout: &Layout) -> Vec<String> {
     let mut names = Vec::new();
-    if let Ok(raw) = std::env::var("KRILL_DAEMONS") {
+    if let Ok(raw) = std::env::var("COOK_DAEMONS") {
         for item in raw.split(',') {
             let clean = item.trim().to_ascii_lowercase();
             if is_safe_identifier(&clean) && clean != "all" {
@@ -264,7 +262,7 @@ pub(super) fn promote_value(
 ) -> Result<Value> {
     let Some(raw_bin) = args.first() else {
         return Err(Error::invalid_input(
-            "usage: krill ctl promote <binary> [--addr <addr>] [--note <text>] [--skip-selftest] [--skip-plugins] [--no-reload]",
+            "usage: cook ctl promote <binary> [--addr <addr>] [--note <text>] [--skip-selftest] [--skip-plugins] [--no-reload]",
         ));
     };
     let bin = PathBuf::from(raw_bin);
@@ -380,7 +378,7 @@ pub(super) fn check_value(layout: &Layout, args: &[String]) -> Result<String> {
             }
             other => {
                 return Err(Error::invalid_input(format!(
-                    "unknown check option: {other}\nusage: krill ctl check [--binary <path>] [--skip-plugins]"
+                    "unknown check option: {other}\nusage: cook ctl check [--binary <path>] [--skip-plugins]"
                 )));
             }
         }
@@ -427,9 +425,9 @@ pub(super) fn check_value(layout: &Layout, args: &[String]) -> Result<String> {
 fn run_binary_selftest(bin: &Path) -> std::result::Result<(), String> {
     let mut child = Command::new(bin)
         .arg("selftest")
-        .env_remove("KRILL_ROOT")
-        .env_remove("KRILL_ENV_FILE")
-        .env_remove("KRILL_PLUGINS_DIR")
+        .env_remove("COOK_ROOT")
+        .env_remove("COOK_ENV_FILE")
+        .env_remove("COOK_PLUGINS_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -712,14 +710,14 @@ fn validate_workspace_configs(layout: &Layout, plugins: &[PluginInfo]) -> Vec<Va
     errors
 }
 
-/// Verify that any explicitly configured CLI engine (`KRILL_ENGINE` / `KRILL_FALLBACK_ENGINE`)
+/// Verify that any explicitly configured CLI engine (`COOK_ENGINE` / `COOK_FALLBACK_ENGINE`)
 /// resolves to an existing executable binary (catching stale `*_BIN` paths before live turns fail).
 fn validate_configured_engine_binaries(
     layout: &Layout,
     plugins: &[PluginInfo],
     errors: &mut Vec<Value>,
 ) {
-    for env_key in ["KRILL_ENGINE", "KRILL_FALLBACK_ENGINE"] {
+    for env_key in ["COOK_ENGINE", "COOK_FALLBACK_ENGINE"] {
         let Some(eng_name) = layout.resolve_env_prefer_file(&[env_key]) else {
             continue;
         };

@@ -784,7 +784,7 @@ class SlackApi:
         options: list[str],
         *,
         addr: str | None = None,
-        action_prefix: str = "krill_choice",
+        action_prefix: str = "cook_choice",
     ) -> dict[str, Any]:
         """Post an interactive Block Kit button prompt whose clicks route back via `block_actions`."""
         clean_q = question.strip()
@@ -1222,7 +1222,7 @@ def _normalize_progress(progress: dict[str, Any] | None) -> tuple[str | None, li
             tasks.append(entry)
         if overflow > 0:
             tasks.append({
-                "id": "krill_more",
+                "id": "cook_more",
                 "title": f"+{overflow} more step{'s' if overflow != 1 else ''}",
                 "status": "complete" if all(t["status"] == "complete" for t in tasks) else "in_progress",
             })

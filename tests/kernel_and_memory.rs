@@ -1,8 +1,8 @@
 //! Integration tests for the file-spool kernel, 3-tier Bitter-Lesson memory, timers, and plugins.
 
-use krill::engine::{Engine, InterruptMask, MockEngine, PluginEngine, TurnRequest, TurnResult};
-use krill::kernel::{run_kernel, run_kernel_with_fallback, KernelExit};
-use krill::store::{
+use cook::engine::{Engine, InterruptMask, MockEngine, PluginEngine, TurnRequest, TurnResult};
+use cook::kernel::{run_kernel, run_kernel_with_fallback, KernelExit};
+use cook::store::{
     create_private_dirs, next_id, now_ms, Address, Event, EventKind, InboxSpool, Layout, Outbound,
     TimerStore, TrustTier,
 };
@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn agent_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_krill"))
+    PathBuf::from(env!("CARGO_BIN_EXE_cook"))
 }
 
 fn repo_plugins_dir() -> PathBuf {
@@ -178,14 +178,14 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
     assert!(!seen[2].2.contains("User lives in Lisbon"));
     drop(seen);
 
-    // Exercise L1 SQLite FTS5 + SQL memory plugin via `krill ctl memory ...`.
+    // Exercise L1 SQLite FTS5 + SQL memory plugin via `cook ctl memory ...`.
     let run_mem = |args: &[&str]| -> Value {
         let out = Command::new(agent_bin())
             .arg("ctl")
             .arg("memory")
             .args(args)
-            .env("KRILL_ROOT", layout.root())
-            .env("KRILL_PLUGINS_DIR", repo_plugins_dir())
+            .env("COOK_ROOT", layout.root())
+            .env("COOK_PLUGINS_DIR", repo_plugins_dir())
             .output()
             .expect("run memory ctl");
         assert!(
@@ -219,8 +219,8 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
     // Read-only SQL must reject mutations!
     let mut_out = Command::new(agent_bin())
         .args(["ctl", "memory", "sql", "DELETE FROM events"])
-        .env("KRILL_ROOT", layout.root())
-        .env("KRILL_PLUGINS_DIR", repo_plugins_dir())
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_PLUGINS_DIR", repo_plugins_dir())
         .output()
         .expect("run read-only check");
     assert!(!mut_out.status.success(), "read-only SQL must block DELETE");
@@ -244,16 +244,16 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
     let tail = run_mem(&["read", "--tail", "2"]);
     assert_eq!(tail["count"].as_u64(), Some(2));
 
-    // Verify rich self-introspection via `krill ctl status` (never leaks .env secret values!).
+    // Verify rich self-introspection via `cook ctl status` (never leaks .env secret values!).
     fs::write(
         layout.root().join(".env"),
-        "KRILL_SECRET_TEST_KEY=super-secret-value-999\n",
+        "COOK_SECRET_TEST_KEY=super-secret-value-999\n",
     )
     .expect("write .env");
     let status_out = Command::new(agent_bin())
         .args(["ctl", "status"])
-        .env("KRILL_ROOT", layout.root())
-        .env("KRILL_PLUGINS_DIR", repo_plugins_dir())
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_PLUGINS_DIR", repo_plugins_dir())
         .output()
         .expect("run ctl status");
     assert!(status_out.status.success());
@@ -276,7 +276,7 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
     assert!(status_json["self_mod"]["source_dir"].as_str().is_some());
     assert!(status_json["workspace"]["env_keys"]
         .as_array()
-        .is_some_and(|a| a.iter().any(|k| k == "KRILL_SECRET_TEST_KEY")));
+        .is_some_and(|a| a.iter().any(|k| k == "COOK_SECRET_TEST_KEY")));
 
     stop.store(true, Ordering::Relaxed);
     assert_eq!(k.join().expect("join").expect("ok"), KernelExit::Shutdown);
@@ -288,7 +288,7 @@ fn kernel_runs_parallel_addresses_fires_timers_and_executes_plugin_engine() {
     let layout = temp_layout("parallel-timer-plugin");
     let script = r#"
 body=$(cat)
-printf '{"response":"addr=%s last=%s","session_id":"plg-1"}\n' "$KRILL_ADDR" "$(printf '%s' "$body" | tail -n 1)"
+printf '{"response":"addr=%s last=%s","session_id":"plg-1"}\n' "$COOK_ADDR" "$(printf '%s' "$body" | tail -n 1)"
 "#;
     let engine: Arc<dyn Engine> = Arc::new(PluginEngine::new(
         "sh",
@@ -336,8 +336,8 @@ printf '{"response":"addr=%s last=%s","session_id":"plg-1"}\n' "$KRILL_ADDR" "$(
         && m.text.contains("addr=cli:wake")
         && m.text.contains("Wake-up: check build")));
 
-    // Trigger reload via file marker (`krill ctl reload`).
-    krill::ctl::trigger_reload(&layout).expect("reload");
+    // Trigger reload via file marker (`cook ctl reload`).
+    cook::ctl::trigger_reload(&layout).expect("reload");
     assert_eq!(k.join().expect("join").expect("ok"), KernelExit::Reload);
     let _ = fs::remove_dir_all(layout.root());
 }
@@ -366,7 +366,7 @@ fn cross_session_introspection_lists_live_active_turns_and_reads_other_transcrip
                 });
             }
             // Write a realistic ApiEngine session transcript for Thread A (including a tool call!)
-            krill::store::write_json_atomic(
+            cook::store::write_json_atomic(
                 &sessions_dir.join("sess-alpha.json"),
                 &serde_json::json!({
                     "system": "sys",
@@ -445,8 +445,8 @@ fn cross_session_introspection_lists_live_active_turns_and_reads_other_transcrip
     // From an unrelated third thread (`slack:dm:D9`), inspect ALL sessions (live + completed)!
     let list_out = Command::new(agent_bin())
         .args(["ctl", "sessions"])
-        .env("KRILL_ROOT", layout.root())
-        .env("KRILL_ADDR", "slack:dm:D9")
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_ADDR", "slack:dm:D9")
         .output()
         .expect("ctl sessions");
     assert!(list_out.status.success());
@@ -467,7 +467,7 @@ fn cross_session_introspection_lists_live_active_turns_and_reads_other_transcrip
     for target in ["slack:channel:C1:100", "sess-alpha"] {
         let det_out = Command::new(agent_bin())
             .args(["ctl", "session", target, "--tail", "10"])
-            .env("KRILL_ROOT", layout.root())
+            .env("COOK_ROOT", layout.root())
             .output()
             .expect("ctl session");
         assert!(
@@ -494,7 +494,7 @@ fn cross_session_introspection_lists_live_active_turns_and_reads_other_transcrip
     while Instant::now() < drain_deadline {
         let active_after = Command::new(agent_bin())
             .args(["ctl", "sessions", "--active"])
-            .env("KRILL_ROOT", layout.root())
+            .env("COOK_ROOT", layout.root())
             .output()
             .expect("ctl sessions --active");
         after_json = serde_json::from_slice(&active_after.stdout).expect("json");
@@ -517,7 +517,7 @@ fn kernel_composes_default_system_prompt_dynamically_from_plugin_prompt_hints() 
     create_private_dirs(&custom_dir).expect("mkdir");
     fs::write(
         custom_dir.join("plugin.json"),
-        r#"{"name":"customtool","kind":"tool","prompt_hint":"Custom widget (`krill ctl customtool ping`): dynamic test hint."}"#,
+        r#"{"name":"customtool","kind":"tool","prompt_hint":"Custom widget (`cook ctl customtool ping`): dynamic test hint."}"#,
     )
     .expect("manifest");
     // Unconfigured opt-in comms plugin must NOT leak its prompt_hint until its config file exists!
@@ -578,7 +578,7 @@ fn kernel_composes_default_system_prompt_dynamically_from_plugin_prompt_hints() 
 
     let sys = seen_sys.lock().expect("sys").clone();
     assert!(
-        sys.contains("[Discovered Plugins]") && sys.contains("krill ctl customtool ping"),
+        sys.contains("[Discovered Plugins]") && sys.contains("cook ctl customtool ping"),
         "expected dynamic plugin prompt_hint in default system prompt, got:\n{sys}"
     );
     assert!(
@@ -591,7 +591,7 @@ fn kernel_composes_default_system_prompt_dynamically_from_plugin_prompt_hints() 
         "expected unified TrustTier stamp in prompt header, got:\n{p1}"
     );
 
-    // Once `optin.json` exists in $KRILL_ROOT, a new thread automatically sees its prompt_hint!
+    // Once `optin.json` exists in $COOK_ROOT, a new thread automatically sees its prompt_hint!
     fs::write(layout.root().join("optin.json"), "{}\n").expect("optin.json");
     InboxSpool::new(layout.inbox_dir())
         .push(&Event {
@@ -625,7 +625,7 @@ fn kernel_composes_default_system_prompt_dynamically_from_plugin_prompt_hints() 
 
 #[test]
 fn plugin_engine_accumulates_usage_telemetry_and_honors_mid_turn_cancel() {
-    use krill::ctl::{dispatch_ctl, CtlDispatch};
+    use cook::ctl::{dispatch_ctl, CtlDispatch};
     use std::os::unix::fs::PermissionsExt;
 
     let layout = temp_layout("plugin_usage_cancel");
@@ -711,7 +711,7 @@ else:
         "expected accumulated CLI usage telemetry across 2 turns"
     );
 
-    // Push slow turn and cancel mid-flight via `krill ctl cancel` -> must abort subprocess group swiftly!
+    // Push slow turn and cancel mid-flight via `cook ctl cancel` -> must abort subprocess group swiftly!
     let cancel_addr = Address::try_new("cli:slow").expect("addr");
     inbox
         .push(&Event {
@@ -782,7 +782,7 @@ fn reset_command_drops_session_without_engine_call_and_failed_turns_are_logged()
                 req.prompt.to_string(),
             ));
             if req.prompt.contains("BOOM") {
-                return Err(krill::error::Error::msg("upstream quota exhausted"));
+                return Err(cook::error::Error::msg("upstream quota exhausted"));
             }
             Ok(TurnResult {
                 response: "ok".into(),
@@ -817,7 +817,7 @@ fn reset_command_drops_session_without_engine_call_and_failed_turns_are_logged()
             })
             .expect("push");
     };
-    let threads = krill::store::ThreadStore::new(layout.threads_dir());
+    let threads = cook::store::ThreadStore::new(layout.threads_dir());
     let sid = || {
         threads
             .load(&addr)
@@ -893,7 +893,7 @@ import json, os, sys, time
 sys.stdin.read()
 words = ["Streaming ", "replies ", "arrive ", "word ", "by ", "word ", "so ", "Slack ", "feels ", "live ", "and ", "fast."]
 text = ""
-if os.environ.get("KRILL_STREAM") == "1":
+if os.environ.get("COOK_STREAM") == "1":
     for w in words:
         text += w
         print(json.dumps({"partial": text}), flush=True)
@@ -968,8 +968,8 @@ print(json.dumps({"response": "".join(words), "session_id": "st-1"}), flush=True
 
 #[test]
 fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_live() {
-    use krill::ctl::dispatch_ctl;
-    use krill::store::{EventLog, LogDirection, NewMemoryEntry, ThreadRecord, ThreadStore};
+    use cook::ctl::dispatch_ctl;
+    use cook::store::{EventLog, LogDirection, NewMemoryEntry, ThreadRecord, ThreadStore};
 
     let layout = temp_layout("rev-torn-skills");
     layout.ensure_dirs().expect("dirs");
@@ -1063,13 +1063,10 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
     let turn_n_bg = Arc::clone(&turn_n);
     struct NativeMock<F>(F);
     impl<
-            F: Fn(&krill::engine::TurnRequest<'_>) -> krill::error::Result<TurnResult> + Send + Sync,
+            F: Fn(&cook::engine::TurnRequest<'_>) -> cook::error::Result<TurnResult> + Send + Sync,
         > Engine for NativeMock<F>
     {
-        fn run_turn(
-            &self,
-            req: &krill::engine::TurnRequest<'_>,
-        ) -> krill::error::Result<TurnResult> {
+        fn run_turn(&self, req: &cook::engine::TurnRequest<'_>) -> cook::error::Result<TurnResult> {
             (self.0)(req)
         }
         fn info(&self) -> serde_json::Value {
@@ -1081,7 +1078,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
     }
 
     let engine: Arc<dyn Engine> =
-        Arc::new(NativeMock(move |req: &krill::engine::TurnRequest<'_>| {
+        Arc::new(NativeMock(move |req: &cook::engine::TurnRequest<'_>| {
             seen_sys_bg
                 .lock()
                 .expect("seen")
@@ -1221,9 +1218,9 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
                     usage: None,
                 }),
                 // 3: Distinct non-retryable error signature (auth) -> delivered ONCE.
-                3 => Err(krill::error::Error::msg("HTTP 401 unauthorized")),
+                3 => Err(cook::error::Error::msg("HTTP 401 unauthorized")),
                 // 4: Repeat auth error within cooldown -> MUST be suppressed!
-                4 => Err(krill::error::Error::msg("HTTP 403 invalid api key")),
+                4 => Err(cook::error::Error::msg("HTTP 403 invalid api key")),
                 // 5 & 6: Alternate silence sentinels -> MUST be suppressed!
                 5 => Ok(TurnResult {
                     response: "**SILENT.**".into(),
@@ -1359,7 +1356,7 @@ fn signal_turn_returning_no_update_never_swallows_queued_owner_message() {
             true
         }
 
-        fn run_turn(&self, req: &TurnRequest<'_>) -> krill::error::Result<TurnResult> {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
             self.prompts_seen
                 .lock()
                 .expect("prompts")
@@ -1595,7 +1592,7 @@ fn kernel_recovers_abandoned_timers_repairs_event_log_and_quarantines_panicking_
 
 #[test]
 fn plugin_progress_lines_and_sender_id_flow_to_outbox() {
-    use krill::store::TaskStatus;
+    use cook::store::TaskStatus;
     use std::os::unix::fs::PermissionsExt;
 
     let layout = temp_layout("progress-outbox");
@@ -1671,8 +1668,8 @@ fn kernel_auto_recovers_stale_cli_session_with_fresh_session_and_system_prompt()
     let layout = temp_layout("stale-session-recover");
     layout.ensure_dirs().expect("dirs");
     let addr = Address::try_new("cli:stale-dm").expect("addr");
-    krill::store::ThreadStore::new(layout.threads_dir())
-        .save(&krill::store::ThreadRecord {
+    cook::store::ThreadStore::new(layout.threads_dir())
+        .save(&cook::store::ThreadRecord {
             addr: addr.clone(),
             session_id: Some("stale-sid-old".into()),
             engine: None,
@@ -1689,7 +1686,7 @@ fn kernel_auto_recovers_stale_cli_session_with_fresh_session_and_system_prompt()
         &script,
         r#"#!/bin/sh
 body=$(cat)
-if [ "$KRILL_SESSION_ID" = "stale-sid-old" ]; then
+if [ "$COOK_SESSION_ID" = "stale-sid-old" ]; then
   echo "No conversation found with session ID: stale-sid-old" >&2
   exit 1
 fi
@@ -1741,7 +1738,7 @@ esac
     assert_eq!(k.join().expect("join").expect("ok"), KernelExit::Shutdown);
 
     assert_eq!(msgs[0].text, "Recovered cleanly on fresh session.");
-    let updated = krill::store::ThreadStore::new(layout.threads_dir())
+    let updated = cook::store::ThreadStore::new(layout.threads_dir())
         .load(&addr)
         .expect("load thread")
         .expect("thread exists");
@@ -1751,7 +1748,7 @@ esac
 
 #[test]
 fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
-    use krill::error::Result;
+    use cook::error::Result;
     use serde_json::json;
 
     struct SeenTurn {
@@ -1769,13 +1766,13 @@ fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
                 .env
                 .iter()
                 .rev()
-                .find(|(k, _)| k == "KRILL_EFFORT")
+                .find(|(k, _)| k == "COOK_EFFORT")
                 .map(|(_, v)| v.clone());
             let ephemeral = req
                 .env
                 .iter()
                 .rev()
-                .find(|(k, _)| k == "KRILL_EPHEMERAL_SESSION")
+                .find(|(k, _)| k == "COOK_EPHEMERAL_SESSION")
                 .map(|(_, v)| v.clone());
             self.seen.lock().expect("lock").push(SeenTurn {
                 session_id: req.session_id.map(str::to_string),
@@ -1803,8 +1800,8 @@ fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
     let layout = temp_layout("stateless-hb");
     layout.ensure_dirs().expect("dirs");
     let addr = Address::try_new("cli:owner-dm").expect("addr");
-    krill::store::ThreadStore::new(layout.threads_dir())
-        .save(&krill::store::ThreadRecord {
+    cook::store::ThreadStore::new(layout.threads_dir())
+        .save(&cook::store::ThreadRecord {
             addr: addr.clone(),
             session_id: Some("dm-long-session-42".into()),
             engine: Some("mock-effort".into()),
@@ -1863,14 +1860,14 @@ fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
     assert_eq!(
         calls[0].ephemeral.as_deref(),
         Some("1"),
-        "heartbeat must mark KRILL_EPHEMERAL_SESSION=1"
+        "heartbeat must mark COOK_EPHEMERAL_SESSION=1"
     );
     assert!(
         calls[0].has_system,
         "stateless heartbeat must send full cacheable system prompt"
     );
 
-    let thread_after = krill::store::ThreadStore::new(layout.threads_dir())
+    let thread_after = cook::store::ThreadStore::new(layout.threads_dir())
         .load(&addr)
         .expect("load thread")
         .expect("thread still exists");
@@ -1885,14 +1882,14 @@ fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
 
 #[test]
 fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
-    use krill::error::Error;
+    use cook::error::Error;
     use serde_json::json;
 
     let layout = temp_layout("one-hop-fallback");
     layout.ensure_dirs().expect("dirs");
     let addr = Address::try_new("cli:quota-dm").expect("addr");
-    krill::store::ThreadStore::new(layout.threads_dir())
-        .save(&krill::store::ThreadRecord {
+    cook::store::ThreadStore::new(layout.threads_dir())
+        .save(&cook::store::ThreadRecord {
             addr: addr.clone(),
             session_id: Some("primary-sid-77".into()),
             engine: Some("mock".into()),
@@ -1922,7 +1919,7 @@ fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
         seen: Arc<Mutex<Vec<FallbackCall>>>,
     }
     impl Engine for FallbackMock {
-        fn run_turn(&self, req: &TurnRequest<'_>) -> krill::error::Result<TurnResult> {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
             self.seen.lock().expect("lock").push(FallbackCall {
                 session_id: req.session_id.map(str::to_string),
                 has_system: req.system.is_some(),
@@ -2000,7 +1997,7 @@ fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
     );
     assert!(fb_calls[0].prompt.contains("running 1-hop fallback"));
 
-    let thread_after = krill::store::ThreadStore::new(layout.threads_dir())
+    let thread_after = cook::store::ThreadStore::new(layout.threads_dir())
         .load(&addr)
         .expect("load thread")
         .expect("thread exists");
@@ -2015,7 +2012,7 @@ fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
 
 #[test]
 fn rollover_continuity_carries_history_on_session_reset_but_respects_explicit_slash_reset() {
-    use krill::error::Result;
+    use cook::error::Result;
     use serde_json::json;
     use std::sync::atomic::AtomicU64;
 
@@ -2090,7 +2087,7 @@ fn rollover_continuity_carries_history_on_session_reset_but_respects_explicit_sl
     let _ = wait_outbox(&layout, "cli", 2, Duration::from_secs(5));
 
     // Programmatic session reset (context rollover) -> Turn 3 MUST carry Turns 1 & 2 verbatim!
-    krill::store::ThreadStore::new(layout.threads_dir())
+    cook::store::ThreadStore::new(layout.threads_dir())
         .reset_session(&addr)
         .expect("reset session");
     push_msg("m3", "Week 3 check-in after rollover.");
@@ -2158,7 +2155,7 @@ fn owner_live_steer_bypasses_queued_external_message_but_respects_reset_barrier(
             true
         }
 
-        fn run_turn(&self, req: &TurnRequest<'_>) -> krill::error::Result<TurnResult> {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
             let n = self.turn_idx.fetch_add(1, Ordering::SeqCst) + 1;
             self.prompts_seen
                 .lock()
@@ -2172,7 +2169,7 @@ fn owner_live_steer_bypasses_queued_external_message_but_respects_reset_barrier(
                     thread::sleep(Duration::from_millis(10));
                 }
                 if let Some(poll) = req.poll_interrupt {
-                    while let Some(krill::engine::TurnInterrupt::Steer(s)) =
+                    while let Some(cook::engine::TurnInterrupt::Steer(s)) =
                         poll(InterruptMask::CancelOrSteer)
                     {
                         self.steers_in_turn1.lock().expect("s1").push(s);
@@ -2186,7 +2183,7 @@ fn owner_live_steer_bypasses_queued_external_message_but_respects_reset_barrier(
                     thread::sleep(Duration::from_millis(10));
                 }
                 if let Some(poll) = req.poll_interrupt {
-                    while let Some(krill::engine::TurnInterrupt::Steer(s)) =
+                    while let Some(cook::engine::TurnInterrupt::Steer(s)) =
                         poll(InterruptMask::CancelOrSteer)
                     {
                         self.steers_in_turn3.lock().expect("s3").push(s);

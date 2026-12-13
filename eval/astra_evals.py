@@ -1656,6 +1656,9 @@ def bet4_single_owner_completion_claim(_cook_bin: Path) -> CheckResult:
         wdir.mkdir(parents=True, exist_ok=True)
         (wdir / "meta.json").write_text(
             json.dumps({
+                "schema_version": 2,
+                "completion_id": "cmp-unnotified-w-2000",
+                "completion_state": "pending",
                 "name": "unnotified-w",
                 "engine": "shell",
                 "status": "completed",

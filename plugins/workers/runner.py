@@ -18,7 +18,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from cook_plugin import DirWatcher, atomic_write_json, ensure_private_dir, now_ms, push_signal
+from cook_plugin import (
+    DirWatcher,
+    atomic_write_json,
+    claim_worker_blocked_notice,
+    ensure_private_dir,
+    now_ms,
+    push_signal,
+    release_worker_blocked_notice,
+)
 
 ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -392,7 +400,7 @@ def execute_pty(
             if idle_alert_secs and idle_alert_secs > 0 and not idle_alerted and (now_mono - last_io_mono) >= idle_alert_secs:
                 idle_alerted = True
                 _set_blocked(True)
-                if notify_addr:
+                if notify_addr and claim_worker_blocked_notice(wdir, "pty"):
                     tail = "\n".join(_tail_clean().splitlines()[-25:]).strip()
                     try:
                         push_signal(
@@ -407,11 +415,8 @@ def execute_pty(
                                 f"```\n{(tail or '(no output yet)')[-1200:]}\n```"
                             ),
                         )
-                        if update_meta is not None:
-                            ts_blk = now_ms()
-                            update_meta(lambda cur: cur.__setitem__("blocked_notified_ms", ts_blk))
                     except Exception:
-                        pass
+                        release_worker_blocked_notice(wdir, "pty")
     finally:
         sel.close()
         in_watcher.close()

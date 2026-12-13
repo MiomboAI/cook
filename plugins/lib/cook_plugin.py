@@ -1604,6 +1604,7 @@ class WebSocketClient:
 # ---------------------------------------------------------------------------
 
 WORKER_SPAWN_GRACE_MS = 5_000
+WORKER_SCHEMA_VERSION = 2
 
 
 def update_worker_meta_locked(
@@ -1636,22 +1637,90 @@ def update_worker_meta_locked(
 def claim_worker_completion(wdir: Path, owner: str) -> bool:
     """Atomically claim single-owner completion handling for a worker (`wait`, `read`, `send`, `notify`, `heartbeat`).
 
-    Returns True iff this caller won the claim (first non-consumed claimant).
+    Returns True iff this caller won the claim (first non-consumed/non-published claimant).
     """
     won = [False]
 
     def _claim(cur: dict[str, Any]) -> None:
+        cstate = cur.get("completion_state")
+        if cstate in ("published", "consumed", "ambiguous_legacy"):
+            return
         if cur.get("completion_claimed_by") is not None:
             return
         if (wdir / "notify_consumed").exists():
             cur["completion_claimed_by"] = "consumed"
+            cur["completion_state"] = "consumed"
             return
         cur["completion_claimed_by"] = owner
         cur["completion_claimed_ms"] = now_ms()
+        cur["completion_state"] = "claimed"
+        if not cur.get("completion_id"):
+            cur["completion_id"] = f"cmp-{cur.get('name') or wdir.name}-{cur.get('finished_ms') or now_ms()}"
         won[0] = True
 
     updated = update_worker_meta_locked(wdir, _claim)
     return updated is not None and won[0]
+
+
+def release_worker_completion_claim(wdir: Path, owner: str, *, error: str | None = None) -> None:
+    """Release an unpublished completion claim after a transient publish failure so the next tick recovers."""
+    def _release(cur: dict[str, Any]) -> None:
+        if cur.get("completion_claimed_by") == owner and cur.get("completion_state") != "published":
+            cur["completion_claimed_by"] = None
+            cur["completion_state"] = "pending"
+        if error:
+            cur["notify_error"] = error
+
+    update_worker_meta_locked(wdir, _release)
+
+
+def mark_worker_completion_published(wdir: Path, owner: str) -> None:
+    """Record durable publication acknowledgement for the winning completion claimant."""
+    def _pub(cur: dict[str, Any]) -> None:
+        if cur.get("completion_claimed_by") in (None, owner):
+            cur["completion_claimed_by"] = owner
+            cur["completion_state"] = "published"
+            cur["completion_notified_ms"] = now_ms()
+            cur.pop("notify_error", None)
+
+    update_worker_meta_locked(wdir, _pub)
+
+
+def mark_worker_completion_consumed(wdir: Path, owner: str) -> None:
+    """Record synchronous consumption acknowledgement for the winning claimant."""
+    def _cons(cur: dict[str, Any]) -> None:
+        if cur.get("completion_claimed_by") in (None, owner):
+            cur["completion_claimed_by"] = owner
+            cur["completion_state"] = "consumed"
+            cur["completion_consumed_ms"] = now_ms()
+
+    update_worker_meta_locked(wdir, _cons)
+
+
+def claim_worker_blocked_notice(wdir: Path, owner: str, *, ts_ms: int | None = None) -> bool:
+    """Atomically claim one blocked-transition alert across PTY runner and heartbeat watchdog."""
+    won = [False]
+    ts = now_ms() if ts_ms is None else ts_ms
+
+    def _claim(cur: dict[str, Any]) -> None:
+        if cur.get("blocked_notified_ms"):
+            return
+        cur["blocked_notified_ms"] = ts
+        cur["blocked_notified_by"] = owner
+        won[0] = True
+
+    updated = update_worker_meta_locked(wdir, _claim)
+    return updated is not None and won[0]
+
+
+def release_worker_blocked_notice(wdir: Path, owner: str) -> None:
+    """Release a blocked-transition alert claim if signal enqueue failed."""
+    def _release(cur: dict[str, Any]) -> None:
+        if cur.get("blocked_notified_by") == owner:
+            cur["blocked_notified_ms"] = None
+            cur.pop("blocked_notified_by", None)
+
+    update_worker_meta_locked(wdir, _release)
 
 
 def resolve_worker_pid(wdir: Path | None, meta: dict[str, Any]) -> tuple[int | None, int | None]:
@@ -1689,13 +1758,15 @@ def reconcile_worker_state(
     pid, pgid = resolve_worker_pid(wdir, meta)
     raw_status = str(meta.get("status") or "unknown").strip().lower()
     killed = raw_status == "killed" or (wdir is not None and (wdir / "killed").exists())
-    started = int(meta.get("started_ms") or now)
+    raw_started = meta.get("started_ms")
+    has_started = isinstance(raw_started, (int, float)) and not isinstance(raw_started, bool) and raw_started > 0
+    started = int(raw_started) if has_started else now
 
     alive = False
     if not killed and raw_status not in ("completed", "failed"):
         if pid is not None:
             alive = is_pid_alive(pid)
-        elif (now - started) < WORKER_SPAWN_GRACE_MS and raw_status in ("running", "blocked", "starting"):
+        elif has_started and (now - started) < WORKER_SPAWN_GRACE_MS and raw_status in ("running", "blocked", "starting"):
             alive = True
 
     end_ref = now if alive else int(meta.get("finished_ms") or now)

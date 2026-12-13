@@ -41,6 +41,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent / "lib"))
 from cook_plugin import (
     DirWatcher,
+    WORKER_SCHEMA_VERSION,
     cook_root,
     atomic_write_json,
     atomic_write_text,
@@ -48,6 +49,9 @@ from cook_plugin import (
     ensure_private_dir,
     is_pid_alive,
     load_env,
+    mark_worker_completion_consumed,
+    mark_worker_completion_published,
+    release_worker_completion_claim,
     now_ms,
     push_signal,
     reconcile_worker_state,
@@ -602,6 +606,9 @@ def cmd_spawn(root: Path, args: list[str]) -> None:
 
     started_ms = now_ms()
     meta: dict[str, Any] = {
+        "schema_version": WORKER_SCHEMA_VERSION,
+        "completion_id": f"cmp-{name}-{started_ms}",
+        "completion_state": "pending",
         "name": name,
         "engine": engine,
         "pid": None,
@@ -826,6 +833,9 @@ def cmd_internal_run(args: list[str]) -> None:
         was_killed = (wdir / "killed").exists() or cur.get("status") == "killed"
         was_killed_box[0] = was_killed
         cur.update({
+            "schema_version": WORKER_SCHEMA_VERSION,
+            "completion_id": cur.get("completion_id") or f"cmp-{name}-{finished_ms}",
+            "completion_state": cur.get("completion_state") or "pending",
             "last_activity": final_activity,
             "last_activity_ms": final_activity_ms,
             "step_count": final_steps,
@@ -897,19 +907,11 @@ def cmd_internal_run(args: list[str]) -> None:
                 if attempt == 0:
                     time.sleep(0.2)
         if notify_err:
-            def _release_claim(cur: dict[str, Any]) -> None:
-                if cur.get("completion_claimed_by") == "notify":
-                    cur["completion_claimed_by"] = None
-                cur["notify_error"] = notify_err
-
-            _update_meta_locked(wdir, _release_claim)
+            release_worker_completion_claim(wdir, "notify", error=notify_err)
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"[worker {name}] notify_error={notify_err}\n")
         else:
-            def _mark_notified(cur: dict[str, Any]) -> None:
-                cur["completion_notified_ms"] = now_ms()
-
-            _update_meta_locked(wdir, _mark_notified)
+            mark_worker_completion_published(wdir, "notify")
 
     sys.exit(0 if ok else rc)
 
@@ -1184,19 +1186,48 @@ def cmd_send(root: Path, args: list[str]) -> None:
     emit_json(payload)
 
 
-def _consume_worker_notify(root: Path, wdir: Path, name: str, owner: str = "wait") -> None:
-    """Atomically claim completion and suppress redundant async wake-ups once received synchronously."""
-    claim_worker_completion(wdir, owner)
-    try:
-        atomic_write_text(wdir / "notify_consumed", "1")
-    except OSError:
-        pass
+def _consume_worker_notify(root: Path, wdir: Path, name: str, owner: str = "wait") -> bool:
+    """Atomically claim completion and suppress redundant async wake-ups.
+
+    - If this caller wins the unclaimed completion (`pending -> claimed -> consumed`), it marks
+      `notify_consumed` and transitions `completion_state = "consumed"`.
+    - If another producer already finished publishing (`completion_state == "published"`) and its
+      unconsumed signal file is STILL sitting in `state/inbox/`, retracts that file and transitions
+      `published -> consumed`.
+    - If a rival owner holds an in-flight claim (`claimed`) or already delivered to the kernel,
+      leaves rival state untouched and does NOT write `notify_consumed`.
+    """
+    won = claim_worker_completion(wdir, owner)
+    retracted = False
     inbox = root / "state" / "inbox"
     if inbox.is_dir():
         exact_re = re.compile(rf"^\d+(?:-\d+)?-\d+-(?:wrk|hb-done)-{re.escape(name)}-\d+\.json$")
         for p in inbox.iterdir():
             if exact_re.match(p.name):
-                p.unlink(missing_ok=True)
+                try:
+                    p.unlink()
+                    retracted = True
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass
+    if won or retracted:
+        try:
+            atomic_write_text(wdir / "notify_consumed", "1")
+        except OSError:
+            pass
+        if won:
+            mark_worker_completion_consumed(wdir, owner)
+        else:
+            def _mark_retracted(cur: dict[str, Any]) -> None:
+                if cur.get("completion_state") == "published":
+                    cur["completion_state"] = "consumed"
+                    cur["completion_consumed_ms"] = now_ms()
+                    cur["completion_consumed_by"] = owner
+
+            _update_meta_locked(wdir, _mark_retracted)
+        return True
+    return False
 
 
 def _read_proc_start_ticks(pid: int | None) -> int | None:
@@ -1329,12 +1360,7 @@ def cmd_wait(root: Path, args: list[str]) -> None:
             rem = max(0.01, min(0.25, deadline - time.monotonic()))
             watcher.wait(timeout=rem)
 
-    # Only consume completion notifications for workers that ACTUALLY reached a terminal state!
-    for n in names:
-        meta = states[n]["meta"]
-        if meta.get("state") in terminal or meta.get("status") in terminal:
-            _consume_worker_notify(root, states[n]["wdir"], n)
-
+    # Read terminal results BEFORE consuming completion claims so rival owners & read failures are safe.
     results: list[dict[str, Any]] = []
     for n in names:
         meta = states[n]["meta"]
@@ -1348,6 +1374,8 @@ def cmd_wait(root: Path, args: list[str]) -> None:
                 resp = ""
         if len(resp) > 4000:
             resp = resp[:4000] + "\n…(truncated; run `cook ctl workers read` for full output)"
+        if meta.get("state") in terminal or meta.get("status") in terminal:
+            _consume_worker_notify(root, wdir, n)
         results.append({
             "name": n,
             "engine": meta.get("engine"),

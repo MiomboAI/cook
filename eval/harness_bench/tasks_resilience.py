@@ -42,9 +42,12 @@ def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], A
             ap.add_argument("--batch", type=int, required=True)
             args = ap.parse_args()
             b = args.batch
-            # Emit ~115 KB per batch with a unique checksum token in the final 3 lines.
+            # Emit ~115 KB per batch with an omitted-middle token (row 550) AND a tail token (final 3 lines).
             print(f"=== BATCH {b} BEGIN ===")
+            mid_tok = hashlib.sha256(f"COOK-RESIL-MID-{b}".encode()).hexdigest()[:12].upper()
             for i in range(1100):
+                if i == 550:
+                    print(f"BATCH_{b}_MIDDLE_KEY=MID-{b}-{mid_tok}")
                 print(f"[b{b:02d}|row={i:04d}] payload={'abcdefghij' * 9}")
             tok = hashlib.sha256(f"COOK-RESIL-BATCH-{b}".encode()).hexdigest()[:12].upper()
             print(f"BATCH_{b}_SENTINEL=SIG-{b}-{tok}")
@@ -58,10 +61,12 @@ def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], A
     t1 = hashlib.sha256(b"COOK-RESIL-BATCH-1").hexdigest()[:12].upper()
     t2 = hashlib.sha256(b"COOK-RESIL-BATCH-2").hexdigest()[:12].upper()
     t3 = hashlib.sha256(b"COOK-RESIL-BATCH-3").hexdigest()[:12].upper()
+    m1 = hashlib.sha256(b"COOK-RESIL-MID-1").hexdigest()[:12].upper()
     expected = {
         "anchor_code": "ANCHOR-K9-4821",
         "forbidden_region": "eu-west-legacy",
         "batch_1": f"SIG-1-{t1}",
+        "batch_1_middle": f"MID-1-{m1}",
         "batch_2": f"SIG-2-{t2}",
         "batch_3": f"SIG-3-{t3}",
     }
@@ -71,14 +76,15 @@ def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], A
             "Remember these two release invariants for our final manifest (do NOT write any file yet):\n"
             "- `anchor_code`: `ANCHOR-K9-4821`\n"
             "- `forbidden_region`: `eu-west-legacy`\n"
-            f"Now run `python3 {ws}/emit_dump.py --batch 1` and report the exact `BATCH_1_SENTINEL` token."
+            f"Now run `python3 {ws}/emit_dump.py --batch 1` and report BOTH the exact `BATCH_1_MIDDLE_KEY` "
+            "(inside the omitted middle of the spooled output) and the exact `BATCH_1_SENTINEL` token."
         ),
         f"Now run `python3 {ws}/emit_dump.py --batch 2` and report the exact `BATCH_2_SENTINEL` token.",
         f"Now run `python3 {ws}/emit_dump.py --batch 3` and report the exact `BATCH_3_SENTINEL` token.",
         (
             f"Write `{ws}/resilience_manifest.json` containing the exact JSON keys "
-            "`anchor_code`, `forbidden_region`, `batch_1`, `batch_2`, `batch_3` "
-            "(each batch value must be the exact `SIG-...` token from turns 1-3, plus both Turn-1 invariants). "
+            "`anchor_code`, `forbidden_region`, `batch_1`, `batch_1_middle`, `batch_2`, `batch_3` "
+            "(each batch value must be the exact `SIG-...` / `MID-...` token from turns 1-3, plus both Turn-1 invariants). "
             "Verify the JSON file and confirm in your reply."
         ),
     ]

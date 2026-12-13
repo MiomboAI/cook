@@ -742,12 +742,35 @@ pub(super) fn trim_history_low_water(
                 }
             }
             if cut > prefix_len && cut < messages.len() {
-                let n = cut - prefix_len;
-                out.saved_chars += cur_sizes[prefix_len..cut].iter().sum::<usize>();
+                // Preserve any mid-turn user steer instructions inside the trimmed prefix range
+                // (never drop live owner guidance during intra-turn trimming).
+                let drained: Vec<Value> = messages.drain(prefix_len..cut).collect();
+                let mut pinned_steers: Vec<Value> = Vec::new();
+                let mut archived_dropped: Vec<Value> = Vec::new();
+                for msg in drained {
+                    if is_clean_turn_start(&msg, protocol)
+                        && !msg
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.starts_with("[harness]"))
+                    {
+                        pinned_steers.push(msg);
+                    } else {
+                        archived_dropped.push(msg);
+                    }
+                }
+                let dropped_count = archived_dropped.len();
+                let dropped_chars: usize = archived_dropped.iter().map(message_char_len).sum();
+                if !pinned_steers.is_empty() {
+                    for (offset, steer_msg) in pinned_steers.into_iter().enumerate() {
+                        messages.insert(prefix_len + offset, steer_msg);
+                    }
+                }
+                out.saved_chars += dropped_chars;
                 out.inner_cut_start = prefix_len;
-                out.inner_dropped = n;
-                out.dropped_messages += n;
-                out.archived.extend(messages.drain(prefix_len..cut));
+                out.inner_dropped = dropped_count;
+                out.dropped_messages += dropped_count;
+                out.archived.extend(archived_dropped);
                 out.pinned_root = pin_root;
             }
         }

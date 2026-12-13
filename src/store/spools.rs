@@ -885,6 +885,13 @@ impl EventLog {
         let file = guard.file.as_mut().expect("event log file opened");
         if let Err(err) = file.write_all(&line).and_then(|()| file.sync_data()) {
             guard.file = None;
+            // Reconcile tail after an ambiguous write/sync failure so a visible line on disk
+            // never causes a sequence collision on the next append.
+            if let Some(disk_last) = read_last_event_seq(&self.path) {
+                if disk_last >= guard.next_seq {
+                    guard.next_seq = disk_last + 1;
+                }
+            }
             return Err(Error::io(
                 format!("appending event log {}", self.path.display()),
                 err,
@@ -954,9 +961,9 @@ impl EventLog {
                 continue;
             }
             let body = rec.text.trim();
-            if (rec.direction == LogDirection::In && body.eq_ignore_ascii_case("/reset"))
-                || (rec.direction == LogDirection::Out && body == EXPLICIT_RESET_REPLY)
-            {
+            // Stop ONLY at an authorized accepted `/reset` confirmation (`EXPLICIT_RESET_REPLY`);
+            // rejected/unauthorized inbound `/reset` attempts never wipe thread continuity.
+            if rec.direction == LogDirection::Out && body == EXPLICIT_RESET_REPLY {
                 break;
             }
             if rec.kind == EventKind::Signal && rec.sender == "heartbeat" {

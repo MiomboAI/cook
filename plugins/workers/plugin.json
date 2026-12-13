@@ -9,6 +9,7 @@
   "commands": [
     "spawn",
     "run",
+    "preview",
     "list",
     "peek",
     "read",
@@ -16,5 +17,5 @@
     "send",
     "kill"
   ],
-  "prompt_hint": "Workers (`cook ctl workers spawn|run|list|peek|read|wait|send|kill`): detached `shell`/`pty` or parallel `auto` subagents (`wait` joins; async wakes inbox). Use direct `bash` for quick edits; delegate parallel/long/PTY work (`--help`)."
+  "prompt_hint": "Workers (`cook ctl workers spawn|run|preview|list|peek|read|wait|send|kill`): detached `shell`/`pty` or parallel `auto` subagents (`wait` joins; async wakes inbox). Use direct `bash` for quick edits; delegate parallel/long/PTY work (`--help`)."
 }

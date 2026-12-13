@@ -38,15 +38,21 @@ from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from cook_plugin import (
+    WORKER_SCHEMA_VERSION,
     cook_root,
     atomic_write_json,
+    claim_worker_blocked_notice,
     claim_worker_completion,
     ensure_private_dir,
     is_pid_alive,
     load_env,
+    mark_worker_completion_published,
     now_ms,
     push_signal,
     reconcile_worker_state,
+    release_worker_blocked_notice,
+    release_worker_completion_claim,
+    update_worker_meta_locked,
 )
 
 DEFAULT_TICK_SECS = 30
@@ -179,9 +185,16 @@ def in_quiet_hours(spec: str, now_dt: datetime | None = None) -> bool:
 
 
 def resolve_default_addr(root: Path) -> str | None:
+    """Resolve explicit heartbeat destination (`COOK_HEARTBEAT_ADDR`).
+
+    Never silently routes background alerts/probes to whichever unrelated DM/channel spoke last
+    unless explicitly opted in via `COOK_HEARTBEAT_ALLOW_RECENT_ADDR=1`.
+    """
     configured = os.environ.get("COOK_HEARTBEAT_ADDR", "").strip()
     if configured:
         return configured
+    if os.environ.get("COOK_HEARTBEAT_ALLOW_RECENT_ADDR", "").strip().lower() not in ("1", "true", "yes"):
+        return None
     threads_dir = root / "state" / "threads"
     if not threads_dir.is_dir():
         return None
@@ -286,7 +299,24 @@ def _run_probe_hashed(root: Path, cmd: str) -> tuple[int, str, str, int]:
                         preview_chunks.append(take)
                         preview_len += len(take)
                 elif proc.poll() is not None:
+                    # Direct child exited; drain any already-buffered bytes within a strict
+                    # bounded grace window so a grandchild holding stdout open can never hang!
+                    drain_deadline = min(deadline, time.monotonic() + 0.25)
                     while True:
+                        drem = drain_deadline - time.monotonic()
+                        if drem <= 0:
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            break
+                        dready = sel.select(timeout=min(0.05, drem))
+                        if not dready:
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            break
                         chunk = os.read(proc.stdout.fileno(), 8192)
                         if not chunk:
                             break
@@ -322,11 +352,6 @@ def _run_probe_hashed(root: Path, cmd: str) -> tuple[int, str, str, int]:
     except OSError as exc:
         msg = f"(probe failed: {exc})"
         return 127, msg, hashlib.sha256(f"127\n{msg}".encode("utf-8")).hexdigest()[:16], len(msg)
-
-
-def _run_probe(root: Path, cmd: str) -> tuple[int, str]:
-    rc, preview, _digest, _total = _run_probe_hashed(root, cmd)
-    return rc, preview
 
 
 def status_snapshot(root: Path, *, now: int | None = None, now_dt: datetime | None = None) -> dict[str, Any]:
@@ -451,41 +476,66 @@ def _evaluate_once_locked(
                 continue
 
             # Recover unnotified completed/failed workers (e.g. runner crashed right after finalizing
-            # meta.json before pushing the completion signal) using the single-owner completion lock.
+            # meta.json before pushing the completion signal) using the versioned completion lock.
             if state_name in ("completed", "failed"):
                 if (
-                    target_addr
-                    and not meta.get("completion_claimed_by")
+                    not meta.get("completion_claimed_by")
+                    and meta.get("completion_state") not in ("published", "consumed", "ambiguous_legacy")
                     and not (entry / "notify_consumed").exists()
-                    and not dry_run
-                    and claim_worker_completion(entry, "heartbeat")
                 ):
-                    rpath = entry / "result.json"
-                    preview = ""
-                    if rpath.is_file():
+                    schema_ver = int(meta.get("schema_version") or 1)
+                    if schema_ver < WORKER_SCHEMA_VERSION:
+                        # Pre-upgrade legacy terminal job: cannot tell if old runner already notified it;
+                        # account locally as `ambiguous_legacy` instead of firing a blind duplicate wake!
+                        if not dry_run:
+                            def _mark_legacy(cur: dict[str, Any]) -> None:
+                                if not cur.get("completion_state"):
+                                    cur["completion_state"] = "ambiguous_legacy"
+                                    cur["legacy_reconciled"] = True
+                                    cur["legacy_reconciled_ms"] = ts
+
+                            update_worker_meta_locked(entry, _mark_legacy)
+                        local_alerts.append({
+                            "ts_ms": ts,
+                            "reason": "legacy_worker_ambiguous",
+                            "worker": name,
+                            "status": state_name,
+                        })
+                        continue
+                    if target_addr and not dry_run and claim_worker_completion(entry, "heartbeat"):
+                        rpath = entry / "result.json"
+                        preview = ""
+                        if rpath.is_file():
+                            try:
+                                preview = str(json.loads(rpath.read_text(encoding="utf-8")).get("response") or "")
+                            except Exception:
+                                preview = ""
+                        if not preview and state_name == "failed":
+                            preview = str(meta.get("error") or "(no error output)")
+                        preview = preview.strip()[:1500]
+                        dur_s = float(meta.get("duration_ms") or 0) / 1000.0
+                        comp_id = str(meta.get("completion_id") or f"hb-done-{name}-{ts}")
                         try:
-                            preview = str(json.loads(rpath.read_text(encoding="utf-8")).get("response") or "")
-                        except Exception:
-                            preview = ""
-                    if not preview and state_name == "failed":
-                        preview = str(meta.get("error") or "(no error output)")
-                    preview = preview.strip()[:1500]
-                    dur_s = float(meta.get("duration_ms") or 0) / 1000.0
-                    emitted.append({"reason": "worker_completion_recovered", "worker": name, "addr": target_addr})
-                    push_signal(
-                        root,
-                        target_addr,
-                        f"hb-done-{name}-{ts}",
-                        f"worker:{name}",
-                        "\n".join([
-                            f"Worker `{name}` ({meta.get('engine')}, model={meta.get('served_model') or 'default'}) {state_name} "
-                            f"in {dur_s:.1f}s (exit={meta.get('exit_code')}, session_id={meta.get('session_id') or 'none'}).",
-                            f"Full output: `cook ctl workers read {name}`",
-                            "",
-                            preview or "(empty output)",
-                        ]),
-                        ts_ms=ts,
-                    )
+                            push_signal(
+                                root,
+                                target_addr,
+                                f"hb-done-{name}-{ts}",
+                                f"worker:{name}",
+                                "\n".join([
+                                    f"Worker `{name}` ({meta.get('engine')}, model={meta.get('served_model') or 'default'}) {state_name} "
+                                    f"in {dur_s:.1f}s (exit={meta.get('exit_code')}, session_id={meta.get('session_id') or 'none'}, completion_id={comp_id}).",
+                                    f"Full output: `cook ctl workers read {name}`",
+                                    "",
+                                    preview or "(empty output)",
+                                ]),
+                                ts_ms=ts,
+                            )
+                        except Exception as exc:
+                            # Release unpublished claim so next healthy tick recovers cleanly!
+                            release_worker_completion_claim(entry, "heartbeat", error=str(exc))
+                        else:
+                            mark_worker_completion_published(entry, "heartbeat")
+                            emitted.append({"reason": "worker_completion_recovered", "worker": name, "addr": target_addr})
                 continue
 
             prev = tracked.get(name)
@@ -557,24 +607,33 @@ def _evaluate_once_locked(
             prev["status"] = status
             already_blocked_notified = bool(prev.get("blocked_notified")) or bool(meta.get("blocked_notified_ms"))
             if status == "blocked" and not already_blocked_notified:
-                prev["blocked_notified"] = True
                 if target_addr:
-                    emitted.append({"reason": "worker_blocked", "worker": name, "addr": target_addr})
                     if not dry_run:
-                        tail_block = _format_worker_tail_block(entry, name)
-                        push_signal(
-                            root,
-                            target_addr,
-                            f"hb-blk-{name}-{ts}",
-                            "heartbeat",
-                            (
-                                f"Heartbeat watchdog: worker `{name}` is blocked awaiting input.\n"
-                                f"{tail_block}\n"
-                                f"Unblock with `cook ctl workers send {name} ...` if clearly safe, otherwise notify the user concisely (do not reply NO_UPDATE)."
-                            ),
-                            ts_ms=ts,
-                        )
+                        if claim_worker_blocked_notice(entry, "heartbeat", ts_ms=ts):
+                            tail_block = _format_worker_tail_block(entry, name)
+                            try:
+                                push_signal(
+                                    root,
+                                    target_addr,
+                                    f"hb-blk-{name}-{ts}",
+                                    "heartbeat",
+                                    (
+                                        f"Heartbeat watchdog: worker `{name}` is blocked awaiting input.\n"
+                                        f"{tail_block}\n"
+                                        f"Unblock with `cook ctl workers send {name} ...` if clearly safe, otherwise notify the user concisely (do not reply NO_UPDATE)."
+                                    ),
+                                    ts_ms=ts,
+                                )
+                            except Exception:
+                                release_worker_blocked_notice(entry, "heartbeat")
+                            else:
+                                prev["blocked_notified"] = True
+                                emitted.append({"reason": "worker_blocked", "worker": name, "addr": target_addr})
+                    else:
+                        prev["blocked_notified"] = True
+                        emitted.append({"reason": "worker_blocked", "worker": name, "addr": target_addr})
                 else:
+                    prev["blocked_notified"] = True
                     local_alerts.append({
                         "ts_ms": ts,
                         "reason": "worker_blocked",

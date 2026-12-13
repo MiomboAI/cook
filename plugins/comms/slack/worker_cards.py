@@ -112,22 +112,6 @@ def _format_elapsed(ms: int, *, quantize: bool) -> str:
     return f"{hrs}h {rem_m}m" if rem_m else f"{hrs}h"
 
 
-def _is_worker_alive(wdir: Path, meta: dict[str, Any], now_epoch_ms: int) -> bool:
-    pid = meta.get("pid")
-    if isinstance(pid, int) and pid > 0:
-        return is_pid_alive(pid)
-    spawn_path = wdir / "spawn.json"
-    try:
-        spawn = json.loads(spawn_path.read_text(encoding="utf-8"))
-        spid = spawn.get("pid") if isinstance(spawn, dict) else None
-        if isinstance(spid, int) and spid > 0:
-            return is_pid_alive(spid)
-    except Exception:
-        pass
-    started_ms = meta.get("started_ms")
-    return isinstance(started_ms, (int, float)) and (now_epoch_ms - int(started_ms)) < WORKER_SPAWN_GRACE_MS
-
-
 def scan_slack_workers(root: Path, *, now_ms: int | None = None) -> dict[str, WorkerSnapshot]:
     """Read all `state/workers/*/meta.json` targeting Slack addresses keyed by worker name."""
     wroot = root / "state" / "workers"

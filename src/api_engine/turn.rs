@@ -706,27 +706,29 @@ pub(super) fn run_unified_turn(
     let mut unapplied_steer_msgs = 0usize;
     let mut unapplied_anthropic_tail_steer = false;
 
-    let drop_unapplied_steers = |messages: &mut Vec<Value>,
-                                 steer_msgs: &mut usize,
-                                 anthropic_tail: &mut bool| {
-        if *steer_msgs > 0 {
-            let keep = messages.len().saturating_sub(*steer_msgs);
-            messages.truncate(keep);
-            *steer_msgs = 0;
-        }
-        if *anthropic_tail {
-            if let Some(last) = messages.last_mut() {
-                if let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut) {
-                    if blocks.last().and_then(|b| b.get("type")).and_then(Value::as_str)
-                        == Some("text")
-                    {
-                        blocks.pop();
+    let drop_unapplied_steers =
+        |messages: &mut Vec<Value>, steer_msgs: &mut usize, anthropic_tail: &mut bool| {
+            if *steer_msgs > 0 {
+                let keep = messages.len().saturating_sub(*steer_msgs);
+                messages.truncate(keep);
+                *steer_msgs = 0;
+            }
+            if *anthropic_tail {
+                if let Some(last) = messages.last_mut() {
+                    if let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut) {
+                        if blocks
+                            .last()
+                            .and_then(|b| b.get("type"))
+                            .and_then(Value::as_str)
+                            == Some("text")
+                        {
+                            blocks.pop();
+                        }
                     }
                 }
+                *anthropic_tail = false;
             }
-            *anthropic_tail = false;
-        }
-    };
+        };
 
     rt.store.save_checkpoint(state.session_id, state.session);
 

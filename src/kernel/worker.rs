@@ -853,9 +853,7 @@ impl KernelCore {
                         thread::sleep(Duration::from_millis(50));
                     }
                     if cancelled {
-                        outcome = Err(Error::cancelled(
-                            "turn cancelled during rate-limit backoff",
-                        ));
+                        outcome = Err(Error::cancelled("turn cancelled during rate-limit backoff"));
                     } else {
                         let retry_req = TurnRequest {
                             system: active_sys.as_deref(),
@@ -960,9 +958,7 @@ impl KernelCore {
                 // on cancellation, release unapplied steers back into the inbox queue so owner
                 // messages are never silently discarded.
                 let applied_count = if turn.outcome == TurnOutcome::Cancelled {
-                    turn.applied_steers
-                        .unwrap_or(0)
-                        .min(consumed_steers.len())
+                    turn.applied_steers.unwrap_or(0).min(consumed_steers.len())
                 } else {
                     consumed_steers.len()
                 };

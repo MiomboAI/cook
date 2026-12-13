@@ -32,7 +32,7 @@ def is_silence_text(text: str) -> bool:
     if not visible:
         return True
     cleaned = visible.strip("`*_\"'.![]() \t\r\n")
-    return not cleaned or cleaned.lower() in _SILENCE_TOKENS
+    return bool(cleaned) and cleaned.lower() in _SILENCE_TOKENS
 
 
 def failure_banner_signature(text: str) -> str | None:
@@ -40,9 +40,23 @@ def failure_banner_signature(text: str) -> str | None:
     visible = _THINK_RE.sub("", text or "").strip()
     low = visible.lower()
     if (
-        "usage limit" in low
-        and ("reached" in low or "until the limit resets" in low or "reset" in low)
-    ) or "quota exceeded" in low or "insufficient_quota" in low:
+        (
+            "usage limit" in low
+            and ("reached" in low or "until the limit resets" in low or "reset" in low)
+        )
+        or "insufficient_quota" in low
+        or "exceeded your current quota" in low
+        or (
+            "quota exceeded" in low
+            and (
+                low.startswith("quota exceeded")
+                or low.startswith("error:")
+                or "api error" in low
+                or "until reset" in low
+                or "please try again" in low
+            )
+        )
+    ):
         return "quota"
     if low.startswith("(turn failed:"):
         if "429" in low or "rate limit" in low or "rate_limit" in low:

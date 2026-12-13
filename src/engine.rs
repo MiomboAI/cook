@@ -86,8 +86,22 @@ impl fmt::Debug for TurnRequest<'_> {
     }
 }
 
+/// Terminal outcome classification of an engine turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TurnOutcome {
+    /// Normal reply (or intentional silence on ambient/signal turns).
+    #[default]
+    Completed,
+    /// Stopped cleanly by operator/shutdown cancellation.
+    Cancelled,
+    /// Stopped cleanly at a step or wall-clock budget with a saved checkpoint.
+    BudgetStopped,
+    /// Refused by upstream provider safety policy.
+    Refusal,
+}
+
 /// Output parsed from one engine plugin turn.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnResult {
     /// Assistant reply text.
     pub response: String,
@@ -97,6 +111,10 @@ pub struct TurnResult {
     pub served_model: Option<String>,
     /// Optional per-turn token/cache/cost telemetry reported by the engine plugin.
     pub usage: Option<Value>,
+    /// Typed terminal outcome classification.
+    pub outcome: TurnOutcome,
+    /// Number of mid-turn steers actually applied to a completed model step (`None` = all).
+    pub applied_steers: Option<usize>,
 }
 
 /// Uniform backend interface turning `(session_id, prompt)` into `(session_id, reply)`.
@@ -353,6 +371,7 @@ impl MockEngine {
                     .or_else(|| Some("mock-session-1".into())),
                 served_model: Some("mock".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         })
     }
@@ -413,6 +432,7 @@ pub fn resolve_engine(layout: &Layout, mode: EngineMode) -> Result<Arc<dyn Engin
                     .or_else(|| Some("mock-session-1".into())),
                 served_model: Some("mock".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         })));
     }
@@ -468,6 +488,12 @@ pub fn parse_plugin_output(stdout: &str, fallback_session_id: Option<&str>) -> T
     let trimmed = stdout.trim();
     let as_turn = |val: &Value| -> Option<TurnResult> {
         let response = val.get("response").and_then(Value::as_str)?;
+        let outcome = match val.get("outcome").and_then(Value::as_str) {
+            Some("cancelled") => TurnOutcome::Cancelled,
+            Some("budget_stopped") => TurnOutcome::BudgetStopped,
+            Some("refusal") => TurnOutcome::Refusal,
+            _ => TurnOutcome::Completed,
+        };
         Some(TurnResult {
             response: response.to_string(),
             session_id: val
@@ -480,6 +506,8 @@ pub fn parse_plugin_output(stdout: &str, fallback_session_id: Option<&str>) -> T
                 .and_then(Value::as_str)
                 .map(str::to_string),
             usage: val.get("usage").filter(|u| u.is_object()).cloned(),
+            outcome,
+            applied_steers: None,
         })
     };
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
@@ -510,6 +538,7 @@ pub fn parse_plugin_output(stdout: &str, fallback_session_id: Option<&str>) -> T
         session_id: fallback_session_id.map(str::to_string),
         served_model: None,
         usage: None,
+        ..TurnResult::default()
     }
 }
 

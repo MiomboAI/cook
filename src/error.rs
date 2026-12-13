@@ -32,6 +32,7 @@ pub struct Error {
     kind: ErrorKind,
     message: String,
     source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    after_side_effects: bool,
 }
 
 impl Error {
@@ -48,6 +49,7 @@ impl Error {
             kind,
             message: message.into(),
             source: None,
+            after_side_effects: false,
         }
     }
 
@@ -58,6 +60,7 @@ impl Error {
             kind: ErrorKind::Io,
             message: context.into(),
             source: Some(Box::new(source)),
+            after_side_effects: false,
         }
     }
 
@@ -68,6 +71,7 @@ impl Error {
             kind: ErrorKind::Json,
             message: context.into(),
             source: Some(Box::new(source)),
+            after_side_effects: false,
         }
     }
 
@@ -105,6 +109,19 @@ impl Error {
     #[must_use]
     pub const fn is_timeout(&self) -> bool {
         matches!(self.kind, ErrorKind::Timeout)
+    }
+
+    /// Tag this error as having occurred after at least one side-effecting tool execution.
+    #[must_use]
+    pub const fn with_side_effects(mut self) -> Self {
+        self.after_side_effects = true;
+        self
+    }
+
+    /// Whether side-effecting work had already executed before this error occurred.
+    #[must_use]
+    pub const fn had_side_effects(&self) -> bool {
+        self.after_side_effects
     }
 }
 

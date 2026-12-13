@@ -6,7 +6,10 @@ use super::reply::{
     is_silence_reply, is_transient_rate_limit, is_unresumable_session_error, strip_think_blocks,
 };
 use super::usage::merge_thread_usage;
-use crate::engine::{Engine, InterruptMask, ProgressCallback, TurnInterrupt, TurnRequest};
+use crate::engine::{
+    Engine, InterruptMask, ProgressCallback, TurnInterrupt, TurnOutcome, TurnRequest,
+};
+use crate::error::Error;
 use crate::store::{
     create_private_dirs, fnv1a_hex, iso_utc, next_id, now_ms, write_json_atomic,
     write_json_atomic_ephemeral, write_private_atomic, Address, Event, EventKind, EventLog,
@@ -682,7 +685,7 @@ impl KernelCore {
         let stream_cb = |cumulative: &str| {
             let visible = strip_think_blocks(cumulative);
             let trimmed = visible.trim();
-            if trimmed.chars().count() < STREAM_MIN_CHARS || is_silence_reply(trimmed) {
+            if trimmed.chars().count() < STREAM_MIN_CHARS || is_silent_for_event(event, trimmed) {
                 return;
             }
             let now = Instant::now();
@@ -794,7 +797,10 @@ impl KernelCore {
         // External CLI plugins receive stale-session recovery (missing/expired/wrong-workdir
         // session ID) and one cancel-aware transient rate-limit retry.
         if !self.engine.supports_steer() {
-            if session_id.is_some()
+            let mut active_sys = system.clone();
+            let mut active_prompt = prompt.clone();
+            let mut active_sid: Option<String> = session_id.map(str::to_string);
+            if active_sid.is_some()
                 && outcome
                     .as_ref()
                     .err()
@@ -817,10 +823,13 @@ impl KernelCore {
                 fresh_prompt = format!(
                     "[harness: previous CLI session was unavailable in this workdir; started a fresh session — query `cook ctl memory` if prior thread context is needed]\n{fresh_prompt}"
                 );
+                active_sys = fresh_sys;
+                active_prompt = fresh_prompt;
+                active_sid = None;
                 let fresh_req = TurnRequest {
-                    system: fresh_sys.as_deref(),
-                    prompt: &fresh_prompt,
-                    session_id: None,
+                    system: active_sys.as_deref(),
+                    prompt: &active_prompt,
+                    session_id: active_sid.as_deref(),
                     ..req
                 };
                 outcome = self.engine.run_turn(&fresh_req);
@@ -843,16 +852,26 @@ impl KernelCore {
                         }
                         thread::sleep(Duration::from_millis(50));
                     }
-                    if !cancelled {
-                        outcome = self.engine.run_turn(&req);
+                    if cancelled {
+                        outcome = Err(Error::cancelled("turn cancelled during rate-limit backoff"));
+                    } else {
+                        let retry_req = TurnRequest {
+                            system: active_sys.as_deref(),
+                            prompt: &active_prompt,
+                            session_id: active_sid.as_deref(),
+                            ..req
+                        };
+                        outcome = self.engine.run_turn(&retry_req);
                     }
                 }
             }
             if event.kind == EventKind::Message && !event.ambient {
                 if let Ok(ref turn) = outcome {
                     if strip_think_blocks(&turn.response).trim().is_empty() {
-                        let retry_sid = turn.session_id.as_deref().or(req.session_id);
+                        let retry_sid = turn.session_id.as_deref().or(active_sid.as_deref());
                         let retry_req = TurnRequest {
+                            system: active_sys.as_deref(),
+                            prompt: &active_prompt,
                             session_id: retry_sid,
                             ..req
                         };
@@ -865,7 +884,13 @@ impl KernelCore {
         if let Some(ref fallback) = self.fallback_engine {
             let failover_reason: Option<String> = match &outcome {
                 Err(err) if is_failover_eligible(err) => Some(err.to_string()),
-                Ok(turn) if is_provider_error_reply(strip_think_blocks(&turn.response).trim()) => {
+                // Only inspect prose for canned quota banners on external CLI engines;
+                // native API engines surface quota/auth errors as typed HTTP Err(_) values.
+                Ok(turn)
+                    if !self.engine.supports_steer()
+                        && turn.outcome == TurnOutcome::Completed
+                        && is_provider_error_reply(strip_think_blocks(&turn.response).trim()) =>
+                {
                     Some(strip_think_blocks(&turn.response).trim().to_string())
                 }
                 _ => None,
@@ -929,9 +954,18 @@ impl KernelCore {
             .filter(|p| !p.is_empty());
         match outcome {
             Ok(turn) => {
-                // Complete deferred steered inbox files now that the turn absorbed them.
-                for path in consumed_steers {
-                    self.inbox.complete(&path);
+                // Complete only steered inbox files actually applied to a completed model step;
+                // on cancellation, release unapplied steers back into the inbox queue so owner
+                // messages are never silently discarded.
+                let applied_count = if turn.outcome == TurnOutcome::Cancelled {
+                    turn.applied_steers.unwrap_or(0).min(consumed_steers.len())
+                } else {
+                    consumed_steers.len()
+                };
+                for (idx, path) in consumed_steers.into_iter().enumerate() {
+                    if idx < applied_count {
+                        self.inbox.complete(&path);
+                    }
                     self.state
                         .lock()
                         .expect("queue lock poisoned")
@@ -1036,7 +1070,26 @@ impl KernelCore {
                 }
                 let visible_reply = strip_think_blocks(&turn.response);
                 let trimmed_reply = visible_reply.trim();
-                if is_provider_error_reply(trimmed_reply) {
+                if turn.outcome == TurnOutcome::Cancelled {
+                    if let Some(ref mut prog) = final_progress {
+                        prog.finalize(TaskStatus::Error);
+                    }
+                    if (event.kind == EventKind::Message && !event.ambient)
+                        || used_stream_id.is_some()
+                    {
+                        return self.deliver_with_disposition(
+                            event,
+                            trimmed_reply,
+                            used_stream_id,
+                            final_progress,
+                            "cancelled",
+                        );
+                    }
+                    true
+                } else if !self.engine.supports_steer()
+                    && !used_fallback
+                    && is_provider_error_reply(trimmed_reply)
+                {
                     if let Some(ref mut prog) = final_progress {
                         prog.finalize(TaskStatus::Error);
                     }
@@ -1055,7 +1108,7 @@ impl KernelCore {
                     if let Some(ref mut prog) = final_progress {
                         prog.finalize(TaskStatus::Complete);
                     }
-                    if !is_silence_reply(trimmed_reply) {
+                    if !is_silent_for_event(event, trimmed_reply) {
                         self.clear_failure_notice(&event.addr);
                     }
                     self.deliver_reply(event, &turn.response, used_stream_id, final_progress)
@@ -1071,7 +1124,12 @@ impl KernelCore {
                     }
                 }
                 eprintln!("kernel: turn failed on {}: {err}", event.addr);
-                let failure = format!("(turn failed: {err})");
+                let is_cancel = err.is_cancelled();
+                let failure = if is_cancel {
+                    "(turn cancelled)".to_string()
+                } else {
+                    format!("(turn failed: {err})")
+                };
                 self.log_outbound(
                     event,
                     session_id,
@@ -1083,6 +1141,15 @@ impl KernelCore {
                 }
                 if (event.kind == EventKind::Message && !event.ambient) || used_stream_id.is_some()
                 {
+                    if is_cancel {
+                        return self.deliver_with_disposition(
+                            event,
+                            &failure,
+                            used_stream_id,
+                            final_progress,
+                            "cancelled",
+                        );
+                    }
                     return self.deliver_failure_notice(
                         event,
                         &failure,
@@ -1363,7 +1430,7 @@ impl KernelCore {
     ) -> bool {
         let visible = strip_think_blocks(raw_reply);
         let trimmed = visible.trim();
-        if is_silence_reply(trimmed) {
+        if is_silent_for_event(event, trimmed) {
             // If a partial draft was already streamed, finalize it cleanly instead of leaving it dangling.
             if let Some(sid) = stream_id {
                 let _ = self.outbox.push(&Outbound {
@@ -1443,6 +1510,14 @@ impl KernelCore {
                 .expect("drained condvar poisoned");
             guard = next;
         }
+    }
+}
+
+fn is_silent_for_event(event: &Event, visible_trimmed: &str) -> bool {
+    if event.kind == EventKind::Signal || event.ambient {
+        is_silence_reply(visible_trimmed)
+    } else {
+        visible_trimmed.is_empty()
     }
 }
 

@@ -216,12 +216,19 @@ def main() -> None:
                             outbox_retries.pop(path.name, None)
                             continue
 
+                        disposition = msg.get("disposition")
                         # Belt-and-suspenders guard: never leak bare SILENCE/SILENT sentinels
-                        # (progress-only partials intentionally carry empty text).
+                        # on legacy/untyped messages, while honoring explicit kernel `reply`
+                        # dispositions (e.g. direct answers like literal `[]` or `NO_UPDATE`).
+                        suppress_silent = (
+                            disposition == "silent"
+                            or (disposition != "reply" and is_silence_text(text))
+                            or (not text.strip())
+                        )
                         if (
                             blocks is None
                             and attachments is None
-                            and is_silence_text(text)
+                            and suppress_silent
                             and not (partial and has_progress)
                         ):
                             if isinstance(stream_id, str) and not partial:
@@ -236,7 +243,15 @@ def main() -> None:
                             continue
 
                         # Belt-and-suspenders per-address cooldown on duplicate failure/quota banners.
-                        fsig = failure_banner_signature(text) if (blocks is None and attachments is None and not partial) else None
+                        fsig = (
+                            None
+                            if disposition == "reply"
+                            else (
+                                failure_banner_signature(text)
+                                if (blocks is None and attachments is None and not partial)
+                                else None
+                            )
+                        )
                         if blocks is None and attachments is None and not partial:
                             has_existing_draft = isinstance(stream_id, str) and stream_id in streams
                             if fsig is not None and not has_existing_draft:

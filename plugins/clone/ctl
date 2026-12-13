@@ -126,7 +126,7 @@ def _split_csv(raw: str | None) -> list[str]:
     return [x.strip().lower() for x in raw.split(",") if x.strip()]
 
 
-def _copy_plugins_tree(src_root: Path, dst_plugins: Path) -> int:
+def _copy_plugins_tree(src_root: Path, dst_plugins: Path, *, include_migrate: bool = False) -> int:
     copied = 0
     bundled = Path(__file__).resolve().parents[1]
     sources = [bundled]
@@ -139,6 +139,9 @@ def _copy_plugins_tree(src_root: Path, dst_plugins: Path) -> int:
             if "__pycache__" in item.parts or item.suffix == ".pyc":
                 continue
             rel = item.relative_to(base)
+            # Subtraction #5: exclude one-time migration importer from standard runtime clones unless requested.
+            if rel.parts and rel.parts[0] == "migrate" and not include_migrate:
+                continue
             target = dst_plugins / rel
             if item.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -187,7 +190,11 @@ def _create_local(root: Path, dest_str: str, binary: Path, opts: dict[str, Any],
     shutil.copy2(binary, rel_bin)
     rel_bin.chmod(0o700)
 
-    plugins_copied = _copy_plugins_tree(root, dest / "plugins") if opts["copy_plugins"] else 0
+    plugins_copied = (
+        _copy_plugins_tree(root, dest / "plugins", include_migrate=bool(opts.get("include_migrate")))
+        if opts["copy_plugins"]
+        else 0
+    )
     for name, content in cfg_files.items():
         if name == ".env" and (dest / ".env").exists():
             continue
@@ -311,14 +318,16 @@ def _create_ssh(
     if res.returncode != 0:
         raise RuntimeError(f"ssh mkdir failed: {res.stderr.decode('utf-8', 'replace').strip()}")
 
-    # Stream binary directly over SSH stdin (no scp dependency, atomic rename).
+    # Stream staged binary directly over SSH stdin WITHOUT activating `bin/current` yet;
+    # activate `bin/current` only AFTER plugins, config files, and remote `ctl check` pass!
     bin_bytes = binary.read_bytes()
-    upload_cmd = f"cat > {q(rel_bin + '.tmp')} && chmod 700 {q(rel_bin + '.tmp')} && mv {q(rel_bin + '.tmp')} {q(rel_bin)} && ln -sfn {q(rel_bin)} {q(cur_bin)}"
+    upload_cmd = f"cat > {q(rel_bin + '.tmp')} && chmod 700 {q(rel_bin + '.tmp')} && mv {q(rel_bin + '.tmp')} {q(rel_bin)}"
     res = _ssh_run(host, upload_cmd, port=port, stdin_bytes=bin_bytes, timeout=60.0)
     if res.returncode != 0:
         raise RuntimeError(f"ssh binary upload failed: {res.stderr.decode('utf-8', 'replace').strip()}")
 
     plugins_copied = 0
+    include_migrate = bool(opts.get("include_migrate"))
     if opts["copy_plugins"]:
         import io
         import tarfile
@@ -335,16 +344,18 @@ def _create_ssh(
             for base in reversed(sources):
                 for item in base.rglob("*"):
                     low = item.name.lower()
+                    rel = item.relative_to(base)
                     if (
                         "__pycache__" in item.parts
                         or item.suffix in (".pyc", ".pem", ".key", ".sqlite", ".sqlite-wal", ".sqlite-shm", ".db")
                         or low == ".env"
                         or low.startswith(".env.")
                         or low in ("auth.json", "credentials", "credentials.json")
+                        or (rel.parts and rel.parts[0] == "migrate" and not include_migrate)
                         or not item.is_file()
                     ):
                         continue
-                    rel_s = str(item.relative_to(base))
+                    rel_s = str(rel)
                     if rel_s in added_rel:
                         continue
                     added_rel.add(rel_s)
@@ -371,11 +382,16 @@ def _create_ssh(
         if res.returncode != 0:
             raise RuntimeError(f"ssh write {name} failed: {res.stderr.decode('utf-8', 'replace').strip()}")
 
+    # Validate staged binary & config BEFORE flipping remote `bin/current` so failed installs leave active generation untouched.
     chk_flags = "--structural" if (not opts["start"] or opts["mock"]) else ""
-    chk_cmd = f"COOK_ROOT={q(remote_path)} {q(cur_bin)} ctl check {chk_flags}".strip()
+    chk_cmd = f"COOK_ROOT={q(remote_path)} {q(rel_bin)} ctl check {chk_flags}".strip()
     res = _ssh_run(host, chk_cmd, port=port)
     if res.returncode != 0:
         raise RuntimeError(f"remote `ctl check` failed: {res.stderr.decode('utf-8', 'replace').strip()}")
+
+    res = _ssh_run(host, f"ln -sfn {q(rel_bin)} {q(cur_bin)}", port=port)
+    if res.returncode != 0:
+        raise RuntimeError(f"remote activate symlink failed: {res.stderr.decode('utf-8', 'replace').strip()}")
 
     started = False
     if opts["start"]:
@@ -418,6 +434,7 @@ def cmd_create(root: Path, args: list[str]) -> None:
         "engine": None,
         "model": None,
         "copy_plugins": False,
+        "include_migrate": False,
         "start": False,
         "mock": False,
     }
@@ -435,6 +452,9 @@ def cmd_create(root: Path, args: list[str]) -> None:
             i += 2
         elif tok == "--copy-plugins":
             opts["copy_plugins"] = True
+            i += 1
+        elif tok == "--include-migrate":
+            opts["include_migrate"] = True
             i += 1
         elif tok == "--start":
             opts["start"] = True

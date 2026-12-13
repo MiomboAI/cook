@@ -726,16 +726,26 @@ fn validate_workspace_configs(
     errors
 }
 
-/// Verify that any explicitly configured engine (`COOK_ENGINE` / `COOK_FALLBACK_ENGINE`)
-/// resolves cleanly to a known engine with its required config or executable binary.
+/// Verify that the primary engine (and any configured `COOK_FALLBACK_ENGINE`) resolves via the
+/// exact same pure config resolver used at boot (`ApiConfig::from_lookup` + plugin discovery).
 fn validate_configured_engine_binaries(
     layout: &Layout,
     plugins: &[PluginInfo],
     structural: bool,
     errors: &mut Vec<Value>,
 ) {
+    let lookup = |keys: &[&str]| layout.resolve_env_prefer_file(keys);
+    let primary_raw = lookup(&["COOK_ENGINE"]).map(|s| s.trim().to_ascii_lowercase());
+    let has_primary_cmd = lookup(&["COOK_COMMAND"]).is_some();
+    if primary_raw.as_deref().is_none_or(str::is_empty) && !has_primary_cmd && !structural {
+        errors.push(json!({
+            "file": layout.env_path(),
+            "error": "COOK_ENGINE is not configured (set COOK_ENGINE or COOK_COMMAND; use --structural to validate files/plugins without a primary engine)",
+        }));
+    }
+
     for env_key in ["COOK_ENGINE", "COOK_FALLBACK_ENGINE"] {
-        let Some(eng_name) = layout.resolve_env_prefer_file(&[env_key]) else {
+        let Some(eng_name) = lookup(&[env_key]) else {
             continue;
         };
         let eng_low = eng_name.trim().to_ascii_lowercase();
@@ -746,35 +756,20 @@ fn validate_configured_engine_binaries(
         match eng_low.as_str() {
             "openai" | "anthropic" => {
                 if !structural {
-                    let (key_vars, model_vars): (&[&str], &[&str]) =
-                        match (eng_low.as_str(), is_fallback) {
-                            ("openai", false) => (
-                                &["COOK_API_KEY", "OPENAI_API_KEY"],
-                                &["COOK_MODEL", "OPENAI_MODEL"],
-                            ),
-                            ("anthropic", false) => (
-                                &["COOK_API_KEY", "ANTHROPIC_API_KEY"],
-                                &["COOK_MODEL", "ANTHROPIC_MODEL"],
-                            ),
-                            ("openai", true) => (
-                                &["COOK_FALLBACK_API_KEY", "OPENAI_API_KEY"],
-                                &["COOK_FALLBACK_MODEL", "OPENAI_MODEL"],
-                            ),
-                            _ => (
-                                &["COOK_FALLBACK_API_KEY", "ANTHROPIC_API_KEY"],
-                                &["COOK_FALLBACK_MODEL", "ANTHROPIC_MODEL"],
-                            ),
-                        };
-                    if layout.resolve_env_prefer_file(key_vars).is_none() {
+                    let proto = if eng_low == "anthropic" {
+                        crate::api_engine::ApiProtocol::Anthropic
+                    } else {
+                        crate::api_engine::ApiProtocol::OpenAi
+                    };
+                    if let Err(err) = crate::api_engine::ApiConfig::from_lookup(
+                        layout,
+                        proto,
+                        is_fallback,
+                        lookup,
+                    ) {
                         errors.push(json!({
                             "file": layout.env_path(),
-                            "error": format!("{env_key}={eng_low} requires one of: {}", key_vars.join(", ")),
-                        }));
-                    }
-                    if layout.resolve_env_prefer_file(model_vars).is_none() {
-                        errors.push(json!({
-                            "file": layout.env_path(),
-                            "error": format!("{env_key}={eng_low} requires one of: {}", model_vars.join(", ")),
+                            "error": err.to_string(),
                         }));
                     }
                 }
@@ -786,7 +781,7 @@ fn validate_configured_engine_binaries(
                 } else {
                     "COOK_COMMAND"
                 };
-                if layout.resolve_env_prefer_file(&[cmd_var]).is_none() {
+                if !structural && lookup(&[cmd_var]).is_none() {
                     errors.push(json!({
                         "file": layout.env_path(),
                         "error": format!("{env_key}=command requires {cmd_var}"),

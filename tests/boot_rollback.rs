@@ -203,6 +203,31 @@ fn layer0_rolls_back_hung_binary_and_ctl_promote_guards_selftest() {
 fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
     let layout = temp_layout("ctl-check");
     let bin = agent_bin();
+    // 0. Unconfigured empty instance fails full `ctl check` (matching boot) and passes `--structural`.
+    let empty_check = Command::new(&bin)
+        .args(["ctl", "check", "--skip-plugins"])
+        .env("COOK_ROOT", layout.root())
+        .env_remove("COOK_ENGINE")
+        .env_remove("COOK_COMMAND")
+        .output()
+        .expect("empty ctl check");
+    assert!(
+        !empty_check.status.success(),
+        "empty instance without COOK_ENGINE must fail non-structural ctl check"
+    );
+    let structural_check = Command::new(&bin)
+        .args(["ctl", "check", "--skip-plugins", "--structural"])
+        .env("COOK_ROOT", layout.root())
+        .env_remove("COOK_ENGINE")
+        .env_remove("COOK_COMMAND")
+        .output()
+        .expect("structural ctl check");
+    assert!(
+        structural_check.status.success(),
+        "structural ctl check should allow provisioning before COOK_ENGINE is set"
+    );
+
+    fs::write(layout.env_path(), "COOK_ENGINE=mock\n").expect("write mock .env");
 
     // 1. Healthy workspace passes `cook ctl check`.
     let ok_out = Command::new(&bin)

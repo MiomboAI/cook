@@ -44,11 +44,14 @@ from cook_plugin import (
     cook_root,
     atomic_write_json,
     atomic_write_text,
+    claim_worker_completion,
     ensure_private_dir,
     is_pid_alive,
     load_env,
     now_ms,
     push_signal,
+    reconcile_worker_state,
+    update_worker_meta_locked,
 )
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -132,24 +135,7 @@ def load_worker(root: Path, name: str) -> tuple[Path, Path, dict[str, Any]]:
 
 def _update_meta_locked(wdir: Path, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
     """Serialize `meta.json` read-modify-write across concurrent processes using `flock`."""
-    meta_path = wdir / "meta.json"
-    lock_path = wdir / ".meta.lock"
-    ensure_private_dir(wdir)
-    fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        if not meta_path.is_file():
-            return None
-        cur = json.loads(meta_path.read_text(encoding="utf-8"))
-        mutator(cur)
-        atomic_write_json(meta_path, cur)
-        return cur
-    finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(fd)
+    return update_worker_meta_locked(wdir, mutator)
 
 
 def _has_live_send_marker(wdir: Path) -> bool:
@@ -327,7 +313,11 @@ def build_worker_env(
     engine: str | None = None,
 ) -> dict[str, str]:
     load_env(root)
-    front_engine = os.environ.get("COOK_ENGINE", "").strip().lower()
+    already_resolved = os.environ.get("COOK_WORKER_ENV_RESOLVED", "").strip() == "1"
+    resolved_engine_hint = os.environ.get("COOK_WORKER_ENGINE", "").strip().lower()
+    front_engine = os.environ.get("COOK_ENGINE", "").strip().lower() or (
+        resolved_engine_hint if already_resolved else ""
+    )
     front_model = os.environ.get("COOK_MODEL", "").strip()
     front_effort = os.environ.get("COOK_EFFORT", "").strip()
     env = os.environ.copy()
@@ -366,7 +356,77 @@ def build_worker_env(
     for key, val in (("COOK_MODEL", model), ("COOK_EFFORT", effort), ("COOK_SESSION_ID", session_id)):
         if val:
             env[key] = val
+    env["COOK_WORKER_ENV_RESOLVED"] = "1"
+    if clean_engine:
+        env["COOK_WORKER_ENGINE"] = clean_engine
     return env
+
+
+def resolve_worker_launch(
+    root: Path,
+    *,
+    engine: str,
+    cwd: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    session_id: str | None = None,
+    worker_name: str | None = None,
+    notify_addr: str | None = None,
+    no_notify: bool = False,
+) -> dict[str, Any]:
+    """Single launch contract resolver shared by `spawn`, `run`, and `preview`.
+
+    Resolves engine defaults, workdir, notification target, executable entrypoint, and
+    effective child environment once so detached workers never double-scrub env settings.
+    """
+    resolved_engine, resolved_model, resolved_effort = resolve_subagent_defaults(
+        root, engine, model, effort
+    )
+    entrypoint = find_engine_command(root, resolved_engine)
+    resolved_cwd = str(Path(cwd or os.getcwd()).resolve())
+    if not Path(resolved_cwd).is_dir():
+        raise ValueError(f"--cwd directory does not exist: {resolved_cwd}")
+    eff_notify = None if no_notify else (notify_addr or os.environ.get("COOK_ADDR", "").strip() or None)
+    child_env = build_worker_env(
+        root=root,
+        cwd=resolved_cwd,
+        model=resolved_model,
+        effort=resolved_effort,
+        session_id=session_id,
+        worker_name=worker_name,
+        notify_addr=eff_notify,
+        engine=resolved_engine,
+    )
+    eff_model = (child_env.get("COOK_MODEL") or resolved_model or "").strip() or None
+    eff_effort = (child_env.get("COOK_EFFORT") or resolved_effort or "").strip() or None
+    if isinstance(entrypoint, list):
+        command = [str(c) for c in entrypoint]
+    elif isinstance(entrypoint, Path):
+        command = [str(entrypoint)]
+    else:
+        command = [resolved_engine]
+    summary = {
+        "engine": resolved_engine,
+        "model": eff_model,
+        "effort": eff_effort,
+        "cwd": resolved_cwd,
+        "notify_addr": eff_notify,
+        "no_notify": bool(no_notify),
+        "session_id": session_id,
+        "command": command,
+        "native": resolved_engine in NATIVE_ENGINES,
+    }
+    return {
+        "engine": resolved_engine,
+        "model": eff_model,
+        "effort": eff_effort,
+        "cwd": resolved_cwd,
+        "notify_addr": eff_notify,
+        "no_notify": bool(no_notify),
+        "entrypoint": entrypoint,
+        "env": child_env,
+        "summary": summary,
+    }
 
 
 def _load_runner() -> Any:
@@ -507,15 +567,20 @@ def cmd_spawn(root: Path, args: list[str]) -> None:
     import secrets
     import subprocess
 
-    engine, opts["model"], opts["effort"] = resolve_subagent_defaults(
-        root, engine, opts["model"], opts["effort"]
+    plan = resolve_worker_launch(
+        root,
+        engine=engine,
+        cwd=opts["cwd"],
+        model=opts["model"],
+        effort=opts["effort"],
+        session_id=opts["session"],
+        notify_addr=opts["addr"],
+        no_notify=bool(opts["no_notify"]),
     )
+    engine = plan["engine"]
+    cwd = plan["cwd"]
+    notify_addr = plan["notify_addr"]
     prompt = resolve_prompt(opts, prompt_parts, engine=engine)
-    find_engine_command(root, engine)
-
-    cwd = str(Path(opts["cwd"] or os.getcwd()).resolve())
-    if not Path(cwd).is_dir():
-        raise ValueError(f"--cwd directory does not exist: {cwd}")
 
     name = opts["name"] or f"{engine}-{now_ms() % 100000:05d}-{secrets.token_hex(2)}"
     wdir = worker_dir(root, name)
@@ -526,7 +591,6 @@ def cmd_spawn(root: Path, args: list[str]) -> None:
     except FileExistsError:
         raise ValueError(f"worker {name!r} already exists; pick a new --name or omit --name") from None
 
-    notify_addr = None if opts["no_notify"] else (opts["addr"] or os.environ.get("COOK_ADDR", "").strip() or None)
     idle_alert = opts["idle_alert"]
     if idle_alert is None and engine == "pty":
         idle_alert = DEFAULT_PTY_IDLE_ALERT_SECS
@@ -543,15 +607,19 @@ def cmd_spawn(root: Path, args: list[str]) -> None:
         "pid": None,
         "pgid": None,
         "cwd": cwd,
-        "model": opts["model"],
-        "effort": opts["effort"],
+        "model": plan["model"],
+        "effort": plan["effort"],
         "session_id": opts["session"],
         "resumed_from": opts["resume"],
         "notify_addr": notify_addr,
+        "no_notify": bool(opts["no_notify"]),
+        "launch": plan["summary"],
         "idle_alert_secs": idle_alert,
         "timeout_secs": opts["timeout"],
         "status": "running",
         "blocked_reason": None,
+        "blocked_notified_ms": None,
+        "completion_claimed_by": None,
         "started_ms": started_ms,
         "started_iso": iso_utc(started_ms),
         "last_activity_ms": started_ms,
@@ -565,16 +633,8 @@ def cmd_spawn(root: Path, args: list[str]) -> None:
     }
     atomic_write_json(meta_path, meta)
 
-    child_env = build_worker_env(
-        root=root,
-        cwd=cwd,
-        model=opts["model"],
-        effort=opts["effort"],
-        session_id=opts["session"],
-        worker_name=name,
-        notify_addr=notify_addr,
-        engine=engine,
-    )
+    child_env = dict(plan["env"])
+    child_env["COOK_WORKER_NAME"] = name
     proc = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "_run", "--root", str(root.resolve()), name],
         cwd=cwd,
@@ -700,16 +760,25 @@ def cmd_internal_run(args: list[str]) -> None:
     parsed: dict[str, Any] = {"response": "", "session_id": meta.get("session_id"), "served_model": None}
     stderr_text = ""
     try:
-        env = build_worker_env(
-            root=root,
-            cwd=cwd,
-            model=meta.get("model"),
-            effort=meta.get("effort"),
-            session_id=meta.get("session_id"),
-            worker_name=name,
-            notify_addr=notify_addr,
-            engine=engine,
-        )
+        if os.environ.get("COOK_WORKER_ENV_RESOLVED", "").strip() == "1":
+            # Launch environment was already resolved once in `cmd_spawn`; pass through unchanged
+            # without double-scrubbing under COOK_ENV_FRESH=1.
+            env = os.environ.copy()
+            env.pop("COOK_WORKER_ENV_RESOLVED", None)
+            env.pop("COOK_WORKER_ENGINE", None)
+        else:
+            env = build_worker_env(
+                root=root,
+                cwd=cwd,
+                model=meta.get("model"),
+                effort=meta.get("effort"),
+                session_id=meta.get("session_id"),
+                worker_name=name,
+                notify_addr=notify_addr,
+                engine=engine,
+            )
+            env.pop("COOK_WORKER_ENV_RESOLVED", None)
+            env.pop("COOK_WORKER_ENGINE", None)
         if engine == "pty":
             rc, parsed, stderr_text = runner.execute_pty(
                 command=prompt,
@@ -795,9 +864,11 @@ def cmd_internal_run(args: list[str]) -> None:
 
     if (
         notify_addr
+        and not meta.get("no_notify")
         and not was_killed
         and not (wdir / "notify_consumed").exists()
         and not _has_live_send_marker(wdir)
+        and claim_worker_completion(wdir, "notify")
     ):
         preview = (response_text if ok else (meta.get("error") or "(no error output)")).strip()
         if len(preview) > MAX_NOTIFY_PREVIEW_CHARS:
@@ -826,12 +897,43 @@ def cmd_internal_run(args: list[str]) -> None:
                 if attempt == 0:
                     time.sleep(0.2)
         if notify_err:
-            meta["notify_error"] = notify_err
-            atomic_write_json(meta_path, meta)
+            def _release_claim(cur: dict[str, Any]) -> None:
+                if cur.get("completion_claimed_by") == "notify":
+                    cur["completion_claimed_by"] = None
+                cur["notify_error"] = notify_err
+
+            _update_meta_locked(wdir, _release_claim)
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"[worker {name}] notify_error={notify_err}\n")
+        else:
+            def _mark_notified(cur: dict[str, Any]) -> None:
+                cur["completion_notified_ms"] = now_ms()
+
+            _update_meta_locked(wdir, _mark_notified)
 
     sys.exit(0 if ok else rc)
+
+
+def cmd_preview(root: Path, args: list[str]) -> None:
+    opts = parse_spawn_or_run_args(args, allow_spawn_opts=True)
+    positional = opts["positional"]
+    if not positional and not opts["engine"]:
+        raise ValueError(
+            "usage: cook ctl workers preview <engine|shell|pty> [--cwd DIR] [--model M] [--effort E] [--addr A] [--no-notify]"
+        )
+    engine = (opts["engine"] or positional[0]).strip().lower()
+    plan = resolve_worker_launch(
+        root,
+        engine=engine,
+        cwd=opts["cwd"],
+        model=opts["model"],
+        effort=opts["effort"],
+        session_id=opts["session"],
+        worker_name=opts["name"],
+        notify_addr=opts["addr"],
+        no_notify=bool(opts["no_notify"]),
+    )
+    emit_json(plan["summary"])
 
 
 def cmd_run(root: Path, args: list[str]) -> None:
@@ -844,24 +946,24 @@ def cmd_run(root: Path, args: list[str]) -> None:
     engine = positional[0].strip().lower()
     if engine == "pty":
         raise ValueError("use `workers spawn pty ...` for interactive PTY sessions")
-    engine, opts["model"], opts["effort"] = resolve_subagent_defaults(
-        root, engine, opts["model"], opts["effort"]
-    )
-    prompt = resolve_prompt(opts, positional[1:], engine=engine)
-    entrypoint = find_engine_command(root, engine)
-    cwd = str(Path(opts["cwd"] or os.getcwd()).resolve())
-    if not Path(cwd).is_dir():
-        raise ValueError(f"--cwd directory does not exist: {cwd}")
-
-    runner = _load_runner()
-    env = build_worker_env(
-        root=root,
-        cwd=cwd,
+    plan = resolve_worker_launch(
+        root,
+        engine=engine,
+        cwd=opts["cwd"],
         model=opts["model"],
         effort=opts["effort"],
         session_id=opts["session"],
-        engine=engine,
+        no_notify=True,
     )
+    engine = plan["engine"]
+    cwd = plan["cwd"]
+    prompt = resolve_prompt(opts, positional[1:], engine=engine)
+    entrypoint = plan["entrypoint"]
+    env = dict(plan["env"])
+    env.pop("COOK_WORKER_ENV_RESOLVED", None)
+    env.pop("COOK_WORKER_ENGINE", None)
+
+    runner = _load_runner()
     t0 = time.monotonic()
     rc, parsed, stderr_text = runner.execute_engine(
         entrypoint=entrypoint, prompt=prompt, cwd=cwd, env=env, timeout_secs=opts["timeout"]
@@ -876,43 +978,21 @@ def cmd_run(root: Path, args: list[str]) -> None:
         "duration_ms": int((time.monotonic() - t0) * 1000),
         "response": parsed.get("response", ""),
         "session_id": parsed.get("session_id"),
-        "served_model": parsed.get("served_model") or opts["model"],
+        "served_model": parsed.get("served_model") or plan["model"],
     })
 
 
 def _enrich_live_meta(meta: dict[str, Any], wdir: Path | None = None) -> dict[str, Any]:
-    now = now_ms()
-    pid = meta.get("pid")
-    if pid is None and wdir is not None and (wdir / "spawn.json").is_file():
-        try:
-            sp = json.loads((wdir / "spawn.json").read_text(encoding="utf-8"))
-            pid = sp.get("pid")
-            if pid is not None:
-                meta["pid"] = pid
-                meta.setdefault("pgid", sp.get("pgid") or pid)
-        except Exception:
-            pass
-    alive = is_pid_alive(pid)
-    raw_status = str(meta.get("status") or "unknown")
-    if wdir is not None and (wdir / "killed").exists():
-        raw_status = "killed"
-    started = int(meta.get("started_ms") or now)
-    end_ref = now if alive else int(meta.get("finished_ms") or now)
-    idle_secs = round(max(0, now - int(meta.get("last_activity_ms") or started)) / 1000.0, 1) if alive else 0.0
-
-    if not alive and raw_status in ("running", "blocked", "idle"):
-        state = "exited"
-    elif alive:
-        state = "blocked" if raw_status == "blocked" else ("idle" if idle_secs >= IDLE_STATE_THRESHOLD_SECS else "running")
-    else:
-        state = raw_status
-
+    rec = reconcile_worker_state(wdir, meta, idle_threshold_secs=IDLE_STATE_THRESHOLD_SECS)
+    if rec["pid"] is not None:
+        meta["pid"] = rec["pid"]
+        meta.setdefault("pgid", rec["pgid"])
     meta.update({
-        "status": state,
-        "state": state,
-        "alive": alive,
-        "elapsed_secs": round(max(0, end_ref - started) / 1000.0, 1),
-        "idle_secs": idle_secs,
+        "status": rec["state"],
+        "state": rec["state"],
+        "alive": rec["alive"],
+        "elapsed_secs": rec["elapsed_secs"],
+        "idle_secs": rec["idle_secs"],
     })
     return meta
 
@@ -1104,15 +1184,16 @@ def cmd_send(root: Path, args: list[str]) -> None:
     emit_json(payload)
 
 
-def _consume_worker_notify(root: Path, wdir: Path, name: str) -> None:
-    """Suppress redundant async completion wake-ups once a caller synchronously receives the result."""
+def _consume_worker_notify(root: Path, wdir: Path, name: str, owner: str = "wait") -> None:
+    """Atomically claim completion and suppress redundant async wake-ups once received synchronously."""
+    claim_worker_completion(wdir, owner)
     try:
         atomic_write_text(wdir / "notify_consumed", "1")
     except OSError:
         pass
     inbox = root / "state" / "inbox"
     if inbox.is_dir():
-        exact_re = re.compile(rf"^\d+(?:-\d+)?-\d+-wrk-{re.escape(name)}-\d+\.json$")
+        exact_re = re.compile(rf"^\d+(?:-\d+)?-\d+-(?:wrk|hb-done)-{re.escape(name)}-\d+\.json$")
         for p in inbox.iterdir():
             if exact_re.match(p.name):
                 p.unlink(missing_ok=True)
@@ -1287,7 +1368,8 @@ def usage() -> str:
         "  spawn <engine|shell|pty> <prompt...> [--name X] [--cwd DIR] [--model M] [--effort E]\n"
         "                                       [--session ID] [--resume WORKER] [--addr A]\n"
         "                                       [--idle-alert SECS] [--timeout SECS] [--no-notify]\n"
-        "  run   <engine|shell> <prompt...>     [--cwd DIR] [--model M] [--effort E] [--session ID]\n"
+        "  run     <engine|shell> <prompt...>     [--cwd DIR] [--model M] [--effort E] [--session ID]\n"
+        "  preview <engine|shell|pty>             [--cwd DIR] [--model M] [--effort E] [--addr A] [--no-notify]\n"
         "  list  [--running | --blocked | --done]\n"
         "  peek  <name> [--lines N] [--raw]\n"
         "  read  <name>\n"
@@ -1300,6 +1382,7 @@ def usage() -> str:
 COMMANDS = {
     "spawn": cmd_spawn,
     "run": cmd_run,
+    "preview": cmd_preview,
     "list": cmd_list,
     "peek": cmd_peek,
     "read": cmd_read,

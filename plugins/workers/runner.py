@@ -407,6 +407,9 @@ def execute_pty(
                                 f"```\n{(tail or '(no output yet)')[-1200:]}\n```"
                             ),
                         )
+                        if update_meta is not None:
+                            ts_blk = now_ms()
+                            update_meta(lambda cur: cur.__setitem__("blocked_notified_ms", ts_blk))
                     except Exception:
                         pass
     finally:

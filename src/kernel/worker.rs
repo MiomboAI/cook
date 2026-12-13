@@ -1295,7 +1295,27 @@ impl KernelCore {
         } else {
             SessionSurgerySupport::ResetOnly
         };
-        let engine_info = engine.info();
+        let mut engine_info = engine.info();
+        if event.kind == EventKind::Signal && event.sender == "heartbeat" {
+            if let Some(map) = engine_info.as_object_mut() {
+                if let Some(model) = self.layout.resolve_env(&["COOK_HEARTBEAT_MODEL"]) {
+                    map.insert("model".into(), json!(model));
+                }
+                if let Some(effort) = self.layout.resolve_env(&["COOK_HEARTBEAT_EFFORT"]) {
+                    if !effort.eq_ignore_ascii_case("inherit")
+                        && !effort.eq_ignore_ascii_case("default")
+                    {
+                        map.insert("effort".into(), json!(effort));
+                    }
+                } else if map
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    map.insert("effort".into(), json!("low"));
+                }
+            }
+        }
         let (assembled_system, prompt_hash) = self
             .prompt_cache
             .lock()

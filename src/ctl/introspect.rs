@@ -792,13 +792,16 @@ fn latest_thread_model(layout: &Layout) -> Option<String> {
 }
 
 fn summarize_workers(layout: &Layout) -> Value {
+    const WORKER_SPAWN_GRACE_MS: u64 = 5_000;
     let dir = layout.root().join("state").join("workers");
     let Ok(entries) = fs::read_dir(&dir) else {
-        return json!({ "running": 0, "blocked": 0, "total": 0 });
+        return json!({ "running": 0, "blocked": 0, "exited": 0, "total": 0 });
     };
-    let (mut running, mut blocked, mut total) = (0usize, 0usize, 0usize);
+    let now = now_ms();
+    let (mut running, mut blocked, mut exited, mut total) = (0usize, 0usize, 0usize, 0usize);
     for entry in entries.flatten() {
-        let meta = entry.path().join("meta.json");
+        let wdir = entry.path();
+        let meta = wdir.join("meta.json");
         let Ok(raw) = fs::read_to_string(&meta) else {
             continue;
         };
@@ -806,13 +809,41 @@ fn summarize_workers(layout: &Layout) -> Value {
             continue;
         };
         total += 1;
-        match val.get("status").and_then(Value::as_str) {
-            Some("running") => running += 1,
-            Some("blocked") => blocked += 1,
-            _ => {}
+        let raw_status = val.get("status").and_then(Value::as_str).unwrap_or("");
+        if wdir.join("killed").exists() || matches!(raw_status, "killed" | "completed" | "failed") {
+            continue;
+        }
+        if matches!(raw_status, "running" | "blocked" | "idle" | "starting") {
+            let pid = val
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|p| u32::try_from(p).ok())
+                .filter(|&p| p > 0)
+                .or_else(|| {
+                    fs::read_to_string(wdir.join("spawn.json"))
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .and_then(|v| v.get("pid").and_then(Value::as_u64))
+                        .and_then(|p| u32::try_from(p).ok())
+                        .filter(|&p| p > 0)
+                });
+            let alive = match pid {
+                Some(p) => is_pid_alive(p),
+                None => val
+                    .get("started_ms")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|s| now.saturating_sub(s) < WORKER_SPAWN_GRACE_MS),
+            };
+            if !alive {
+                exited += 1;
+            } else if raw_status == "blocked" {
+                blocked += 1;
+            } else {
+                running += 1;
+            }
         }
     }
-    json!({ "running": running, "blocked": blocked, "total": total })
+    json!({ "running": running, "blocked": blocked, "exited": exited, "total": total })
 }
 
 #[cfg(test)]

@@ -1596,3 +1596,134 @@ class WebSocketClient:
         out = bytes(self._buf[:n])
         del self._buf[:n]
         return out
+
+
+# ---------------------------------------------------------------------------
+# Unified worker state reconciliation & atomic completion claim (H4 / Sub #4)
+# ---------------------------------------------------------------------------
+
+WORKER_SPAWN_GRACE_MS = 5_000
+
+
+def update_worker_meta_locked(
+    wdir: Path,
+    mutator: Any,
+) -> dict[str, Any] | None:
+    """Serialize `state/workers/<name>/meta.json` read-modify-write across processes via `flock`."""
+    import fcntl
+
+    meta_path = wdir / "meta.json"
+    lock_path = wdir / ".meta.lock"
+    ensure_private_dir(wdir)
+    fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if not meta_path.is_file():
+            return None
+        cur = json.loads(meta_path.read_text(encoding="utf-8"))
+        mutator(cur)
+        atomic_write_json(meta_path, cur)
+        return cur
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
+def claim_worker_completion(wdir: Path, owner: str) -> bool:
+    """Atomically claim single-owner completion handling for a worker (`wait`, `read`, `send`, `notify`, `heartbeat`).
+
+    Returns True iff this caller won the claim (first non-consumed claimant).
+    """
+    won = [False]
+
+    def _claim(cur: dict[str, Any]) -> None:
+        if cur.get("completion_claimed_by") is not None:
+            return
+        if (wdir / "notify_consumed").exists():
+            cur["completion_claimed_by"] = "consumed"
+            return
+        cur["completion_claimed_by"] = owner
+        cur["completion_claimed_ms"] = now_ms()
+        won[0] = True
+
+    updated = update_worker_meta_locked(wdir, _claim)
+    return updated is not None and won[0]
+
+
+def resolve_worker_pid(wdir: Path | None, meta: dict[str, Any]) -> tuple[int | None, int | None]:
+    """Return `(pid, pgid)` from `meta.json` or fallback `spawn.json`."""
+    pid = meta.get("pid")
+    pgid = meta.get("pgid")
+    if (not isinstance(pid, int) or pid <= 0) and wdir is not None:
+        spawn_path = wdir / "spawn.json"
+        if spawn_path.is_file():
+            try:
+                sp = json.loads(spawn_path.read_text(encoding="utf-8"))
+                if isinstance(sp, dict) and isinstance(sp.get("pid"), int) and sp["pid"] > 0:
+                    pid = sp["pid"]
+                    pgid = sp.get("pgid") or pid
+            except Exception:
+                pass
+    valid_pid = pid if isinstance(pid, int) and pid > 0 else None
+    valid_pgid = pgid if isinstance(pgid, int) and pgid > 0 else valid_pid
+    return valid_pid, valid_pgid
+
+
+def reconcile_worker_state(
+    wdir: Path | None,
+    meta: dict[str, Any],
+    *,
+    now_epoch_ms: int | None = None,
+    idle_threshold_secs: float | None = 30.0,
+) -> dict[str, Any]:
+    """Single source of truth for worker liveness and canonical state across workers/heartbeat/Slack.
+
+    Canonical states: `running`, `idle` (when `idle_threshold_secs` set), `blocked`,
+    `completed`, `failed`, `killed`, `exited` (dead PID without terminal finalization).
+    """
+    now = now_ms() if now_epoch_ms is None else now_epoch_ms
+    pid, pgid = resolve_worker_pid(wdir, meta)
+    raw_status = str(meta.get("status") or "unknown").strip().lower()
+    killed = raw_status == "killed" or (wdir is not None and (wdir / "killed").exists())
+    started = int(meta.get("started_ms") or now)
+
+    alive = False
+    if not killed and raw_status not in ("completed", "failed"):
+        if pid is not None:
+            alive = is_pid_alive(pid)
+        elif (now - started) < WORKER_SPAWN_GRACE_MS and raw_status in ("running", "blocked", "starting"):
+            alive = True
+
+    end_ref = now if alive else int(meta.get("finished_ms") or now)
+    idle_secs = round(max(0, now - int(meta.get("last_activity_ms") or started)) / 1000.0, 1) if alive else 0.0
+
+    if killed:
+        state = "killed"
+        alive = False
+    elif raw_status in ("completed", "failed"):
+        state = raw_status
+        alive = False
+    elif not alive and raw_status in ("running", "blocked", "idle", "starting"):
+        state = "exited"
+    elif alive:
+        if raw_status == "blocked":
+            state = "blocked"
+        elif idle_threshold_secs is not None and idle_secs >= idle_threshold_secs:
+            state = "idle"
+        else:
+            state = "running"
+    else:
+        state = raw_status or "unknown"
+
+    return {
+        "pid": pid,
+        "pgid": pgid,
+        "alive": alive,
+        "state": state,
+        "elapsed_secs": round(max(0, end_ref - started) / 1000.0, 1),
+        "idle_secs": idle_secs,
+        "unexpected_exit": state == "exited",
+    }

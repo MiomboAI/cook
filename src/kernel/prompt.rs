@@ -265,18 +265,21 @@ pub(super) fn render_runtime_section(
     }
 
     let sub = layout.subagent_config();
-    let sub_str = match sub.get("engine").and_then(Value::as_str) {
-        Some(eng) => {
-            let mut parts = vec![eng.to_string()];
-            if let Some(m) = sub.get("model").and_then(Value::as_str) {
+    let sub_eng = sub.get("engine").and_then(Value::as_str);
+    let sub_model = sub.get("model").and_then(Value::as_str);
+    let sub_effort = sub.get("effort").and_then(Value::as_str);
+    let sub_str = match (sub_eng, sub_model, sub_effort) {
+        (None, None, None) => "inherit".to_string(),
+        _ => {
+            let mut parts = vec![sub_eng.unwrap_or("inherit").to_string()];
+            if let Some(m) = sub_model {
                 parts.push(m.to_string());
             }
-            if let Some(ef) = sub.get("effort").and_then(Value::as_str) {
+            if let Some(ef) = sub_effort {
                 parts.push(ef.to_string());
             }
             parts.join("/")
         }
-        None => "inherit".to_string(),
     };
     let line2 = format!(
         "root={} · workdir={} · subagents={sub_str}",

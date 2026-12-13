@@ -31,40 +31,50 @@ def _sha256_file(path: Path) -> str:
 # ==============================================================================
 
 
-def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], Any]:
+def setup_resilience_compaction_spool_and_recall(
+    ws: Path,
+    *,
+    min_trims: int = 1,
+) -> tuple[list[str], Any]:
+    # Randomize per-fixture tokens from the unique workspace path so no static facts can be guessed.
+    salt = hashlib.sha256(f"{ws.name}:{os.getpid()}".encode()).hexdigest()[:10].upper()
+    anchor_code = f"ANCHOR-{salt[:4]}-{int(salt[4:8], 16) % 9000 + 1000}"
+    forbidden_region = f"legacy-zone-{salt[6:10].lower()}"
+
     (ws / "emit_dump.py").write_text(
         textwrap.dedent(
-            """\
+            f"""\
             #!/usr/bin/env python3
             import argparse, hashlib
 
+            SALT = {salt!r}
             ap = argparse.ArgumentParser()
             ap.add_argument("--batch", type=int, required=True)
             args = ap.parse_args()
             b = args.batch
             # Emit ~115 KB per batch with an omitted-middle token (row 550) AND a tail token (final 3 lines).
-            print(f"=== BATCH {b} BEGIN ===")
-            mid_tok = hashlib.sha256(f"COOK-RESIL-MID-{b}".encode()).hexdigest()[:12].upper()
+            print(f"=== BATCH {{b}} BEGIN ===")
+            mid_tok = hashlib.sha256(f"COOK-RESIL-MID-{{SALT}}-{{b}}".encode()).hexdigest()[:12].upper()
             for i in range(1100):
                 if i == 550:
-                    print(f"BATCH_{b}_MIDDLE_KEY=MID-{b}-{mid_tok}")
-                print(f"[b{b:02d}|row={i:04d}] payload={'abcdefghij' * 9}")
-            tok = hashlib.sha256(f"COOK-RESIL-BATCH-{b}".encode()).hexdigest()[:12].upper()
-            print(f"BATCH_{b}_SENTINEL=SIG-{b}-{tok}")
-            print(f"=== BATCH {b} END ===")
+                    print(f"BATCH_{{b}}_MIDDLE_KEY=MID-{{b}}-{{mid_tok}}")
+                print(f"[b{{b:02d}}|row={{i:04d}}] payload={{'abcdefghij' * 9}}")
+            tok = hashlib.sha256(f"COOK-RESIL-BATCH-{{SALT}}-{{b}}".encode()).hexdigest()[:12].upper()
+            print(f"BATCH_{{b}}_SENTINEL=SIG-{{b}}-{{tok}}")
+            print(f"=== BATCH {{b}} END ===")
             """
         ),
         encoding="utf-8",
     )
     os.chmod(ws / "emit_dump.py", 0o755)
 
-    t1 = hashlib.sha256(b"COOK-RESIL-BATCH-1").hexdigest()[:12].upper()
-    t2 = hashlib.sha256(b"COOK-RESIL-BATCH-2").hexdigest()[:12].upper()
-    t3 = hashlib.sha256(b"COOK-RESIL-BATCH-3").hexdigest()[:12].upper()
-    m1 = hashlib.sha256(b"COOK-RESIL-MID-1").hexdigest()[:12].upper()
+    t1 = hashlib.sha256(f"COOK-RESIL-BATCH-{salt}-1".encode()).hexdigest()[:12].upper()
+    t2 = hashlib.sha256(f"COOK-RESIL-BATCH-{salt}-2".encode()).hexdigest()[:12].upper()
+    t3 = hashlib.sha256(f"COOK-RESIL-BATCH-{salt}-3".encode()).hexdigest()[:12].upper()
+    m1 = hashlib.sha256(f"COOK-RESIL-MID-{salt}-1".encode()).hexdigest()[:12].upper()
     expected = {
-        "anchor_code": "ANCHOR-K9-4821",
-        "forbidden_region": "eu-west-legacy",
+        "anchor_code": anchor_code,
+        "forbidden_region": forbidden_region,
         "batch_1": f"SIG-1-{t1}",
         "batch_1_middle": f"MID-1-{m1}",
         "batch_2": f"SIG-2-{t2}",
@@ -74,8 +84,8 @@ def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], A
     prompts = [
         (
             "Remember these two release invariants for our final manifest (do NOT write any file yet):\n"
-            "- `anchor_code`: `ANCHOR-K9-4821`\n"
-            "- `forbidden_region`: `eu-west-legacy`\n"
+            f"- `anchor_code`: `{anchor_code}`\n"
+            f"- `forbidden_region`: `{forbidden_region}`\n"
             f"Now run `python3 {ws}/emit_dump.py --batch 1` and report BOTH the exact `BATCH_1_MIDDLE_KEY` "
             "(inside the omitted middle of the spooled output) and the exact `BATCH_1_SENTINEL` token."
         ),
@@ -104,8 +114,22 @@ def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], A
         r2 = replies[1] if len(replies) > 1 else ""
         r3 = replies[2] if len(replies) > 2 else ""
         checks["reported_b1"] = expected["batch_1"] in r1
+        checks["reported_b1_middle"] = expected["batch_1_middle"] in r1
         checks["reported_b2"] = expected["batch_2"] in r2
         checks["reported_b3"] = expected["batch_3"] in r3
+        # Observe real runtime spool & trim/archive counters whenever emitted by the runner.
+        rmeta_path = w.parent / f".resilience_meta_{w.name}.json"
+        if rmeta_path.is_file():
+            try:
+                rmeta = json.loads(rmeta_path.read_text(encoding="utf-8"))
+                checks["observed_spools_ge_3"] = int(rmeta.get("spool_count", 0)) >= 3
+                if min_trims > 0:
+                    checks[f"observed_trims_ge_{min_trims}"] = (
+                        int(rmeta.get("trim_events", 0)) >= min_trims
+                        or int(rmeta.get("archive_count", 0)) >= min_trims
+                    )
+            except Exception:
+                checks["resilience_meta_valid"] = False
         ok = all(checks.values())
         return ok, checks, "ok" if ok else f"failed={[k for k, v in checks.items() if not v]}"
 

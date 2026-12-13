@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_COOK_BIN = Path(
@@ -30,27 +31,96 @@ def match_turn_outbox_reply(
     ev_id: str,
     addr: str,
     turn_sent_ms: int,
+    allowed_dispositions: tuple[str, ...] = ("reply",),
+    require_causal_id: bool = True,
 ) -> str | None:
-    """Return reply text if `msg` is the final reply for `(ev_id, addr)`, else None.
+    """Return reply text if `msg` is the exact final reply for `(ev_id, addr)`, else None.
 
-    Prefers exact causal correlation via `in_reply_to` (preventing a late worker/signal
-    final from being misattributed to a newly submitted user turn even under identical
-    timestamps). Falls back to timestamp comparison only for legacy binaries that omit
-    `in_reply_to`.
+    Enforces:
+      - non-partial final message
+      - explicit, exact `addr` match (missing or empty `addr` is rejected)
+      - task-appropriate `disposition` when present (`failed` / `suppressed` / etc. rejected unless allowed)
+      - exact causal `in_reply_to == ev_id` by default (`require_causal_id=True`);
+        when `require_causal_id=False` (legacy baseline arms only), still rejects
+        mismatched `in_reply_to` and requires `ts_ms >= turn_sent_ms`.
     """
     if msg.get("partial"):
         return None
     msg_addr = msg.get("addr")
-    if isinstance(msg_addr, str) and msg_addr and msg_addr != addr:
+    if not isinstance(msg_addr, str) or not msg_addr or msg_addr != addr:
         return None
+    disp = msg.get("disposition")
+    if disp is not None:
+        if not isinstance(disp, str) or disp not in allowed_dispositions:
+            return None
     in_reply_to = msg.get("in_reply_to")
     if isinstance(in_reply_to, str) and in_reply_to:
         if in_reply_to != ev_id:
             return None
         return str(msg.get("text") or "")
+    if require_causal_id:
+        return None
     if int(msg.get("ts_ms") or 0) < turn_sent_ms:
         return None
     return str(msg.get("text") or "")
+
+
+def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
+    """Read real spool, session archive, and trim counters from a Cook instance root."""
+    spool_files: list[str] = []
+    for cand_dir in (root / "state" / "spools", root / "state" / "sessions"):
+        if cand_dir.is_dir():
+            for p in sorted(cand_dir.iterdir()):
+                if not p.is_file() or p.name.startswith("."):
+                    continue
+                if cand_dir.name == "spools" or p.suffix == ".out":
+                    spool_files.append(p.name)
+    sess_dir = root / "state" / "sessions"
+    archive_files: list[str] = []
+    trim_events = 0
+    session_files = 0
+    if sess_dir.is_dir():
+        for p in sorted(sess_dir.rglob("*")):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            if "archive" in p.name or "archive" in p.parent.name:
+                archive_files.append(p.name)
+            elif p.suffix == ".json":
+                session_files += 1
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        if isinstance(data.get("trim_count"), int):
+                            trim_events += data["trim_count"]
+                        elif isinstance(data.get("trims"), list):
+                            trim_events += len(data["trims"])
+                        # Also detect archive references persisted in trimmed messages
+                        msgs = data.get("messages") or []
+                        archive_refs = sum(
+                            1 for m in msgs
+                            if isinstance(m, dict) and "[trimmed" in json.dumps(m)
+                        )
+                        trim_events = max(trim_events, archive_refs)
+                except Exception:
+                    pass
+    if trim_events == 0 and archive_files:
+        # Count archive entries across archive JSONL files if explicit counter absent
+        for p in sorted(sess_dir.rglob("*archive*")):
+            if p.is_file():
+                try:
+                    lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                    if lines:
+                        trim_events += 1
+                except Exception:
+                    pass
+    return {
+        "spool_count": len(spool_files),
+        "spool_files": spool_files,
+        "archive_count": len(archive_files),
+        "archive_files": archive_files,
+        "trim_events": trim_events,
+        "session_files": session_files,
+    }
 
 
 def run_cook(
@@ -60,11 +130,13 @@ def run_cook(
     prompts: list[str],
     *,
     cook_bin: Path = DEFAULT_COOK_BIN,
+    plugins_dir: Path | None = None,
     timeout_s: float = 120.0,
     max_steps: int = 40,
     extra_env: dict[str, str] | None = None,
     harness_cfg: dict[str, object] | None = None,
     interrupt_spec: dict[str, object] | None = None,
+    require_causal_id: bool = True,
 ) -> tuple[list[str], float, str | None]:
     """Run a multi-turn task against Cook (`cook kernel`) inside workspace `ws`."""
     root = Path(tempfile.mkdtemp(prefix="hb_cook_"))
@@ -103,6 +175,8 @@ def run_cook(
         "COOK_WORKDIR": str(ws),
         "COOK_WORKERS_NATIVE_ONLY": "1",
     }
+    if plugins_dir is not None:
+        env["COOK_PLUGINS_DIR"] = str(plugins_dir)
     proc = subprocess.Popen(
         [str(cook_bin), "kernel"],
         cwd=str(ws),
@@ -184,6 +258,8 @@ def run_cook(
                         )
                         cancel_meta["triggered"] = True
 
+                allowed_disps = ("reply", "cancelled") if watch_this_turn else ("reply",)
+                matched_batch: list[str] = []
                 for p in sorted(out_dir.iterdir()):
                     if p in seen or p.name.startswith(".") or p.name.endswith("-ctl.json"):
                         continue
@@ -197,10 +273,16 @@ def run_cook(
                         ev_id=ev_id,
                         addr="cli:bench",
                         turn_sent_ms=turn_sent_ms,
+                        allowed_dispositions=allowed_disps,
+                        require_causal_id=require_causal_id,
                     )
                     if matched is None:
                         continue
-                    got = matched
+                    matched_batch.append(matched)
+                if len(matched_batch) > 1 and not require_causal_id:
+                    return replies, (time.perf_counter() - t0) * 1000, f"ambiguous legacy outbox match ({len(matched_batch)} candidates) on turn {i + 1}"
+                if matched_batch:
+                    got = matched_batch[-1]
                     break
                 if got is not None:
                     break
@@ -243,6 +325,11 @@ def run_cook(
                         pass
         worker_meta_path.write_text(
             json.dumps({"count": len(workers_summary), "workers": workers_summary}),
+            encoding="utf-8",
+        )
+        resilience_meta_path = ws.parent / f".resilience_meta_{ws.name}.json"
+        resilience_meta_path.write_text(
+            json.dumps(collect_cook_resilience_meta(root)),
             encoding="utf-8",
         )
         return replies, (time.perf_counter() - t0) * 1000, None
@@ -344,6 +431,7 @@ def run_freehand(
         runner_script.write_text(
             """import json, sys, threading, time
 from pathlib import Path
+from typing import Any
 from freehand.runtime.agent import Agent, Cancelled
 from freehand import session as fh_session
 

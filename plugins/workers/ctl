@@ -188,9 +188,17 @@ def plugin_search_dirs(root: Path) -> list[Path]:
     return dirs
 
 
+def _disabled_plugins() -> set[str]:
+    raw = os.environ.get("COOK_DISABLED_PLUGINS", "").strip()
+    if not raw:
+        return set()
+    return {tok.strip().lower() for tok in raw.split(",") if tok.strip()}
+
+
 def discover_engine_names(root: Path) -> list[str]:
     if os.environ.get("COOK_WORKERS_NATIVE_ONLY", "").strip().lower() in ("1", "true", "yes"):
         return []
+    disabled = _disabled_plugins()
     names: set[str] = set()
     for base in plugin_search_dirs(root):
         eng_dir = base / "engines"
@@ -198,7 +206,13 @@ def discover_engine_names(root: Path) -> list[str]:
             continue
         for entry in eng_dir.iterdir():
             run_file = entry / "run"
-            if entry.is_dir() and not entry.name.startswith(".") and run_file.is_file() and os.access(run_file, os.X_OK):
+            if (
+                entry.is_dir()
+                and not entry.name.startswith(".")
+                and entry.name.lower() not in disabled
+                and run_file.is_file()
+                and os.access(run_file, os.X_OK)
+            ):
                 names.add(entry.name)
     return sorted(names)
 
@@ -226,6 +240,8 @@ def find_engine_entrypoint(root: Path, engine: str) -> Path | None:
     if os.environ.get("COOK_WORKERS_NATIVE_ONLY", "").strip().lower() in ("1", "true", "yes"):
         available = list(NATIVE_ENGINES) + ["shell", "pty"]
         raise ValueError(f"external engine plugin disabled in native-only mode: {clean} (available: {', '.join(available)})")
+    if clean in _disabled_plugins():
+        raise ValueError(f"engine plugin is disabled via COOK_DISABLED_PLUGINS: {clean}")
     for base in plugin_search_dirs(root):
         candidate = base / "engines" / clean / "run"
         if candidate.is_file() and os.access(candidate, os.X_OK):
@@ -339,7 +355,9 @@ def build_worker_env(
             if not effort and front_effort:
                 effort = front_effort
         else:
-            # Prevent cross-engine `.env` front-end COOK_MODEL/EFFORT from leaking into `cook turn`.
+            # Prevent cross-engine `.env` front-end COOK_MODEL/EFFORT/API_KEY/API_URL from leaking into `cook turn`.
+            env.pop("COOK_API_KEY", None)
+            env.pop("COOK_API_URL", None)
             if not model:
                 env["COOK_MODEL"] = ""
             if not effort:

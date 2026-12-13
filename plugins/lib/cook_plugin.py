@@ -730,9 +730,24 @@ class StreamEmitter:
             self._last = now
 
 
+_SECRET_REDACT_PATTERNS = (
+    (re.compile(r"(?i)(Bearer\s+)[^\s'\"`]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[:=]\s*)([^\s&'\"`,;]+)"), r"\1[REDACTED]"),
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[a-zA-Z]-[A-Za-z0-9-]{10,})\b"), "[REDACTED]"),
+)
+
+
+def scrub_secrets(text: str) -> str:
+    """Redact common bearer tokens, API keys, and credential query/env pairs before logging."""
+    out = str(text or "")
+    for pat, repl in _SECRET_REDACT_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
 def emit_progress(message: str) -> None:
-    """Emit one concise live progress line to stderr (captured live by detached workers)."""
-    clean = " ".join(message.strip().split())
+    """Emit one concise secret-safe live progress line to stderr (captured live by detached workers)."""
+    clean = scrub_secrets(" ".join(message.strip().split()))
     if not clean:
         return
     if len(clean) > 220:

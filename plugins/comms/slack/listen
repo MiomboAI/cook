@@ -80,6 +80,9 @@ def main() -> None:
     bot_allowlist = parse_bot_allowlist(os.environ.get("SLACK_BOT_ALLOWLIST"))
     owner_ids = parse_bot_allowlist(os.environ.get("SLACK_OWNER_IDS"))
     owner_only = os.environ.get("SLACK_OWNER_ONLY", "").strip().lower() in ("1", "true", "yes")
+    if owner_only and not owner_ids:
+        sys.stderr.write("slack: SLACK_OWNER_ONLY is enabled but SLACK_OWNER_IDS is empty; refusing to start\n")
+        sys.exit(1)
     agent_name = (
         os.environ.get("COOK_NAME", "").strip()
         or os.environ.get("COOK_SESSION_PREFIX", "").strip()

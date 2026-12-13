@@ -230,13 +230,12 @@ def route_slack_event(
     trust: str | None = None
     if from_bot:
         trust = "peer"
+    elif owner_ids and user in owner_ids:
+        trust = "owner"
+    elif owner_only:
+        return None
     elif owner_ids:
-        if user in owner_ids:
-            trust = "owner"
-        elif owner_only:
-            return None
-        else:
-            trust = "external"
+        trust = "external"
 
     channel = event.get("channel")
     if not isinstance(channel, str) or not channel:
@@ -395,6 +394,47 @@ def _is_sensitive_upload_path(path: Path) -> bool:
     return False
 
 
+def _allowed_sandbox_upload_roots() -> list[Path]:
+    """Return resolved roots permitted for prose-inferred `sandbox:/...` auto-uploads."""
+    import tempfile
+
+    roots: list[Path] = []
+    for raw in (
+        os.environ.get("COOK_WORKDIR", "").strip(),
+        os.environ.get("COOK_ROOT", "").strip(),
+    ):
+        if not raw:
+            continue
+        base = Path(raw).expanduser()
+        candidates = [base] if raw == os.environ.get("COOK_WORKDIR", "").strip() else [base / "workspace", base / "artifacts"]
+        for c in candidates:
+            try:
+                roots.append(c.resolve())
+            except OSError:
+                roots.append(c)
+    try:
+        roots.append(Path(tempfile.gettempdir()).resolve())
+    except OSError:
+        pass
+    return roots
+
+
+def _is_allowed_upload_path(path: Path) -> bool:
+    if _is_sensitive_upload_path(path):
+        return False
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    for root in _allowed_sandbox_upload_roots():
+        try:
+            resolved.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 def _normalize_sandbox_path(raw_path: str) -> Path:
     decoded = urllib.parse.unquote(raw_path)
     return Path("/" + decoded.lstrip("/"))
@@ -431,7 +471,7 @@ def resolve_sandbox_links(api: "SlackApi", target: SlackTarget, text: str) -> st
             key = str(local_path)
         if key in uploaded:
             return uploaded[key], fname
-        if not local_path.is_file() or _is_sensitive_upload_path(local_path):
+        if not local_path.is_file() or not _is_allowed_upload_path(local_path):
             uploaded[key] = None
             return None, fname
         try:

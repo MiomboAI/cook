@@ -365,6 +365,7 @@ pub fn trigger_reload(layout: &Layout) -> Result<()> {
 pub(super) fn check_value(layout: &Layout, args: &[String]) -> Result<String> {
     let mut binary: Option<PathBuf> = None;
     let mut skip_plugins = false;
+    let mut structural = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -376,9 +377,13 @@ pub(super) fn check_value(layout: &Layout, args: &[String]) -> Result<String> {
                 skip_plugins = true;
                 i += 1;
             }
+            "--structural" => {
+                structural = true;
+                i += 1;
+            }
             other => {
                 return Err(Error::invalid_input(format!(
-                    "unknown check option: {other}\nusage: cook ctl check [--binary <path>] [--skip-plugins]"
+                    "unknown check option: {other}\nusage: cook ctl check [--binary <path>] [--skip-plugins] [--structural]"
                 )));
             }
         }
@@ -399,10 +404,10 @@ pub(super) fn check_value(layout: &Layout, args: &[String]) -> Result<String> {
         (
             0,
             Vec::new(),
-            validate_workspace_configs(layout, &all_plugins),
+            validate_workspace_configs(layout, &all_plugins, structural),
         )
     } else {
-        validate_plugins_and_configs(layout)
+        validate_plugins_and_configs_ex(layout, structural)
     };
 
     let ok = selftest_ok && plugin_errors.is_empty() && config_errors.is_empty();
@@ -497,9 +502,16 @@ fn discover_all_plugins(layout: &Layout) -> Vec<PluginInfo> {
 }
 
 fn validate_plugins_and_configs(layout: &Layout) -> (usize, Vec<Value>, Vec<Value>) {
+    validate_plugins_and_configs_ex(layout, false)
+}
+
+fn validate_plugins_and_configs_ex(
+    layout: &Layout,
+    structural: bool,
+) -> (usize, Vec<Value>, Vec<Value>) {
     let all_plugins = discover_all_plugins(layout);
     let (py_files, mut config_errors) = collect_plugin_targets(layout, &all_plugins);
-    config_errors.extend(validate_workspace_configs(layout, &all_plugins));
+    config_errors.extend(validate_workspace_configs(layout, &all_plugins, structural));
     let checked = py_files.len();
     let plugin_errors = compile_python_files(&py_files);
     (checked, plugin_errors, config_errors)
@@ -664,7 +676,11 @@ pub(super) fn collect_declared_config_files_from(plugins: &[PluginInfo]) -> Vec<
     files
 }
 
-fn validate_workspace_configs(layout: &Layout, plugins: &[PluginInfo]) -> Vec<Value> {
+fn validate_workspace_configs(
+    layout: &Layout,
+    plugins: &[PluginInfo],
+    structural: bool,
+) -> Vec<Value> {
     let mut errors = Vec::new();
     for name in collect_declared_config_files_from(plugins) {
         if !name.ends_with(".json") {
@@ -680,10 +696,10 @@ fn validate_workspace_configs(layout: &Layout, plugins: &[PluginInfo]) -> Vec<Va
         {
             Ok(val) => {
                 if name == "daemons.json" {
-                    if !(val.is_array() || val.is_object()) {
+                    if let Err(err) = crate::boot::validate_daemons_json(&val) {
                         errors.push(json!({
                             "file": path,
-                            "error": "daemons.json must be a JSON array or object",
+                            "error": err.to_string(),
                         }));
                     }
                 } else if !val.is_object() {
@@ -706,15 +722,16 @@ fn validate_workspace_configs(layout: &Layout, plugins: &[PluginInfo]) -> Vec<Va
             })),
         }
     }
-    validate_configured_engine_binaries(layout, plugins, &mut errors);
+    validate_configured_engine_binaries(layout, plugins, structural, &mut errors);
     errors
 }
 
-/// Verify that any explicitly configured CLI engine (`COOK_ENGINE` / `COOK_FALLBACK_ENGINE`)
-/// resolves to an existing executable binary (catching stale `*_BIN` paths before live turns fail).
+/// Verify that any explicitly configured engine (`COOK_ENGINE` / `COOK_FALLBACK_ENGINE`)
+/// resolves cleanly to a known engine with its required config or executable binary.
 fn validate_configured_engine_binaries(
     layout: &Layout,
     plugins: &[PluginInfo],
+    structural: bool,
     errors: &mut Vec<Value>,
 ) {
     for env_key in ["COOK_ENGINE", "COOK_FALLBACK_ENGINE"] {
@@ -722,13 +739,71 @@ fn validate_configured_engine_binaries(
             continue;
         };
         let eng_low = eng_name.trim().to_ascii_lowercase();
-        if eng_low.is_empty() || matches!(eng_low.as_str(), "mock" | "openai" | "anthropic") {
+        if eng_low.is_empty() || eng_low == "mock" {
             continue;
+        }
+        let is_fallback = env_key == "COOK_FALLBACK_ENGINE";
+        match eng_low.as_str() {
+            "openai" | "anthropic" => {
+                if !structural {
+                    let (key_vars, model_vars): (&[&str], &[&str]) =
+                        match (eng_low.as_str(), is_fallback) {
+                            ("openai", false) => (
+                                &["COOK_API_KEY", "OPENAI_API_KEY"],
+                                &["COOK_MODEL", "OPENAI_MODEL"],
+                            ),
+                            ("anthropic", false) => (
+                                &["COOK_API_KEY", "ANTHROPIC_API_KEY"],
+                                &["COOK_MODEL", "ANTHROPIC_MODEL"],
+                            ),
+                            ("openai", true) => (
+                                &["COOK_FALLBACK_API_KEY", "OPENAI_API_KEY"],
+                                &["COOK_FALLBACK_MODEL", "OPENAI_MODEL"],
+                            ),
+                            _ => (
+                                &["COOK_FALLBACK_API_KEY", "ANTHROPIC_API_KEY"],
+                                &["COOK_FALLBACK_MODEL", "ANTHROPIC_MODEL"],
+                            ),
+                        };
+                    if layout.resolve_env_prefer_file(key_vars).is_none() {
+                        errors.push(json!({
+                            "file": layout.env_path(),
+                            "error": format!("{env_key}={eng_low} requires one of: {}", key_vars.join(", ")),
+                        }));
+                    }
+                    if layout.resolve_env_prefer_file(model_vars).is_none() {
+                        errors.push(json!({
+                            "file": layout.env_path(),
+                            "error": format!("{env_key}={eng_low} requires one of: {}", model_vars.join(", ")),
+                        }));
+                    }
+                }
+                continue;
+            }
+            "command" => {
+                let cmd_var = if is_fallback {
+                    "COOK_FALLBACK_COMMAND"
+                } else {
+                    "COOK_COMMAND"
+                };
+                if layout.resolve_env_prefer_file(&[cmd_var]).is_none() {
+                    errors.push(json!({
+                        "file": layout.env_path(),
+                        "error": format!("{env_key}=command requires {cmd_var}"),
+                    }));
+                }
+                continue;
+            }
+            _ => {}
         }
         let Some(plugin) = plugins.iter().find(|p| {
             p.name.eq_ignore_ascii_case(&eng_low)
                 && p.manifest.get("kind").and_then(Value::as_str) == Some("engine")
         }) else {
+            errors.push(json!({
+                "file": layout.env_path(),
+                "error": format!("unknown configured {env_key} engine `{eng_low}` (not a built-in engine or discovered engine plugin)"),
+            }));
             continue;
         };
         let prefix = plugin.name.to_ascii_uppercase().replace('-', "_");

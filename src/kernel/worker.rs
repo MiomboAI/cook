@@ -1045,12 +1045,7 @@ impl KernelCore {
     }
 
     fn handle_reset_command(&self, event: &Event, session_id: Option<&str>) {
-        let allowed = match event.trust {
-            Some(TrustTier::Owner | TrustTier::Lead) => true,
-            None => !event.from_bot,
-            Some(TrustTier::Peer | TrustTier::External) => false,
-        };
-        if !allowed {
+        if !is_authorized_control_sender(event) {
             if event.from_bot {
                 return;
             }
@@ -1340,11 +1335,19 @@ impl KernelCore {
     }
 }
 
+fn is_authorized_control_sender(ev: &Event) -> bool {
+    match ev.trust {
+        Some(TrustTier::Owner | TrustTier::Lead) => true,
+        Some(TrustTier::Peer | TrustTier::External) => false,
+        // Untagged events are only trusted for control actions on local transports (`cli:`, `system:`).
+        None => !ev.from_bot && matches!(ev.addr.plugin(), "cli" | "system"),
+    }
+}
+
 fn is_steerable_event(ev: &Event) -> bool {
     ev.kind == EventKind::Message
         && !ev.ambient
-        && (matches!(ev.trust, Some(TrustTier::Owner | TrustTier::Lead))
-            || (ev.trust.is_none() && !ev.from_bot))
+        && is_authorized_control_sender(ev)
         && !is_reset_command(&ev.text)
 }
 

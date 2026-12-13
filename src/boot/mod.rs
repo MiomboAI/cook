@@ -6,6 +6,7 @@
 
 mod daemons;
 
+pub(crate) use self::daemons::validate_daemons_json;
 use self::daemons::DaemonSupervisor;
 use crate::error::{Error, Result};
 use crate::kernel::EXIT_RELOAD;

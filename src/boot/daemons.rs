@@ -480,6 +480,17 @@ fn load_daemon_specs(
     Ok(specs.into_values().collect())
 }
 
+/// Validate a parsed `daemons.json` JSON value using the exact same rules as [`load_daemon_specs`].
+pub(crate) fn validate_daemons_json(val: &Value) -> Result<()> {
+    let _ = val
+        .as_array()
+        .or_else(|| val.get("daemons").and_then(Value::as_array))
+        .ok_or_else(|| {
+            Error::invalid_input("daemons.json must be a JSON array or {\"daemons\": [...]}")
+        })?;
+    Ok(())
+}
+
 fn is_valid_daemon_name(name: &str) -> bool {
     name != "all" && is_safe_identifier(name)
 }

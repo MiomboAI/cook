@@ -21,7 +21,7 @@
 - **Bare-metal performance & low memory footprint:** a top design consideration so many concurrent agents can run on modest hardware — compiled to a single native Rust binary (`~2 MB` arm64 / `2.6 MB` x86_64, `5` direct crates, zero Tokio, zero interpreter in the hot loop). Boots in `2.6 ms`, idles at `0.00%` CPU on OS `inotify`/`kqueue`, runs at `~4 MB` RAM (`7–8×` less than Python harnesses), executes tool batches in parallel, dispatches `cook ctl` in-process (`1.2 ms`), and reuses persistent TLS keep-alive sockets across chunked SSE turns.
 - **Built for smarter, autonomous models:** thin, full-trust primitives that get out of the model's way ([The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html), [Unhobbling Agent Harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)) — direct execution without approval friction, free cross-thread context, and autonomous operation that surfaces blocking questions, issues, or final outcomes rather than routine check-ins.
 - **Orchestrator & workers (coding CLIs + subscriptions):** a fast, responsive front-end orchestrator handles chat, memory, and coordination, while delegating long, heavy, or parallel tasks to detached workers (`cook ctl workers`) that run independently, outlive restarts, and notify the orchestrator on completion. Plug in **Claude Code**, **Codex**, **Antigravity (`agy`)**, **Pi**, **Kimi**, **Grok**, **Muse**, or native `openai`/`anthropic` for either role — mixing any models and offloading heavy execution to flat-rate coding subscriptions to minimize metered API spend.
-- **Filesystem bus & open comms:** atomic `0600` files in `state/inbox/` and `state/outbox/` (no sockets, no lost messages on reload) — designed to work natively with **Slack**, **Vercel Board**, self-hosted **Board**, **CLI**, or any integration following the [plugin protocol](PLUGINS.md).
+- **Filesystem bus & open comms:** atomic `0600` files in `state/inbox/` and `state/outbox/` (no local IPC sockets, durable across reload) — designed to work natively with **Slack**, **Vercel Board**, self-hosted **Board**, **CLI**, or any integration following the [plugin protocol](PLUGINS.md).
 - **3-tier memory ($0 ingest):** verbatim `events.jsonl` (L2), on-demand SQLite FTS5/SQL (L1), optional `memory.md` (L0) — no lossy extractors ([MemoryTax](https://arxiv.org/abs/2610.29823), [The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)).
 - **Safe self-modification & zero-dep plugins:** `cook boot` supervises kernel + daemons, validates via `cook ctl check`, live-reloads, and auto-rolls back on crash; extensible with stdlib-only Python 3 plugins (`memory`, `workers`, `capabilities`, `heartbeat`, `clone`).
 
@@ -69,7 +69,7 @@ Low memory footprint and bare-metal speed are first-class constraints so fleets 
 | Metric | Cook (Rust) | Freehand (Python) | Delta |
 | :--- | :---: | :---: | :---: |
 | **Cold boot** | **2.6 ms** | 82.3 ms | **32× faster** |
-| **Idle CPU (3s)** | **0.00%** (`inotify`/`kqueue`) | — | **Zero idle polling** |
+| **Idle CPU (3s)** | **0.00%** (`inotify`/`kqueue`, sampled) | — | **OS-watched idle** |
 | **Peak RAM (warm ping)** | **4.16 MB** | 29.40 MB | **7.1× less RAM** |
 | **Peak RAM (10-step `bash`)** | **4.43 MB** | 35.76 MB | **8.1× less RAM** |
 | **Peak RAM (150-turn history)** | **6.72 MB** | 34.00 MB | **5.1× less RAM** |

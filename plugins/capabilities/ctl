@@ -17,10 +17,12 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import signal
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -312,8 +314,62 @@ def discover_mcps(
     return found
 
 
+_SENSITIVE_ARG_FLAGS = {"--token", "--api-key", "--apikey", "--secret", "--password", "--auth", "-t"}
+_SENSITIVE_QUERY_KEYS = ("token", "key", "secret", "password", "auth", "sig", "signature")
+
+
+def _redact_mcp_arg(arg: str) -> str:
+    s = str(arg)
+    if re.search(r"(?i)^(Bearer\s+)", s):
+        return "Bearer [REDACTED]"
+    if re.search(r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[a-zA-Z]-[A-Za-z0-9-]{10,})\b", s):
+        return "[REDACTED]"
+    if "=" in s:
+        k, v = s.split("=", 1)
+        if any(tok in k.lower() for tok in _SENSITIVE_QUERY_KEYS) and not v.startswith("${"):
+            return f"{k}=[REDACTED]"
+    return s
+
+
+def _redact_mcp_args(args: list[Any]) -> list[str]:
+    out: list[str] = []
+    redact_next = False
+    for raw in args:
+        s = str(raw)
+        if redact_next:
+            out.append(s if s.startswith("${") else "[REDACTED]")
+            redact_next = False
+            continue
+        if s.lower() in _SENSITIVE_ARG_FLAGS:
+            out.append(s)
+            redact_next = True
+            continue
+        out.append(_redact_mcp_arg(s))
+    return out
+
+
+def _redact_mcp_url(raw_url: str) -> str:
+    parsed = urllib.parse.urlsplit(str(raw_url or ""))
+    netloc = parsed.netloc
+    if "@" in netloc:
+        userinfo, host = netloc.rsplit("@", 1)
+        user = userinfo.split(":", 1)[0]
+        netloc = f"{user}:[REDACTED]@{host}" if ":" in userinfo else f"[REDACTED]@{host}"
+    query = parsed.query
+    if query:
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+        redacted = [
+            (k, v if v.startswith("${") else "[REDACTED]")
+            if any(tok in k.lower() for tok in _SENSITIVE_QUERY_KEYS)
+            else (k, v)
+            for k, v in pairs
+        ]
+        query = urllib.parse.urlencode(redacted)
+    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+
+
 def public_mcp_view(entry: dict[str, Any]) -> dict[str, Any]:
-    """Return a secret-safe public view of an MCP server entry (never prints expanded secrets)."""
+    """Return a secret-safe public view of an MCP server entry (never prints expanded or literal secrets)."""
     out: dict[str, Any] = {
         "name": entry["name"],
         "source": entry["source"],
@@ -323,13 +379,13 @@ def public_mcp_view(entry: dict[str, Any]) -> dict[str, Any]:
     }
     if entry["transport"] == "stdio":
         out["command"] = entry["command"]
-        out["args"] = entry.get("raw_args", entry["args"])
+        out["args"] = _redact_mcp_args(entry.get("raw_args", entry["args"]))
         out["resolved_bin"] = entry["resolved_bin"]
         if entry.get("cwd"):
             out["cwd"] = entry["cwd"]
         out["env_keys"] = sorted(entry.get("env", {}).keys())
     else:
-        out["url"] = entry.get("raw_url", entry["url"])
+        out["url"] = _redact_mcp_url(entry.get("raw_url", entry["url"]))
         out["header_keys"] = sorted(entry.get("headers", {}).keys())
     if entry.get("missing_env_vars"):
         out["missing_env_vars"] = entry["missing_env_vars"]

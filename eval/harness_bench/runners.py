@@ -24,6 +24,35 @@ DEFAULT_FREEHAND_SRC = Path(
 )
 
 
+def match_turn_outbox_reply(
+    msg: dict[str, Any],
+    *,
+    ev_id: str,
+    addr: str,
+    turn_sent_ms: int,
+) -> str | None:
+    """Return reply text if `msg` is the final reply for `(ev_id, addr)`, else None.
+
+    Prefers exact causal correlation via `in_reply_to` (preventing a late worker/signal
+    final from being misattributed to a newly submitted user turn even under identical
+    timestamps). Falls back to timestamp comparison only for legacy binaries that omit
+    `in_reply_to`.
+    """
+    if msg.get("partial"):
+        return None
+    msg_addr = msg.get("addr")
+    if isinstance(msg_addr, str) and msg_addr and msg_addr != addr:
+        return None
+    in_reply_to = msg.get("in_reply_to")
+    if isinstance(in_reply_to, str) and in_reply_to:
+        if in_reply_to != ev_id:
+            return None
+        return str(msg.get("text") or "")
+    if int(msg.get("ts_ms") or 0) < turn_sent_ms:
+        return None
+    return str(msg.get("text") or "")
+
+
 def run_cook(
     proxy_url: str,
     model: str,
@@ -163,11 +192,15 @@ def run_cook(
                     except Exception:
                         continue
                     seen.add(p)
-                    if d.get("partial"):
+                    matched = match_turn_outbox_reply(
+                        d,
+                        ev_id=ev_id,
+                        addr="cli:bench",
+                        turn_sent_ms=turn_sent_ms,
+                    )
+                    if matched is None:
                         continue
-                    if int(d.get("ts_ms") or 0) < turn_sent_ms:
-                        continue
-                    got = str(d.get("text") or "")
+                    got = matched
                     break
                 if got is not None:
                     break

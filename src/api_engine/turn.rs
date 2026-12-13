@@ -12,7 +12,7 @@ use crate::api_engine::wire::{
     remove_trailing_harness_note, RequestOptions, StepOutput, StopReason, StreamAbort, ToolMode,
 };
 use crate::api_engine::{
-    ApiConfig, ApiProtocol, DEFAULT_ANTHROPIC_MAX_TOKENS, FALLBACK_ANTHROPIC_MAX_TOKENS,
+    ApiConfig, ApiProtocol, ModelCaps, DEFAULT_ANTHROPIC_MAX_TOKENS, FALLBACK_ANTHROPIC_MAX_TOKENS,
     MIN_MAX_HISTORY_CHARS,
 };
 use crate::engine::{InterruptMask, StreamCallback, TurnInterrupt, TurnOutcome, TurnRequest};
@@ -177,22 +177,35 @@ struct TurnState<'a> {
     served_model: Option<String>,
 }
 
-/// HTTP transport and auto-detected protocol capability flags shared across calls inside [`run_unified_turn`].
+/// HTTP transport and per-`(endpoint, model)` capability registry shared across calls inside [`run_unified_turn`].
 pub(super) struct TurnRuntime<'a> {
     pub(super) cfg: &'a ApiConfig,
     pub(super) http: &'a ureq::Agent,
     pub(super) store: &'a SessionStore,
-    pub(super) stream_options_supported: &'a AtomicBool,
-    pub(super) send_active_reasoning: &'a AtomicBool,
-    pub(super) vision_supported: &'a AtomicBool,
-    pub(super) use_max_completion_tokens: &'a AtomicBool,
-    pub(super) effort_supported: &'a AtomicBool,
-    pub(super) adaptive_thinking_supported: &'a AtomicBool,
-    pub(super) anthropic_max_tokens_fallback: &'a AtomicBool,
-    pub(super) tool_choice_none_supported: &'a AtomicBool,
+    pub(super) caps_by_model: &'a Mutex<std::collections::HashMap<(String, String), ModelCaps>>,
 }
 
 impl TurnRuntime<'_> {
+    fn caps_key(&self) -> (String, String) {
+        (self.cfg.endpoint_url(), self.cfg.model.clone())
+    }
+
+    fn model_caps(&self) -> ModelCaps {
+        let key = self.caps_key();
+        self.caps_by_model
+            .lock()
+            .expect("model caps lock poisoned")
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn update_model_caps(&self, f: impl FnOnce(&mut ModelCaps)) {
+        let key = self.caps_key();
+        let mut guard = self.caps_by_model.lock().expect("model caps lock poisoned");
+        let entry = guard.entry(key).or_default();
+        f(entry);
+    }
     fn sleep_cancel_aware(dur: Duration, gov: &TurnGovernor<'_>) -> bool {
         let wake = Instant::now() + dur;
         while Instant::now() < wake {
@@ -308,41 +321,42 @@ impl TurnRuntime<'_> {
     ) -> Result<StepOutput> {
         let mut eof_retries = 0usize;
         let mut compat_retries = 0usize;
+        let mut request_messages_override: Option<Vec<Value>> = None;
         loop {
+            let caps = self.model_caps();
             let mut effective_opts = opts;
             effective_opts.include_stream_usage = opts.include_stream_usage
                 && self.cfg.protocol == ApiProtocol::OpenAi
-                && self.stream_options_supported.load(Ordering::Relaxed);
-            effective_opts.send_active_reasoning = self.cfg.protocol == ApiProtocol::OpenAi
-                && self.send_active_reasoning.load(Ordering::Relaxed);
-            effective_opts.send_images =
-                opts.send_images && self.vision_supported.load(Ordering::Relaxed);
-            effective_opts.use_max_completion_tokens = self.cfg.protocol == ApiProtocol::OpenAi
-                && self.use_max_completion_tokens.load(Ordering::Relaxed);
-            effective_opts.send_effort =
-                opts.send_effort && self.effort_supported.load(Ordering::Relaxed);
+                && caps.stream_options;
+            effective_opts.send_active_reasoning =
+                self.cfg.protocol == ApiProtocol::OpenAi && caps.active_reasoning;
+            effective_opts.send_images = opts.send_images && caps.vision;
+            effective_opts.use_max_completion_tokens =
+                self.cfg.protocol == ApiProtocol::OpenAi && caps.max_completion_tokens;
+            effective_opts.send_effort = opts.send_effort && caps.effort;
             effective_opts.send_adaptive_thinking = self.cfg.protocol == ApiProtocol::Anthropic
                 && effective_opts.send_effort
                 && opts.send_adaptive_thinking
-                && self.adaptive_thinking_supported.load(Ordering::Relaxed);
+                && caps.adaptive_thinking;
             effective_opts.max_tokens_override = if self.cfg.protocol == ApiProtocol::Anthropic
-                && self.anthropic_max_tokens_fallback.load(Ordering::Relaxed)
+                && caps.anthropic_max_tokens_fallback
                 && self.cfg.max_tokens == Some(DEFAULT_ANTHROPIC_MAX_TOKENS)
             {
                 Some(FALLBACK_ANTHROPIC_MAX_TOKENS)
             } else {
                 opts.max_tokens_override
             };
-            if effective_opts.tool_mode == ToolMode::DisabledKeepSchema
-                && !self.tool_choice_none_supported.load(Ordering::Relaxed)
-            {
+            if effective_opts.tool_mode == ToolMode::DisabledKeepSchema && !caps.tool_choice_none {
                 effective_opts.tool_mode = ToolMode::OmitTools;
             }
 
+            let wire_messages = request_messages_override
+                .as_deref()
+                .unwrap_or(&session.messages);
             let body = build_request_body(
                 self.cfg,
                 session.system.as_deref(),
-                &session.messages,
+                wire_messages,
                 effective_opts,
             );
             let resp = match self.post_stream_raw(url, session_id, &body, gov) {
@@ -353,9 +367,11 @@ impl TurnRuntime<'_> {
                 }) if compat_retries < MAX_COMPAT_RETRIES => {
                     let lower = detail.to_ascii_lowercase();
                     if effective_opts.include_stream_usage && lower.contains("stream_options") {
-                        self.stream_options_supported
-                            .store(false, Ordering::Relaxed);
-                        eprintln!("api_engine: disabling stream_options after HTTP {status}");
+                        self.update_model_caps(|c| c.stream_options = false);
+                        eprintln!(
+                            "api_engine: disabling stream_options for {} after HTTP {status}",
+                            self.cfg.model
+                        );
                         compat_retries += 1;
                         continue;
                     }
@@ -364,8 +380,11 @@ impl TurnRuntime<'_> {
                         && (lower.contains("reasoning_content")
                             || lower.contains("reasoning_details"))
                     {
-                        self.send_active_reasoning.store(false, Ordering::Relaxed);
-                        eprintln!("api_engine: disabling reasoning replay after HTTP {status}");
+                        self.update_model_caps(|c| c.active_reasoning = false);
+                        eprintln!(
+                            "api_engine: disabling reasoning replay for {} after HTTP {status}",
+                            self.cfg.model
+                        );
                         compat_retries += 1;
                         continue;
                     }
@@ -374,10 +393,10 @@ impl TurnRuntime<'_> {
                         && !effective_opts.use_max_completion_tokens
                         && lower.contains("max_completion_tokens")
                     {
-                        self.use_max_completion_tokens
-                            .store(true, Ordering::Relaxed);
+                        self.update_model_caps(|c| c.max_completion_tokens = true);
                         eprintln!(
-                            "api_engine: switching to max_completion_tokens after HTTP {status}"
+                            "api_engine: switching to max_completion_tokens for {} after HTTP {status}",
+                            self.cfg.model
                         );
                         compat_retries += 1;
                         continue;
@@ -387,23 +406,23 @@ impl TurnRuntime<'_> {
                         && self.cfg.effort.is_some()
                         && (lower.contains("thinking") || lower.contains("adaptive"))
                     {
-                        self.adaptive_thinking_supported
-                            .store(false, Ordering::Relaxed);
+                        self.update_model_caps(|c| c.adaptive_thinking = false);
                         eprintln!(
-                            "api_engine: disabling adaptive thinking block after HTTP {status}"
+                            "api_engine: disabling adaptive thinking block for {} after HTTP {status}",
+                            self.cfg.model
                         );
                         compat_retries += 1;
                         continue;
                     }
                     if self.cfg.protocol == ApiProtocol::Anthropic
-                        && !self.anthropic_max_tokens_fallback.load(Ordering::Relaxed)
+                        && !caps.anthropic_max_tokens_fallback
                         && self.cfg.max_tokens == Some(DEFAULT_ANTHROPIC_MAX_TOKENS)
                         && lower.contains("max_tokens")
                     {
-                        self.anthropic_max_tokens_fallback
-                            .store(true, Ordering::Relaxed);
+                        self.update_model_caps(|c| c.anthropic_max_tokens_fallback = true);
                         eprintln!(
-                            "api_engine: falling back default Anthropic max_tokens to {FALLBACK_ANTHROPIC_MAX_TOKENS} after HTTP {status}"
+                            "api_engine: falling back default Anthropic max_tokens to {FALLBACK_ANTHROPIC_MAX_TOKENS} for {} after HTTP {status}",
+                            self.cfg.model
                         );
                         compat_retries += 1;
                         continue;
@@ -417,50 +436,62 @@ impl TurnRuntime<'_> {
                                     || lower.contains("unknown")
                                     || lower.contains("invalid"))))
                     {
-                        self.effort_supported.store(false, Ordering::Relaxed);
-                        eprintln!("api_engine: disabling reasoning effort after HTTP {status}");
+                        self.update_model_caps(|c| c.effort = false);
+                        eprintln!(
+                            "api_engine: disabling reasoning effort for {} after HTTP {status}",
+                            self.cfg.model
+                        );
                         compat_retries += 1;
                         continue;
                     }
                     if effective_opts.tool_mode == ToolMode::DisabledKeepSchema
                         && lower.contains("tool_choice")
                     {
-                        self.tool_choice_none_supported
-                            .store(false, Ordering::Relaxed);
+                        self.update_model_caps(|c| c.tool_choice_none = false);
                         eprintln!(
-                            "api_engine: falling back from tool_choice=none after HTTP {status}"
+                            "api_engine: falling back from tool_choice=none for {} after HTTP {status}",
+                            self.cfg.model
                         );
                         compat_retries += 1;
                         continue;
                     }
-                    if effective_opts.send_images && messages_contain_images(&session.messages) {
+                    let current_msgs = request_messages_override
+                        .as_deref()
+                        .unwrap_or(&session.messages);
+                    if effective_opts.send_images && messages_contain_images(current_msgs) {
                         if is_vision_unsupported_err(&lower) {
-                            self.vision_supported.store(false, Ordering::Relaxed);
-                            eprintln!("api_engine: disabling inline vision after HTTP {status}");
+                            self.update_model_caps(|c| c.vision = false);
+                            eprintln!(
+                                "api_engine: disabling inline vision for {} after HTTP {status}",
+                                self.cfg.model
+                            );
                             compat_retries += 1;
                             continue;
                         }
-                        let img_count = count_images_in_messages(&session.messages);
+                        let img_count = count_images_in_messages(current_msgs);
                         if img_count > 1 && is_possible_multi_image_err(&lower) {
+                            // Evict on a per-request copy so stored session images remain intact.
+                            let mut copy = current_msgs.to_vec();
                             let evicted = evict_oldest_images_in_messages(
-                                &mut session.messages,
+                                &mut copy,
                                 1,
                                 "[earlier image omitted after provider rejected multi-image payload; re-call view_image if needed]",
                             );
                             if evicted > 0 {
-                                self.store.save_checkpoint(session_id, session);
+                                request_messages_override = Some(copy);
                                 compat_retries += 1;
                                 continue;
                             }
                         }
                         if img_count >= 1 && is_image_payload_err(&lower) {
+                            let mut copy = current_msgs.to_vec();
                             let evicted = evict_oldest_images_in_messages(
-                                &mut session.messages,
+                                &mut copy,
                                 0,
                                 "[image omitted after provider rejected image payload]",
                             );
                             if evicted > 0 {
-                                self.store.save_checkpoint(session_id, session);
+                                request_messages_override = Some(copy);
                                 compat_retries += 1;
                                 continue;
                             }
@@ -965,11 +996,11 @@ pub(super) fn run_unified_turn(
                         .unwrap_or_default();
                     let note = if tail.is_empty() {
                         format!(
-                            "[harness] previous step hit max_tokens{limit_label} while thinking before emitting a tool call or reply; stop planning everything at once and emit a small, concrete bash tool call or concise answer now."
+                            "[harness] previous step hit max_tokens{limit_label} before emitting output. Continue with a shorter step."
                         )
                     } else {
                         format!(
-                            "[harness] previous step hit max_tokens{limit_label} while thinking before emitting a tool call (thought ended with: \"...{tail}\"). Do NOT re-derive from scratch — immediately emit a small, concrete bash tool call to write/test the next piece and iterate incrementally."
+                            "[harness] previous step hit max_tokens{limit_label} while reasoning before emitting output (ended with: \"...{tail}\"). Continue with a shorter step."
                         )
                     };
                     append_steer_message(rt.cfg.protocol, &mut state.session.messages, &note);
@@ -1095,7 +1126,7 @@ pub(super) fn run_unified_turn(
         let tool_ctx = ToolContext {
             turn_deadline: gov.deadline,
             cancelled: &gov.cancelled,
-            vision_supported: rt.vision_supported.load(Ordering::Relaxed),
+            vision_supported: rt.model_caps().vision,
         };
         let mut outputs =
             run_tools_with_cancel_watch(&step_out.tool_calls, req, &rt.cfg.layout, &tool_ctx, &gov);
@@ -1132,10 +1163,12 @@ pub(super) fn run_unified_turn(
         };
 
         // Resource signal on longer or context-heavy turns (0 overhead on quick 1-3 step turns):
-        // append a single compact budget/clock line to the last tool output so the model paces
-        // itself honestly without adding an extra user message or breaking KV prompt caching.
+        // compute context % AFTER counting the newly produced tool outputs so budget awareness
+        // reflects the actual next-step payload rather than lagging by one step.
         let elapsed_secs = gov.started.elapsed().as_secs();
-        let cur_chars: usize = state.session.messages.iter().map(message_char_len).sum();
+        let existing_chars: usize = state.session.messages.iter().map(message_char_len).sum();
+        let new_out_chars: usize = outputs.iter().map(|o| o.text.len()).sum();
+        let cur_chars = existing_chars.saturating_add(new_out_chars);
         let ctx_pct = (cur_chars.saturating_mul(100)) / eff_budget.max(1);
         if !cancelled_after_tools
             && (completed_steps >= BUDGET_SIGNAL_MIN_STEPS

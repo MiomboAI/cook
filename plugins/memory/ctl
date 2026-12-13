@@ -103,142 +103,175 @@ def open_readonly(db_path: Path) -> sqlite3.Connection:
 def _is_index_current(log_path: Path, db_path: Path) -> bool:
     if not db_path.is_file():
         return False
-    log_size = log_path.stat().st_size if log_path.is_file() else 0
+    if not log_path.is_file():
+        return False
+    st = log_path.stat()
+    log_size = st.st_size
+    log_inode = str(st.st_ino)
     try:
         con = open_readonly(db_path)
         try:
             rows = dict(
-                con.execute("SELECT key, value FROM meta WHERE key IN ('log_offset', 'schema_version')").fetchall()
+                con.execute(
+                    "SELECT key, value FROM meta WHERE key IN ('log_offset', 'log_inode', 'schema_version', 'source_status')"
+                ).fetchall()
             )
         finally:
             con.close()
-        return rows.get("schema_version") == SCHEMA_VERSION and int(rows.get("log_offset", "-1")) == log_size
+        return (
+            rows.get("schema_version") == SCHEMA_VERSION
+            and rows.get("source_status", "ok") == "ok"
+            and rows.get("log_inode") == log_inode
+            and int(rows.get("log_offset", "-1")) == log_size
+        )
     except Exception:
         return False
 
 
 def sync_index(root: Path, force_rebuild: bool = False) -> Path:
+    import fcntl
+
     log_path, db_path = memory_paths(root)
     if not force_rebuild and _is_index_current(log_path, db_path):
         return db_path
 
-    # On force_rebuild, build into a sibling temp DB and atomically replace so concurrent
-    # read-only queries never hit a missing DB or stale `-wal`/`-shm` sidecars.
-    target_path = (
-        db_path.with_name(f".index.sqlite.rebuild.{os.getpid()}")
-        if force_rebuild
-        else db_path
-    )
-    if force_rebuild:
-        for p in (
-            target_path,
-            Path(f"{target_path}-wal"),
-            Path(f"{target_path}-shm"),
-        ):
-            p.unlink(missing_ok=True)
-
-    con = sqlite3.connect(str(target_path), timeout=15.0)
+    lock_path = db_path.with_name(".index.lock")
+    lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if not force_rebuild and _is_index_current(log_path, db_path):
+            return db_path
+
+        # On force_rebuild, build into a sibling temp DB and atomically replace under `.index.lock`.
+        target_path = (
+            db_path.with_name(f".index.sqlite.rebuild.{os.getpid()}")
+            if force_rebuild
+            else db_path
+        )
+        if force_rebuild:
+            for p in (
+                target_path,
+                Path(f"{target_path}-wal"),
+                Path(f"{target_path}-shm"),
+            ):
+                p.unlink(missing_ok=True)
+
+        con = sqlite3.connect(str(target_path), timeout=15.0)
         try:
+            try:
+                os.chmod(target_path, 0o600)
+            except OSError:
+                pass
+            con.execute("PRAGMA journal_mode = WAL")
+            con.execute("PRAGMA busy_timeout = 15000")
+
+            # Upgrade schema cleanly (e.g. v1 unicode61 -> v2 porter unicode61) by recreating FTS table.
+            need_upgrade = False
+            try:
+                ver_row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+                if ver_row is None or ver_row[0] != SCHEMA_VERSION:
+                    has_events = con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'"
+                    ).fetchone()
+                    need_upgrade = bool(has_events)
+            except sqlite3.OperationalError:
+                pass
+            if need_upgrade:
+                con.executescript(
+                    "DROP TRIGGER IF EXISTS events_ai; DROP TRIGGER IF EXISTS events_ad; "
+                    "DROP TABLE IF EXISTS events_fts; DROP TABLE IF EXISTS events; DELETE FROM meta;"
+                )
+
+            con.executescript(SCHEMA_SQL)
+            con.execute("BEGIN IMMEDIATE")
+            meta_rows = dict(
+                con.execute("SELECT key, value FROM meta WHERE key IN ('log_offset', 'log_inode')").fetchall()
+            )
+            offset = int(meta_rows.get("log_offset", "0"))
+            prev_inode = meta_rows.get("log_inode")
+            con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
+
+            if not log_path.is_file():
+                # Mark source degraded without silently discarding previously indexed records.
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
+                con.commit()
+            else:
+                st = log_path.stat()
+                size = st.st_size
+                cur_inode = str(st.st_ino)
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'ok')")
+                if size < offset or (prev_inode is not None and prev_inode != cur_inode):
+                    # Stay inside the BEGIN IMMEDIATE transaction (never call executescript here!).
+                    con.execute("DELETE FROM events")
+                    con.execute("INSERT INTO events_fts(events_fts) VALUES('rebuild')")
+                    offset = 0
+
+                if size > offset or prev_inode != cur_inode:
+                    insert_sql = (
+                        "INSERT OR IGNORE INTO events "
+                        "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    )
+                    with log_path.open("rb") as f:
+                        f.seek(offset)
+                        batch: list[tuple[Any, ...]] = []
+                        new_offset = offset
+                        for raw in f:
+                            if not raw.endswith(b"\n"):
+                                break
+                            new_offset += len(raw)
+                            line = raw.decode("utf-8", errors="replace").strip()
+                            if not line:
+                                continue
+                            try:
+                                rec = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if "seq" not in rec or "ts_ms" not in rec:
+                                continue
+                            trust_val = rec.get("trust")
+                            batch.append((
+                                int(rec["seq"]),
+                                int(rec["ts_ms"]),
+                                str(rec.get("iso_utc", "")),
+                                str(rec.get("addr", "")),
+                                str(rec.get("direction", rec.get("dir", ""))),
+                                str(rec.get("kind", "message")),
+                                str(rec.get("sender", "")),
+                                str(trust_val) if trust_val is not None else None,
+                                rec.get("session_id"),
+                                rec.get("model"),
+                                str(rec.get("text", "")),
+                            ))
+                            if len(batch) >= 2000:
+                                con.executemany(insert_sql, batch)
+                                batch.clear()
+                    if batch:
+                        con.executemany(insert_sql, batch)
+                        batch.clear()
+                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)", (str(new_offset),))
+                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)", (cur_inode,))
+                con.commit()
+            if force_rebuild:
+                con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                con.execute("PRAGMA journal_mode = DELETE")
+        finally:
+            con.close()
+
+        if force_rebuild:
+            for sidecar in (Path(f"{target_path}-wal"), Path(f"{target_path}-shm")):
+                sidecar.unlink(missing_ok=True)
             os.chmod(target_path, 0o600)
+            os.replace(target_path, db_path)
+            for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+                old_sidecar.unlink(missing_ok=True)
+        return db_path
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
         except OSError:
             pass
-        con.execute("PRAGMA journal_mode = WAL")
-        con.execute("PRAGMA busy_timeout = 15000")
-
-        # Upgrade schema cleanly (e.g. v1 unicode61 -> v2 porter unicode61) by recreating FTS table.
-        need_upgrade = False
-        try:
-            ver_row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            if ver_row is None or ver_row[0] != SCHEMA_VERSION:
-                has_events = con.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'"
-                ).fetchone()
-                need_upgrade = bool(has_events)
-        except sqlite3.OperationalError:
-            pass
-        if need_upgrade:
-            con.executescript(
-                "DROP TRIGGER IF EXISTS events_ai; DROP TRIGGER IF EXISTS events_ad; "
-                "DROP TABLE IF EXISTS events_fts; DROP TABLE IF EXISTS events; DELETE FROM meta;"
-            )
-
-        con.executescript(SCHEMA_SQL)
-        con.execute("BEGIN IMMEDIATE")
-        row = con.execute("SELECT value FROM meta WHERE key = 'log_offset'").fetchone()
-        offset = int(row[0]) if row else 0
-        con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
-
-        if not log_path.is_file():
-            con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', '0')")
-            con.commit()
-        else:
-            size = log_path.stat().st_size
-            if size < offset:
-                # Stay inside the BEGIN IMMEDIATE transaction (never call executescript here!).
-                con.execute("DELETE FROM events")
-                con.execute("INSERT INTO events_fts(events_fts) VALUES('rebuild')")
-                offset = 0
-
-            if size > offset:
-                insert_sql = (
-                    "INSERT OR IGNORE INTO events "
-                    "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                )
-                with log_path.open("rb") as f:
-                    f.seek(offset)
-                    batch: list[tuple[Any, ...]] = []
-                    new_offset = offset
-                    for raw in f:
-                        if not raw.endswith(b"\n"):
-                            break
-                        new_offset += len(raw)
-                        line = raw.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        try:
-                            rec = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        if "seq" not in rec or "ts_ms" not in rec:
-                            continue
-                        trust_val = rec.get("trust")
-                        batch.append((
-                            int(rec["seq"]),
-                            int(rec["ts_ms"]),
-                            str(rec.get("iso_utc", "")),
-                            str(rec.get("addr", "")),
-                            str(rec.get("direction", rec.get("dir", ""))),
-                            str(rec.get("kind", "message")),
-                            str(rec.get("sender", "")),
-                            str(trust_val) if trust_val is not None else None,
-                            rec.get("session_id"),
-                            rec.get("model"),
-                            str(rec.get("text", "")),
-                        ))
-                        if len(batch) >= 2000:
-                            con.executemany(insert_sql, batch)
-                            batch.clear()
-                if batch:
-                    con.executemany(insert_sql, batch)
-                    batch.clear()
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)", (str(new_offset),))
-            con.commit()
-        if force_rebuild:
-            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            con.execute("PRAGMA journal_mode = DELETE")
-    finally:
-        con.close()
-
-    if force_rebuild:
-        for sidecar in (Path(f"{target_path}-wal"), Path(f"{target_path}-shm")):
-            sidecar.unlink(missing_ok=True)
-        for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
-            old_sidecar.unlink(missing_ok=True)
-        os.chmod(target_path, 0o600)
-        os.replace(target_path, db_path)
-    return db_path
+        os.close(lock_fd)
 
 
 def _quote_fts_token(tok: str) -> str:
@@ -255,6 +288,7 @@ def _run_fts(
     since: str | None,
     until: str | None,
     limit: int,
+    exclude_seq: int | None = None,
 ) -> list[dict[str, Any]]:
     sql = (
         "SELECT e.seq, e.iso_utc, e.addr, e.direction, e.kind, e.sender, e.trust, "
@@ -264,6 +298,9 @@ def _run_fts(
         "WHERE events_fts MATCH ?"
     )
     params: list[object] = [fts_expr]
+    if exclude_seq is not None:
+        sql += " AND e.seq != ?"
+        params.append(exclude_seq)
     if addr:
         sql += " AND e.addr = ?"
         params.append(addr)
@@ -298,6 +335,7 @@ def _run_substring(
     since: str | None,
     until: str | None,
     limit: int,
+    exclude_seq: int | None = None,
 ) -> list[dict[str, Any]]:
     if not tokens:
         return []
@@ -307,6 +345,9 @@ def _run_substring(
         "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 240) AS snippet "
         "FROM events WHERE (" + " OR ".join(conds) + ")"
     )
+    if exclude_seq is not None:
+        sql += " AND seq != ?"
+        params.append(exclude_seq)
     if addr:
         sql += " AND addr = ?"
         params.append(addr)
@@ -364,19 +405,10 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             "usage: cook ctl memory search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K]"
         )
 
-    filters = {"addr": addr, "sender": sender, "trust": trust, "since": since, "until": until, "limit": limit}
     con = open_readonly(db_path)
     try:
-        match_mode = "fts5"
-        try:
-            rows = _run_fts(con, query, **filters)
-        except sqlite3.OperationalError:
-            # Stage 2: quote each whitespace token so punctuated queries (`ORBIT-7741 Alex`) work.
-            match_mode = "fts5_quoted"
-            q_tokens = [_quote_fts_token(t) for t in query.split() if t]
-            rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
-
-        # Detect if Stage 1/2 ONLY matched the currently-being-answered inbound question on COOK_ADDR.
+        # Exclude the currently active inbound question on COOK_ADDR in SQL BEFORE ranking & LIMIT
+        # so `--limit 1` returns the best historical match rather than echoing the active question.
         cur_addr = os.environ.get("COOK_ADDR", "").strip()
         cur_in_seq: int | None = None
         if cur_addr:
@@ -386,33 +418,60 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             ).fetchone()
             if latest_in is not None:
                 cur_in_seq = int(latest_in[0])
-        historical_rows = [r for r in rows if int(r["seq"]) != cur_in_seq]
+
+        filters = {
+            "addr": addr,
+            "sender": sender,
+            "trust": trust,
+            "since": since,
+            "until": until,
+            "limit": limit,
+            "exclude_seq": cur_in_seq,
+        }
+
+        match_mode = "fts5"
+        try:
+            rows = _run_fts(con, query, **filters)
+        except sqlite3.OperationalError:
+            # Stage 2: quote each whitespace token so punctuated queries (`ORBIT-7741 Alex`) work.
+            match_mode = "fts5_quoted"
+            q_tokens = [_quote_fts_token(t) for t in query.split() if t]
+            rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
 
         # Stage 3: if strict AND returned 0 historical hits on a multi-word natural-language query,
         # retry with BM25-ranked OR over non-stop-word tokens!
         content_tokens = [t for t in _TOKEN_RE.findall(query) if t.lower() not in _STOP_WORDS]
-        if not historical_rows and len(content_tokens) >= 2:
+        if not rows and len(content_tokens) >= 2:
             or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
             try:
                 or_rows = _run_fts(con, or_expr, **filters)
-                or_hist = [r for r in or_rows if int(r["seq"]) != cur_in_seq]
-                if or_hist:
-                    rows = or_hist
-                    historical_rows = or_hist
+                if or_rows:
+                    rows = or_rows
                     match_mode = "bm25_or"
             except sqlite3.OperationalError:
                 pass
 
         # Stage 4: substring fallback for partial codes/IDs not split by FTS tokenization.
-        if not historical_rows:
+        if not rows:
             sub_tokens = content_tokens or [t for t in query.split() if len(t) >= 2]
-            sub_rows = [r for r in _run_substring(con, sub_tokens[:6], **filters) if int(r["seq"]) != cur_in_seq]
+            sub_rows = _run_substring(con, sub_tokens[:6], **filters)
             if sub_rows:
                 rows = sub_rows
                 match_mode = "substring"
-        elif cur_in_seq is not None and len(rows) > len(historical_rows):
-            # Prefer historical matches over echoing the user's current in-flight question.
-            rows = historical_rows
+
+        # If nothing historical matched and we excluded the active inbound event, fall back to
+        # unfiltered search so explicit self-inspection queries still work.
+        if not rows and cur_in_seq is not None:
+            unfiltered = dict(filters)
+            unfiltered["exclude_seq"] = None
+            try:
+                rows = _run_fts(con, query, **unfiltered)
+            except sqlite3.OperationalError:
+                q_tokens = [_quote_fts_token(t) for t in query.split() if t]
+                rows = _run_fts(con, " ".join(q_tokens), **unfiltered) if q_tokens else []
+
+        source_row = con.execute("SELECT value FROM meta WHERE key = 'source_status'").fetchone()
+        degraded = bool(source_row and source_row[0] != "ok")
 
         if context > 0 and rows:
             for row in rows[:10]:
@@ -433,7 +492,11 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
                 ).fetchall()
                 row["context"] = [dict(c) for c in (*before_rows, *after_rows)]
 
-        return {"query": query, "match_mode": match_mode, "count": len(rows), "matches": rows}
+        out: dict[str, Any] = {"query": query, "match_mode": match_mode, "count": len(rows), "matches": rows}
+        if degraded:
+            out["degraded"] = True
+            out["source_status"] = str(source_row[0])
+        return out
     finally:
         con.close()
 

@@ -782,6 +782,9 @@ struct OutputSpool {
     written_bytes: usize,
     total_seen_bytes: usize,
     hit_ceiling: bool,
+    /// Rolling final `INLINE_TAIL_BYTES` ring maintained after `hit_ceiling` so true stream tails
+    /// past 32 MiB (e.g. final checksums/errors) are still surfaced honestly alongside captured range.
+    ceiling_tail: std::collections::VecDeque<u8>,
     closed: bool,
 }
 
@@ -795,8 +798,27 @@ impl OutputSpool {
             written_bytes: 0,
             total_seen_bytes: 0,
             hit_ceiling: false,
+            ceiling_tail: std::collections::VecDeque::new(),
             closed: false,
         }
+    }
+
+    fn push_ceiling_tail(&mut self, bytes: &[u8]) {
+        if bytes.len() >= INLINE_TAIL_BYTES {
+            self.ceiling_tail.clear();
+            self.ceiling_tail
+                .extend(&bytes[bytes.len() - INLINE_TAIL_BYTES..]);
+            return;
+        }
+        let overflow = self
+            .ceiling_tail
+            .len()
+            .saturating_add(bytes.len())
+            .saturating_sub(INLINE_TAIL_BYTES);
+        if overflow > 0 {
+            self.ceiling_tail.drain(..overflow);
+        }
+        self.ceiling_tail.extend(bytes);
     }
 
     fn write_chunk(&mut self, bytes: &[u8]) {
@@ -805,6 +827,7 @@ impl OutputSpool {
         }
         self.total_seen_bytes = self.total_seen_bytes.saturating_add(bytes.len());
         if self.hit_ceiling {
+            self.push_ceiling_tail(bytes);
             return;
         }
         if self.file.is_none() && self.in_mem.len() + bytes.len() <= INLINE_OUTPUT_CAP_BYTES {
@@ -835,6 +858,7 @@ impl OutputSpool {
             let room = SPOOL_MAX_BYTES.saturating_sub(self.written_bytes);
             if room == 0 {
                 self.hit_ceiling = true;
+                self.push_ceiling_tail(bytes);
                 return;
             }
             let take = bytes.len().min(room);
@@ -843,6 +867,7 @@ impl OutputSpool {
             }
             if take < bytes.len() {
                 self.hit_ceiling = true;
+                self.push_ceiling_tail(&bytes[take..]);
             }
         } else {
             // Fallback if disk spool creation failed: keep bounded in-RAM prefix.
@@ -870,23 +895,28 @@ impl OutputSpool {
         let n_head = read_at_exact_up_to(&mut f, 0, &mut head_bytes);
         head_bytes.truncate(n_head);
 
-        let tail_len =
-            (INLINE_TAIL_BYTES as u64).min(file_len.saturating_sub(head_len as u64)) as usize;
-        let mut tail_bytes = vec![0u8; tail_len];
-        if tail_len > 0 {
-            let tail_start = file_len.saturating_sub(tail_len as u64);
-            let n_tail = read_at_exact_up_to(&mut f, tail_start, &mut tail_bytes);
-            tail_bytes.truncate(n_tail);
-        }
+        let tail_bytes: Vec<u8> = if self.hit_ceiling && !self.ceiling_tail.is_empty() {
+            self.ceiling_tail.iter().copied().collect()
+        } else {
+            let tail_len =
+                (INLINE_TAIL_BYTES as u64).min(file_len.saturating_sub(head_len as u64)) as usize;
+            let mut buf = vec![0u8; tail_len];
+            if tail_len > 0 {
+                let tail_start = file_len.saturating_sub(tail_len as u64);
+                let n_tail = read_at_exact_up_to(&mut f, tail_start, &mut buf);
+                buf.truncate(n_tail);
+            }
+            buf
+        };
         drop(f);
 
         let head = String::from_utf8_lossy(snap_utf8_head(&head_bytes));
         let tail = String::from_utf8_lossy(snap_utf8_tail(&tail_bytes));
         let path_note = match &self.file_path {
             Some(p) if self.hit_ceiling => format!(
-                "omitted middle of {} total bytes; first {} bytes captured at {} (hit {} MiB spool cap)",
-                self.total_seen_bytes,
+                "captured_bytes={} of total_bytes={} at {} (hit {} MiB spool cap; true final tail shown below)",
                 self.written_bytes,
+                self.total_seen_bytes,
                 p.display(),
                 SPOOL_MAX_BYTES / (1024 * 1024)
             ),

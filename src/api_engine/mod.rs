@@ -21,7 +21,7 @@ use crate::store::{next_id, sanitize_endpoint_url, Layout};
 use serde_json::{json, Value};
 use session::SessionStore;
 use std::fmt;
-use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use turn::{run_unified_turn, TurnRuntime};
@@ -287,19 +287,41 @@ impl ApiConfig {
     }
 }
 
+/// Per-`(endpoint, model)` auto-negotiated API capability flags so a downgrade on one model
+/// (e.g. a text-only heartbeat override) never disables vision/effort on another model.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ModelCaps {
+    pub(super) stream_options: bool,
+    pub(super) active_reasoning: bool,
+    pub(super) vision: bool,
+    pub(super) max_completion_tokens: bool,
+    pub(super) effort: bool,
+    pub(super) adaptive_thinking: bool,
+    pub(super) anthropic_max_tokens_fallback: bool,
+    pub(super) tool_choice_none: bool,
+}
+
+impl Default for ModelCaps {
+    fn default() -> Self {
+        Self {
+            stream_options: true,
+            active_reasoning: true,
+            vision: true,
+            max_completion_tokens: false,
+            effort: true,
+            adaptive_thinking: true,
+            anthropic_max_tokens_fallback: false,
+            tool_choice_none: true,
+        }
+    }
+}
+
 /// In-process Rust direct-API engine implementing [`Engine`].
 pub struct ApiEngine {
     cfg: ApiConfig,
     http: ureq::Agent,
     store: SessionStore,
-    stream_options_supported: AtomicBool,
-    send_active_reasoning: AtomicBool,
-    vision_supported: AtomicBool,
-    use_max_completion_tokens: AtomicBool,
-    effort_supported: AtomicBool,
-    adaptive_thinking_supported: AtomicBool,
-    anthropic_max_tokens_fallback: AtomicBool,
-    tool_choice_none_supported: AtomicBool,
+    caps_by_model: Mutex<std::collections::HashMap<(String, String), ModelCaps>>,
 }
 
 impl fmt::Debug for ApiEngine {
@@ -337,14 +359,7 @@ impl ApiEngine {
             cfg,
             http,
             store,
-            stream_options_supported: AtomicBool::new(true),
-            send_active_reasoning: AtomicBool::new(true),
-            vision_supported: AtomicBool::new(true),
-            use_max_completion_tokens: AtomicBool::new(false),
-            effort_supported: AtomicBool::new(true),
-            adaptive_thinking_supported: AtomicBool::new(true),
-            anthropic_max_tokens_fallback: AtomicBool::new(false),
-            tool_choice_none_supported: AtomicBool::new(true),
+            caps_by_model: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -431,14 +446,7 @@ impl Engine for ApiEngine {
             cfg: turn_cfg,
             http: &self.http,
             store: &self.store,
-            stream_options_supported: &self.stream_options_supported,
-            send_active_reasoning: &self.send_active_reasoning,
-            vision_supported: &self.vision_supported,
-            use_max_completion_tokens: &self.use_max_completion_tokens,
-            effort_supported: &self.effort_supported,
-            adaptive_thinking_supported: &self.adaptive_thinking_supported,
-            anthropic_max_tokens_fallback: &self.anthropic_max_tokens_fallback,
-            tool_choice_none_supported: &self.tool_choice_none_supported,
+            caps_by_model: &self.caps_by_model,
         };
         let run_res = run_unified_turn(&rt, &session_id, &mut session, active_turn_start, req);
         if ephemeral {
@@ -513,6 +521,7 @@ mod tests {
     use session::{repair_unpaired_tool_calls, trim_history_low_water, SessionUsage};
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
     use tools::{execute_one_tool, try_parse_pure_ctl_command, ToolContext};
     use wire::{
         build_request_body, with_anthropic_cache_breakpoint, RequestOptions, StepUsage,

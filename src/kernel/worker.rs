@@ -1259,7 +1259,14 @@ impl KernelCore {
                 LogDirection::In => rec.sender.as_str(),
                 LogDirection::Out => "agent",
             };
-            let line = format!("- [{} | {role}]: {excerpt}", rec.iso_utc);
+            let trust_suffix = rec
+                .trust
+                .map(|t| format!(" ({})", t.as_str()))
+                .unwrap_or_default();
+            let line = format!(
+                "- [seq {} | {} | {role}{trust_suffix}]: {excerpt}",
+                rec.seq, rec.iso_utc
+            );
             let line_chars = line.chars().count();
             if !formatted.is_empty() && total_chars + line_chars > MAX_CONTINUITY_TOTAL_CHARS {
                 break;

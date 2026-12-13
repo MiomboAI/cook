@@ -211,7 +211,7 @@ struct ToolSpec {
 const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         name: "bash",
-        description: "Run a bash -c command in the workspace (stateless cwd per call; also runs `cook ctl`). Multiple calls run in parallel. Detach long background jobs with `nohup CMD > LOG 2>&1 </dev/null &`.",
+        description: "Run a bash -c command in the workspace (stateless cwd per call; also runs `cook ctl`). Multiple calls run in parallel.",
         parameters: || {
             json!({
                 "type": "object",

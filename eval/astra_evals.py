@@ -1537,8 +1537,15 @@ def bet5_memory_limit_1_excludes_active_in_sql(_cook_bin: Path) -> CheckResult:
         ]
         evlog.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
         db_path = mctl.sync_index(root)
-        res = mctl.cmd_search(db_path, ["alpha protocol", "--limit", "1", "--addr", "sim:dm:D1"])
-        # Note: in baseline, SQL LIMIT 1 grabs seq=2 (latest/highest rank), then Python excludes latest seq=2 leaving 0 results!
+        old_addr = os.environ.get("COOK_ADDR")
+        os.environ["COOK_ADDR"] = "sim:dm:D1"
+        try:
+            res = mctl.cmd_search(db_path, ["alpha protocol", "--limit", "1", "--addr", "sim:dm:D1"])
+        finally:
+            if old_addr is None:
+                os.environ.pop("COOK_ADDR", None)
+            else:
+                os.environ["COOK_ADDR"] = old_addr
         hits = res.get("matches", res.get("results", [])) if isinstance(res, dict) else []
         ok = len(hits) == 1 and hits[0].get("seq") == 1
         return CheckResult(5, "B5_memory_limit_1_excludes_active_in_sql", ok, f"hits={hits}")
@@ -1683,9 +1690,9 @@ def bet5_capability_downgrade_scoped_per_model(cook_bin: Path) -> CheckResult:
 
 def bet5_prompt_subtraction_check(_cook_bin: Path) -> CheckResult:
     """Subtractions #1 & #2: verify removed coaching imperatives & nohup recipe."""
-    prompt_src = (REPO_ROOT / "src/kernel/prompt.rs").read_text(encoding="utf-8")
-    turn_src = (REPO_ROOT / "src/api_engine/turn.rs").read_text(encoding="utf-8")
-    wire_src = (REPO_ROOT / "src/api_engine/wire.rs").read_text(encoding="utf-8")
+    prompt_src = (REPO_ROOT / "src/kernel/prompt.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    turn_src = (REPO_ROOT / "src/api_engine/turn.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    wire_src = (REPO_ROOT / "src/api_engine/wire.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
     no_re_derive = "Do NOT re-derive from scratch" not in turn_src
     no_nohup_recipe = "nohup" not in wire_src
     no_blanket_internet = "live internet access" not in prompt_src
@@ -1696,6 +1703,134 @@ def bet5_prompt_subtraction_check(_cook_bin: Path) -> CheckResult:
         ok,
         f"no_re_derive={no_re_derive} no_nohup_recipe={no_nohup_recipe} no_blanket_internet={no_blanket_internet}",
     )
+
+
+def bet5_multi_image_retry_preserves_session_images(cook_bin: Path) -> CheckResult:
+    """Section 3.3: Multi-image HTTP 400 retry must evict on a request copy without destroying stored session images."""
+    import struct
+    import zlib
+
+    def make_png() -> bytes:
+        def chunk(tag: bytes, data: bytes) -> bytes:
+            crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+        ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
+        raw = b"".join(b"\x00" + b"\xff\x00\x00" * 2 for _ in range(2))
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+    retry_had_one_image = [False]
+    call_num = [0]
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        n = call_num[0]
+        call_num[0] += 1
+        raw = json.dumps(body.get("messages", []))
+        if n == 0:
+            send_openai_tool_call(
+                h,
+                [
+                    ("v0", "view_image", {"path": "a.png"}),
+                    ("v1", "view_image", {"path": "b.png"}),
+                ],
+            )
+        elif n == 1:
+            send_http_error(h, 400, '{"error":{"message":"Invalid request parameters: too many images"}}')
+        else:
+            retry_had_one_image[0] = raw.count("data:image/png;base64,") == 1
+            send_openai_text(h, "IMAGE_RETRY_OK")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b5-img-") as td:
+            root = make_instance(
+                Path(td),
+                {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"},
+            )
+            (root / "workspace" / "a.png").write_bytes(make_png())
+            (root / "workspace" / "b.png").write_bytes(make_png())
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-img-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "compare a.png and b.png",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                finals = wait_outbox_finals(root, "sim", 1, timeout_s=8.0)
+                time.sleep(0.15)
+            finally:
+                stop_kernel(proc)
+            sess_files = sorted((root / "state/sessions").glob("*.json"))
+            stored_img_count = 0
+            if sess_files:
+                stored_img_count = sess_files[0].read_text(encoding="utf-8").count("data:image/png;base64,")
+            ok = bool(finals) and retry_had_one_image[0] and stored_img_count == 2
+            return CheckResult(
+                5,
+                "B5_multi_image_retry_preserves_session_images",
+                ok,
+                f"retry_had_one_image={retry_had_one_image[0]} stored_img_count={stored_img_count}",
+            )
+    finally:
+        srv.stop()
+
+
+def bet5_post_tool_ctx_pct_immediate(cook_bin: Path) -> CheckResult:
+    """Section 3.3: Budget ctx % must include newly returned tool output instead of lagging by one step."""
+    seen_ctx_tag = [False]
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        raw = json.dumps(body.get("messages", []))
+        if idx == 0:
+            # Emit ~6,800 chars against COOK_MAX_HISTORY_CHARS=10000 -> immediately >= 65% ctx!
+            send_openai_tool_call(h, [("c_big", "bash", {"command": "python3 -c 'print(\"X\" * 6800)'"})])
+        else:
+            seen_ctx_tag[0] = "ctx " in raw and "[budget:" in raw
+            send_openai_text(h, "CTX_OBSERVED")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b5-ctx-") as td:
+            root = make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "m",
+                    "COOK_MAX_HISTORY_CHARS": "10000",
+                },
+            )
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-ctx-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "emit big output",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                finals = wait_outbox_finals(root, "sim", 1, timeout_s=8.0)
+                ok = bool(finals) and seen_ctx_tag[0]
+                return CheckResult(5, "B5_post_tool_ctx_pct_immediate", ok, f"seen_ctx_tag={seen_ctx_tag[0]}")
+            finally:
+                stop_kernel(proc)
+    finally:
+        srv.stop()
 
 
 ALL_CHECKS: list[Callable[[Path], CheckResult]] = [
@@ -1737,6 +1872,8 @@ ALL_CHECKS: list[Callable[[Path], CheckResult]] = [
     bet5_rollover_ignores_rejected_reset_and_keeps_trust_seq,
     bet5_capability_downgrade_scoped_per_model,
     bet5_prompt_subtraction_check,
+    bet5_multi_image_retry_preserves_session_images,
+    bet5_post_tool_ctx_pct_immediate,
 ]
 
 

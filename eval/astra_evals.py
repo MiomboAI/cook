@@ -1273,7 +1273,7 @@ def bet4_no_notify_worker_never_leaks_to_random_dm(_cook_bin: Path) -> CheckResu
             json.dumps({"addr": "slack:dm:D_UNRELATED", "updated_ms": int(time.time() * 1000)}),
             encoding="utf-8",
         )
-        # Create a crashed worker with explicit notify_addr = None (--no-notify)
+        # Create a dead worker whose status was still running and had explicit notify_addr=None (--no-notify)
         wdir = root / "state/workers/silent-job"
         wdir.mkdir(parents=True, exist_ok=True)
         (wdir / "meta.json").write_text(
@@ -1281,18 +1281,18 @@ def bet4_no_notify_worker_never_leaks_to_random_dm(_cook_bin: Path) -> CheckResu
                 {
                     "name": "silent-job",
                     "engine": "codex",
-                    "status": "crashed",
-                    "exit_code": 1,
+                    "status": "running",
+                    "pid": 99999999,
                     "notify_addr": None,
                     "no_notify": True,
                     "started_ms": int(time.time() * 1000) - 5000,
-                    "finished_ms": int(time.time() * 1000) - 1000,
                 }
             ),
             encoding="utf-8",
         )
         (wdir / "output.log").write_text("SECRET_LOG_TAIL_CRASH\n", encoding="utf-8")
-        old = os.environ.get("COOK_ROOT")
+        old_root = os.environ.get("COOK_ROOT")
+        old_hb = os.environ.pop("COOK_HEARTBEAT_ADDR", None)
         os.environ["COOK_ROOT"] = str(root)
         try:
             hb.evaluate_once(root, force_checklist=True)
@@ -1301,30 +1301,223 @@ def bet4_no_notify_worker_never_leaks_to_random_dm(_cook_bin: Path) -> CheckResu
             ok = not leaked
             return CheckResult(4, "B4_no_notify_worker_no_wrong_addr_leak", ok, f"leaked_to_unrelated_dm={leaked} inbox_count={len(inbox_events)}")
         finally:
-            if old is None:
+            if old_root is None:
                 os.environ.pop("COOK_ROOT", None)
             else:
-                os.environ["COOK_ROOT"] = old
+                os.environ["COOK_ROOT"] = old_root
+            if old_hb is not None:
+                os.environ["COOK_HEARTBEAT_ADDR"] = old_hb
 
 
 def bet4_probe_hash_detects_change_past_3000_chars(_cook_bin: Path) -> CheckResult:
-    """M3: Heartbeat probe hash must detect changes past the first 3,000 characters."""
+    """M3: Heartbeat probe hash must detect changes past the first 3,000 characters while keeping unchanged probes at 0 signals."""
     hb = load_py_module(REPO_ROOT / "plugins/heartbeat/ctl", "_eval_hb_ctl_b4p")
     with tempfile.TemporaryDirectory(prefix="cook-b4-probe-") as td:
         root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k", "COOK_HEARTBEAT_ADDR": "sim:dm:D1"})
         pfile = root / "payload.txt"
         prefix = "A" * 4000 + "\n"
         pfile.write_text(prefix + "STATE_V1\n", encoding="utf-8")
-        (root / "HEARTBEAT.md").write_text(f"- `cat {pfile}`\n", encoding="utf-8")
-        hb.evaluate_once(root, force_checklist=True)
-        st1 = hb.load_state(root)
-        sig1 = st1.get("last_checklist_hash")
-        pfile.write_text(prefix + "STATE_V2\n", encoding="utf-8")
-        hb.evaluate_once(root, force_checklist=True)
-        st2 = hb.load_state(root)
-        sig2 = st2.get("last_checklist_hash")
-        ok = bool(sig1) and bool(sig2) and sig1 != sig2
-        return CheckResult(4, "B4_probe_hash_detects_change_past_3000_chars", ok, f"sig1={str(sig1)[:16]} sig2={str(sig2)[:16]}")
+        (root / "HEARTBEAT.md").write_text(f"- [ ] Check tail `watch: cat {pfile}`\n", encoding="utf-8")
+        old_hb = os.environ.get("COOK_HEARTBEAT_ADDR")
+        os.environ["COOK_HEARTBEAT_ADDR"] = "sim:dm:D1"
+        try:
+            r1 = hb.evaluate_once(root, now=10_000)
+            st1 = hb.load_state(root)
+            p1 = next(iter((st1.get("probes") or {}).values()), {})
+            sig1 = p1.get("last_hash")
+            # Unchanged tick -> 0 signals!
+            r_same = hb.evaluate_once(root, now=20_000)
+            zero_on_same = len(r_same.get("emitted") or []) == 0
+            # Change past byte 4,000 -> MUST detect and emit probe signal!
+            pfile.write_text(prefix + "STATE_V2\n", encoding="utf-8")
+            r2 = hb.evaluate_once(root, now=400_000)
+            st2 = hb.load_state(root)
+            p2 = next(iter((st2.get("probes") or {}).values()), {})
+            sig2 = p2.get("last_hash")
+            emitted_change = any(e.get("reason") == "heartbeat_probe" for e in (r2.get("emitted") or []))
+            ok = bool(sig1) and bool(sig2) and sig1 != sig2 and zero_on_same and emitted_change
+            return CheckResult(
+                4,
+                "B4_probe_hash_detects_change_past_3000_chars",
+                ok,
+                f"sig1={sig1} sig2={sig2} zero_on_same={zero_on_same} emitted_change={emitted_change}",
+            )
+        finally:
+            if old_hb is None:
+                os.environ.pop("COOK_HEARTBEAT_ADDR", None)
+            else:
+                os.environ["COOK_HEARTBEAT_ADDR"] = old_hb
+
+
+def bet4_unified_worker_state_and_preview(cook_bin: Path) -> CheckResult:
+    """H4 / Sub #4: Stale dead-PID worker reports unified non-running state across Rust status, workers list, and Slack cards; preview works without spawning."""
+    slack_dir = str(REPO_ROOT / "plugins/comms/slack")
+    lib_dir = str(REPO_ROOT / "plugins/lib")
+    for d in (slack_dir, lib_dir):
+        if d not in sys.path:
+            sys.path.insert(0, d)
+    wcards = load_py_module(REPO_ROOT / "plugins/comms/slack/worker_cards.py", "_eval_wcards_b4")
+    with tempfile.TemporaryDirectory(prefix="cook-b4-state-") as td:
+        root = make_instance(
+            Path(td),
+            {"COOK_ENGINE": "openai", "COOK_MODEL": "modelA", "COOK_EFFORT": "high", "COOK_API_KEY": "k", "COOK_API_URL": "http://127.0.0.1:1/v1"},
+        )
+        wdir = root / "state/workers/stale-w"
+        wdir.mkdir(parents=True, exist_ok=True)
+        (wdir / "meta.json").write_text(
+            json.dumps({
+                "name": "stale-w",
+                "engine": "shell",
+                "status": "running",
+                "pid": 99999999,
+                "notify_addr": "slack:dm:D1",
+                "started_ms": int(time.time() * 1000) - 10_000,
+            }),
+            encoding="utf-8",
+        )
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/root"),
+            "COOK_ROOT": str(root),
+            "COOK_PLUGINS_DIR": str(REPO_ROOT / "plugins"),
+        }
+        st_res = subprocess.run([str(cook_bin), "ctl", "status"], cwd=str(root), env=env, text=True, capture_output=True)
+        st_json = _parse_check_json(st_res)
+        rust_running = (st_json.get("workers") or {}).get("running")
+        ls_res = subprocess.run([str(cook_bin), "ctl", "workers", "list"], cwd=str(root), env=env, text=True, capture_output=True)
+        ls_json = _parse_check_json(ls_res)
+        py_state = (ls_json.get("workers") or [{}])[0].get("state")
+        snaps = wcards.scan_slack_workers(root)
+        card_state = snaps["stale-w"].state if "stale-w" in snaps else None
+
+        pv_res = subprocess.run(
+            [str(cook_bin), "ctl", "workers", "preview", "openai", "--model", "m-prev", "--effort", "low"],
+            cwd=str(root),
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        pv_json = _parse_check_json(pv_res)
+        preview_ok = pv_res.returncode == 0 and pv_json.get("engine") == "openai" and pv_json.get("model") == "m-prev" and pv_json.get("effort") == "low"
+        ok = rust_running == 0 and py_state == "exited" and card_state == "exited" and preview_ok
+        return CheckResult(
+            4,
+            "B4_unified_worker_state_and_preview",
+            ok,
+            f"rust_running={rust_running} py_state={py_state} card_state={card_state} preview_ok={preview_ok}",
+        )
+
+
+def bet4_single_owner_completion_claim(_cook_bin: Path) -> CheckResult:
+    """H4: Atomic single-owner completion claim prevents double notifications & heartbeat recovers unnotified completed workers."""
+    wctl = load_py_module(REPO_ROOT / "plugins/workers/ctl", "_eval_wctl_claim_b4")
+    hb = load_py_module(REPO_ROOT / "plugins/heartbeat/ctl", "_eval_hb_claim_b4")
+    with tempfile.TemporaryDirectory(prefix="cook-b4-claim-") as td:
+        root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k"})
+        # 1) Worker completed on disk (runner crashed before pushing notify) -> heartbeat recovers ONCE!
+        wdir = root / "state/workers/unnotified-w"
+        wdir.mkdir(parents=True, exist_ok=True)
+        (wdir / "meta.json").write_text(
+            json.dumps({
+                "name": "unnotified-w",
+                "engine": "shell",
+                "status": "completed",
+                "exit_code": 0,
+                "pid": 99999999,
+                "notify_addr": "sim:dm:D1",
+                "no_notify": False,
+                "started_ms": 1000,
+                "finished_ms": 2000,
+                "duration_ms": 1000,
+            }),
+            encoding="utf-8",
+        )
+        (wdir / "result.json").write_text(json.dumps({"response": "RECOVERED_RESULT_OK"}), encoding="utf-8")
+        hb.evaluate_once(root, now=5000)
+        hb.evaluate_once(root, now=10000)  # second tick must NOT duplicate!
+        inbox = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "state/inbox").glob("*.json")]
+        rec_count = sum(1 for e in inbox if "unnotified-w" in str(e.get("text", "")))
+        # 2) Atomic claim helper rejects second claimant
+        has_claim = hasattr(wctl, "claim_worker_completion")
+        claim_once = False
+        if has_claim:
+            w2 = root / "state/workers/race-w"
+            w2.mkdir(parents=True, exist_ok=True)
+            (w2 / "meta.json").write_text(json.dumps({"name": "race-w", "status": "completed"}), encoding="utf-8")
+            c1 = wctl.claim_worker_completion(w2, "wait")
+            c2 = wctl.claim_worker_completion(w2, "notify")
+            claim_once = (c1 is True) and (c2 is False)
+        ok = rec_count == 1 and has_claim and claim_once
+        return CheckResult(
+            4,
+            "B4_single_owner_completion_claim_and_recovery",
+            ok,
+            f"rec_count={rec_count} has_claim={has_claim} claim_once={claim_once}",
+        )
+
+
+def bet4_runtime_introspection_subagent_and_heartbeat(cook_bin: Path) -> CheckResult:
+    """Section 3.2: [Runtime] reflects SUBAGENT_MODEL/EFFORT without SUBAGENT_ENGINE AND heartbeat model/effort overrides."""
+    seen_systems: list[tuple[str, str]] = []
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        msgs = body.get("messages", [])
+        sys_txt = next((m.get("content", "") for m in msgs if m.get("role") == "system"), "")
+        seen_systems.append((str(body.get("model", "")), str(sys_txt)))
+        send_openai_text(h, "NO_UPDATE")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b4-rt-") as td:
+            root = make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "main-model",
+                    "COOK_EFFORT": "high",
+                    "SUBAGENT_MODEL": "sub-model",
+                    "SUBAGENT_EFFORT": "low",
+                    "COOK_HEARTBEAT_MODEL": "hb-model",
+                    "COOK_HEARTBEAT_EFFORT": "low",
+                },
+            )
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-hb-rt",
+                        "addr": "sim:dm:D1",
+                        "kind": "signal",
+                        "sender": "heartbeat",
+                        "text": "check status",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                deadline = time.monotonic() + 5.0
+                while len(seen_systems) < 1 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                time.sleep(0.1)
+                if not seen_systems:
+                    return CheckResult(4, "B4_runtime_introspection_accurate", False, "no model call")
+                req_model, sys_txt = seen_systems[0]
+                has_sub = "sub-model" in sys_txt
+                has_hb_model = "model=hb-model" in sys_txt
+                has_hb_effort = "effort=low" in sys_txt
+                ok = req_model == "hb-model" and has_sub and has_hb_model and has_hb_effort
+                return CheckResult(
+                    4,
+                    "B4_runtime_introspection_accurate",
+                    ok,
+                    f"req_model={req_model} has_sub={has_sub} has_hb_model={has_hb_model} has_hb_effort={has_hb_effort}",
+                )
+            finally:
+                stop_kernel(proc)
+    finally:
+        srv.stop()
 
 
 # =============================================================================
@@ -1536,6 +1729,9 @@ ALL_CHECKS: list[Callable[[Path], CheckResult]] = [
     bet4_native_worker_boot_env_fresh,
     bet4_no_notify_worker_never_leaks_to_random_dm,
     bet4_probe_hash_detects_change_past_3000_chars,
+    bet4_unified_worker_state_and_preview,
+    bet4_single_owner_completion_claim,
+    bet4_runtime_introspection_subagent_and_heartbeat,
     # Bet 5
     bet5_memory_limit_1_excludes_active_in_sql,
     bet5_rollover_ignores_rejected_reset_and_keeps_trust_seq,

@@ -40,11 +40,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from cook_plugin import (
     cook_root,
     atomic_write_json,
+    claim_worker_completion,
     ensure_private_dir,
     is_pid_alive,
     load_env,
     now_ms,
     push_signal,
+    reconcile_worker_state,
 )
 
 DEFAULT_TICK_SECS = 30
@@ -243,10 +245,12 @@ def _format_worker_tail_block(entry: Path, name: str) -> str:
     )
 
 
-def _run_probe(root: Path, cmd: str) -> tuple[int, str]:
+def _run_probe_hashed(root: Path, cmd: str) -> tuple[int, str, str, int]:
+    """Run a probe and compute SHA-256 over the FULL stdout+stderr stream in O(1) memory while capping preview."""
+    import selectors
     import subprocess
 
-    proc: subprocess.Popen[str] | None = None
+    proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(
             ["sh", "-c", cmd],
@@ -254,11 +258,55 @@ def _run_probe(root: Path, cmd: str) -> tuple[int, str]:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
             start_new_session=True,
         )
-        out, _ = proc.communicate(timeout=PROBE_TIMEOUT_SECS)
-        return proc.returncode or 0, (out or "").strip()[:3000]
+        hasher = hashlib.sha256()
+        preview_chunks: list[bytes] = []
+        preview_cap = 12 * 1024
+        preview_len = 0
+        total_bytes = 0
+        deadline = time.monotonic() + PROBE_TIMEOUT_SECS
+        assert proc.stdout is not None
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        try:
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise subprocess.TimeoutExpired(cmd, PROBE_TIMEOUT_SECS)
+                ready = sel.select(timeout=min(0.2, rem))
+                if ready:
+                    chunk = os.read(proc.stdout.fileno(), 8192)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    hasher.update(chunk)
+                    if preview_len < preview_cap:
+                        take = chunk[: preview_cap - preview_len]
+                        preview_chunks.append(take)
+                        preview_len += len(take)
+                elif proc.poll() is not None:
+                    while True:
+                        chunk = os.read(proc.stdout.fileno(), 8192)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        hasher.update(chunk)
+                        if preview_len < preview_cap:
+                            take = chunk[: preview_cap - preview_len]
+                            preview_chunks.append(take)
+                            preview_len += len(take)
+                    break
+        finally:
+            sel.close()
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        rc = proc.wait(timeout=max(0.5, deadline - time.monotonic())) or 0
+        preview = b"".join(preview_chunks).decode("utf-8", errors="replace").strip()[:3000]
+        full_digest = hashlib.sha256(f"{rc}\n{hasher.hexdigest()}".encode("utf-8")).hexdigest()[:16]
+        return rc, preview, full_digest, total_bytes
     except subprocess.TimeoutExpired:
         if proc is not None:
             try:
@@ -266,12 +314,19 @@ def _run_probe(root: Path, cmd: str) -> tuple[int, str]:
             except ProcessLookupError:
                 pass
             try:
-                proc.communicate(timeout=2)
+                proc.wait(timeout=2)
             except Exception:
                 pass
-        return 124, f"(probe timed out after {PROBE_TIMEOUT_SECS}s)"
+        msg = f"(probe timed out after {PROBE_TIMEOUT_SECS}s)"
+        return 124, msg, hashlib.sha256(f"124\n{msg}".encode("utf-8")).hexdigest()[:16], len(msg)
     except OSError as exc:
-        return 127, f"(probe failed: {exc})"
+        msg = f"(probe failed: {exc})"
+        return 127, msg, hashlib.sha256(f"127\n{msg}".encode("utf-8")).hexdigest()[:16], len(msg)
+
+
+def _run_probe(root: Path, cmd: str) -> tuple[int, str]:
+    rc, preview, _digest, _total = _run_probe_hashed(root, cmd)
+    return rc, preview
 
 
 def status_snapshot(root: Path, *, now: int | None = None, now_dt: datetime | None = None) -> dict[str, Any]:
@@ -363,6 +418,9 @@ def _evaluate_once_locked(
     tracked: dict[str, Any] = state.get("workers", {})
     seen_names: set[str] = set()
 
+    explicit_hb_addr = os.environ.get("COOK_HEARTBEAT_ADDR", "").strip()
+    local_alerts: list[dict[str, Any]] = list(state.get("local_alerts") or [])[-40:]
+
     # 1) Diff-gated worker watchdog (0 LLM calls while workers are progressing or finished).
     workers_dir = root / "state" / "workers"
     if workers_dir.is_dir():
@@ -375,22 +433,66 @@ def _evaluate_once_locked(
             except Exception:
                 continue
             name = str(meta.get("name") or entry.name)
-            status = str(meta.get("status") or "")
-            if status in ("completed", "failed", "killed") or (entry / "killed").exists():
+            rec = reconcile_worker_state(entry, meta, now_epoch_ms=ts, idle_threshold_secs=None)
+            state_name = rec["state"]
+            pid = rec["pid"]
+
+            # Never route a `--no-notify` or explicitly `notify_addr: null` worker to unrelated chats!
+            explicitly_silent = bool(meta.get("no_notify")) or (
+                "notify_addr" in meta and meta.get("notify_addr") is None
+            )
+            if explicitly_silent:
+                target_addr = ""
+            else:
+                raw_target = str(meta.get("notify_addr") or "").strip()
+                target_addr = raw_target or explicit_hb_addr
+
+            if state_name == "killed":
                 continue
-            pid = meta.get("pid")
-            if pid is None and (entry / "spawn.json").is_file():
-                try:
-                    pid = json.loads((entry / "spawn.json").read_text(encoding="utf-8")).get("pid")
-                except Exception:
-                    pass
-            target_addr = str(meta.get("notify_addr") or default_addr or "").strip()
+
+            # Recover unnotified completed/failed workers (e.g. runner crashed right after finalizing
+            # meta.json before pushing the completion signal) using the single-owner completion lock.
+            if state_name in ("completed", "failed"):
+                if (
+                    target_addr
+                    and not meta.get("completion_claimed_by")
+                    and not (entry / "notify_consumed").exists()
+                    and not dry_run
+                    and claim_worker_completion(entry, "heartbeat")
+                ):
+                    rpath = entry / "result.json"
+                    preview = ""
+                    if rpath.is_file():
+                        try:
+                            preview = str(json.loads(rpath.read_text(encoding="utf-8")).get("response") or "")
+                        except Exception:
+                            preview = ""
+                    if not preview and state_name == "failed":
+                        preview = str(meta.get("error") or "(no error output)")
+                    preview = preview.strip()[:1500]
+                    dur_s = float(meta.get("duration_ms") or 0) / 1000.0
+                    emitted.append({"reason": "worker_completion_recovered", "worker": name, "addr": target_addr})
+                    push_signal(
+                        root,
+                        target_addr,
+                        f"hb-done-{name}-{ts}",
+                        f"worker:{name}",
+                        "\n".join([
+                            f"Worker `{name}` ({meta.get('engine')}, model={meta.get('served_model') or 'default'}) {state_name} "
+                            f"in {dur_s:.1f}s (exit={meta.get('exit_code')}, session_id={meta.get('session_id') or 'none'}).",
+                            f"Full output: `cook ctl workers read {name}`",
+                            "",
+                            preview or "(empty output)",
+                        ]),
+                        ts_ms=ts,
+                    )
+                continue
+
             prev = tracked.get(name)
 
-            if not is_pid_alive(pid):
-                # Worker died unexpectedly without finalizing meta.json (e.g. OOM/SIGKILL) —
-                # catch both previously-tracked workers and fast crashes before the first tick.
-                if pid is not None and status in ("running", "blocked", "starting"):
+            if state_name == "exited":
+                # Worker died unexpectedly without finalizing meta.json (e.g. OOM/SIGKILL).
+                if pid is not None:
                     seen_names.add(name)
                     if prev is None:
                         prev = {
@@ -402,27 +504,36 @@ def _evaluate_once_locked(
                             "crashed_notified": False,
                         }
                         tracked[name] = prev
-                    if not prev.get("crashed_notified") and target_addr:
+                    if not prev.get("crashed_notified"):
                         prev["status"] = "exited"
                         prev["crashed_notified"] = True
-                        emitted.append({"reason": "worker_crashed", "worker": name, "addr": target_addr})
-                        if not dry_run:
-                            tail_block = _format_worker_tail_block(entry, name)
-                            push_signal(
-                                root,
-                                target_addr,
-                                f"hb-crash-{name}-{ts}",
-                                "heartbeat",
-                                (
-                                    f"Heartbeat watchdog: worker `{name}` ({meta.get('engine')}) exited unexpectedly "
-                                    f"without finalizing (last status={status}, pid={pid}).\n"
-                                    f"{tail_block}\n"
-                                    f"Unexpected worker crashes require attention — report the worker name and failure concisely (do not reply NO_UPDATE)."
-                                ),
-                                ts_ms=ts,
-                            )
+                        if target_addr:
+                            emitted.append({"reason": "worker_crashed", "worker": name, "addr": target_addr})
+                            if not dry_run:
+                                tail_block = _format_worker_tail_block(entry, name)
+                                push_signal(
+                                    root,
+                                    target_addr,
+                                    f"hb-crash-{name}-{ts}",
+                                    "heartbeat",
+                                    (
+                                        f"Heartbeat watchdog: worker `{name}` ({meta.get('engine')}) exited unexpectedly "
+                                        f"without finalizing (last status={meta.get('status')}, pid={pid}).\n"
+                                        f"{tail_block}\n"
+                                        f"Unexpected worker crashes require attention — report the worker name and failure concisely (do not reply NO_UPDATE)."
+                                    ),
+                                    ts_ms=ts,
+                                )
+                        else:
+                            local_alerts.append({
+                                "ts_ms": ts,
+                                "reason": "worker_crashed",
+                                "worker": name,
+                                "suppressed_reason": "no_notify" if explicitly_silent else "no_explicit_addr",
+                            })
                 continue
 
+            status = state_name
             seen_names.add(name)
             log_path = entry / "output.log"
             try:
@@ -444,23 +555,32 @@ def _evaluate_once_locked(
                     continue
 
             prev["status"] = status
-            if status == "blocked" and not prev.get("blocked_notified") and target_addr:
+            already_blocked_notified = bool(prev.get("blocked_notified")) or bool(meta.get("blocked_notified_ms"))
+            if status == "blocked" and not already_blocked_notified:
                 prev["blocked_notified"] = True
-                emitted.append({"reason": "worker_blocked", "worker": name, "addr": target_addr})
-                if not dry_run:
-                    tail_block = _format_worker_tail_block(entry, name)
-                    push_signal(
-                        root,
-                        target_addr,
-                        f"hb-blk-{name}-{ts}",
-                        "heartbeat",
-                        (
-                            f"Heartbeat watchdog: worker `{name}` is blocked awaiting input.\n"
-                            f"{tail_block}\n"
-                            f"Unblock with `cook ctl workers send {name} ...` if clearly safe, otherwise notify the user concisely (do not reply NO_UPDATE)."
-                        ),
-                        ts_ms=ts,
-                    )
+                if target_addr:
+                    emitted.append({"reason": "worker_blocked", "worker": name, "addr": target_addr})
+                    if not dry_run:
+                        tail_block = _format_worker_tail_block(entry, name)
+                        push_signal(
+                            root,
+                            target_addr,
+                            f"hb-blk-{name}-{ts}",
+                            "heartbeat",
+                            (
+                                f"Heartbeat watchdog: worker `{name}` is blocked awaiting input.\n"
+                                f"{tail_block}\n"
+                                f"Unblock with `cook ctl workers send {name} ...` if clearly safe, otherwise notify the user concisely (do not reply NO_UPDATE)."
+                            ),
+                            ts_ms=ts,
+                        )
+                else:
+                    local_alerts.append({
+                        "ts_ms": ts,
+                        "reason": "worker_blocked",
+                        "worker": name,
+                        "suppressed_reason": "no_notify" if explicitly_silent else "no_explicit_addr",
+                    })
                 continue
 
             if status == "running" and target_addr:
@@ -496,6 +616,8 @@ def _evaluate_once_locked(
     for stale in [k for k in tracked if k not in seen_names]:
         tracked.pop(stale, None)
     state["workers"] = tracked
+    if local_alerts:
+        state["local_alerts"] = local_alerts[-40:]
 
     # 2) Zero-LLM probes (`when:` / `watch:`) + optional prose items in HEARTBEAT.md.
     hb_file = root / "HEARTBEAT.md"
@@ -520,8 +642,9 @@ def _evaluate_once_locked(
             for p in probes:
                 key, kind, cmd = p["key"], p["kind"], p["cmd"]
                 seen_keys.add(key)
-                rc, out = _run_probe(root, cmd)
-                digest = hashlib.sha256(f"{rc}\n{out}".encode("utf-8")).hexdigest()[:16]
+                rc, out, digest, total_bytes = _run_probe_hashed(root, cmd)
+                if total_bytes > len(out.encode("utf-8")) + 64:
+                    out = f"{out}\n…({total_bytes} total bytes hashed; preview capped at 3000 chars)"
                 prev_p = probe_state.get(key)
                 prev_alert_ms = int((prev_p or {}).get("last_alert_ms") or 0)
                 in_cooldown = (

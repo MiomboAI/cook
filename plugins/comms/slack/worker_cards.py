@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from cook_plugin import is_pid_alive
+from cook_plugin import is_pid_alive, reconcile_worker_state
 from slack_lib import SlackApiError, build_plan_block, parse_slack_addr
 
 WORKER_SPAWN_GRACE_MS = 5_000
@@ -61,7 +61,7 @@ _DROP_BATCH_ERRORS = frozenset({
     "is_archived",
     "restricted_action",
 })
-_TERMINAL_STATES = frozenset({"completed", "failed", "killed", "crashed"})
+_TERMINAL_STATES = frozenset({"completed", "failed", "killed", "exited"})
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ class WorkerSnapshot:
     notify_addr: str
     engine: str
     model: str
-    state: str  # running | blocked | completed | failed | killed | crashed
+    state: str  # running | blocked | completed | failed | killed | exited
     last_activity: str
     step_count: int
     started_ms: int
@@ -155,19 +155,9 @@ def scan_slack_workers(root: Path, *, now_ms: int | None = None) -> dict[str, Wo
         name = str(meta.get("name") or wdir.name).strip()
         if not name:
             continue
-        raw_status = str(meta.get("status") or "").strip().lower()
-        if (wdir / "killed").exists() or raw_status == "killed":
-            state = "killed"
-        elif raw_status in ("completed", "failed"):
-            state = raw_status
-        elif raw_status in ("running", "blocked", "starting"):
-            if not _is_worker_alive(wdir, meta, now_epoch_ms):
-                state = "crashed"
-            elif raw_status == "blocked":
-                state = "blocked"
-            else:
-                state = "running"
-        else:
+        rec = reconcile_worker_state(wdir, meta, now_epoch_ms=now_epoch_ms, idle_threshold_secs=None)
+        state = rec["state"]
+        if state not in ("running", "blocked", "completed", "failed", "killed", "exited"):
             continue
 
         engine = str(meta.get("engine") or "worker").strip() or "worker"
@@ -231,7 +221,7 @@ def _format_worker_row(w: WorkerSnapshot, now_epoch_ms: int) -> dict[str, str]:
     elif w.state == "killed":
         el = _format_elapsed(elapsed_ms, quantize=False)
         parts.append(f"cancelled ({el})" if el else "cancelled")
-    elif w.state == "crashed":
+    elif w.state == "exited":
         parts.append("exited unexpectedly")
     else:  # failed
         el = _format_elapsed(elapsed_ms, quantize=False)
@@ -265,7 +255,7 @@ def build_worker_card_payload(
     done = sum(1 for w in ordered if w.state == "completed")
     running = sum(1 for w in ordered if w.state == "running")
     blocked = sum(1 for w in ordered if w.state == "blocked")
-    errored = sum(1 for w in ordered if w.state in ("failed", "killed", "crashed"))
+    errored = sum(1 for w in ordered if w.state in ("failed", "killed", "exited"))
 
     noun = "Sub-agent" if total == 1 else "Sub-agents"
     if running == 0 and blocked == 0:
@@ -302,7 +292,7 @@ def build_worker_card_payload(
         "completed": "✅",
         "killed": "🛑",
         "failed": "❌",
-        "crashed": "❌",
+        "exited": "❌",
     }
     lines = [f"*{title}*"]
     for r in rows:

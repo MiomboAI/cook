@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from cook_plugin import is_pid_alive
+from cook_plugin import is_pid_alive, reconcile_worker_state
 from slack_lib import SlackApiError, parse_slack_addr
 
 PHASE_THINKING = "thinking"
@@ -166,29 +166,13 @@ def count_running_workers_by_addr(root: Path, *, now_ms: int | None = None) -> d
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if not isinstance(meta, dict) or meta.get("status") != "running":
+        if not isinstance(meta, dict):
             continue
         addr = meta.get("notify_addr")
         if not isinstance(addr, str) or not addr.startswith("slack:"):
             continue
-        pid = meta.get("pid")
-        alive = False
-        if isinstance(pid, int) and pid > 0:
-            alive = is_pid_alive(pid)
-        else:
-            spawn_path = wdir / "spawn.json"
-            try:
-                spawn = json.loads(spawn_path.read_text(encoding="utf-8"))
-                spid = spawn.get("pid") if isinstance(spawn, dict) else None
-                if isinstance(spid, int) and spid > 0:
-                    alive = is_pid_alive(spid)
-            except Exception:
-                pass
-            if not alive:
-                started_ms = meta.get("started_ms")
-                if isinstance(started_ms, (int, float)) and (now_epoch_ms - int(started_ms)) < WORKER_SPAWN_GRACE_MS:
-                    alive = True
-        if alive:
+        rec = reconcile_worker_state(wdir, meta, now_epoch_ms=now_epoch_ms, idle_threshold_secs=None)
+        if rec["state"] == "running" and rec["alive"]:
             counts[addr] = counts.get(addr, 0) + 1
     return counts
 

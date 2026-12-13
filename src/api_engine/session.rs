@@ -407,10 +407,10 @@ impl SessionStore {
             .ok()?;
         let ts = now_ms();
         for msg in archived {
-            if let Ok(line) = serde_json::to_string(&json!({ "archived_ms": ts, "message": msg })) {
-                let _ = writeln!(file, "{line}");
-            }
+            let line = serde_json::to_string(&json!({ "archived_ms": ts, "message": msg })).ok()?;
+            writeln!(file, "{line}").ok()?;
         }
+        file.sync_data().ok()?;
         Some(path)
     }
 

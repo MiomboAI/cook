@@ -97,7 +97,7 @@ def ensure_private_dir(path: Path) -> None:
         pass
 
 
-def atomic_write_bytes(path: Path, payload: bytes) -> None:
+def atomic_write_bytes(path: Path, payload: bytes, *, sync_dir: bool = False) -> None:
     """Write raw bytes atomically with mode 0600 inside a 0700 parent directory."""
     global _SEQ
     ensure_private_dir(path.parent)
@@ -116,6 +116,15 @@ def atomic_write_bytes(path: Path, payload: bytes) -> None:
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
+        if sync_dir:
+            try:
+                dfd = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
     except Exception:
         try:
             tmp.unlink(missing_ok=True)
@@ -129,10 +138,10 @@ def atomic_write_text(path: Path, text: str) -> None:
     atomic_write_bytes(path, text.encode("utf-8"))
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
+def atomic_write_json(path: Path, data: Any, *, sync_dir: bool = False) -> None:
     """Write JSON atomically with mode 0600 inside a 0700 parent directory."""
     payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    atomic_write_bytes(path, payload)
+    atomic_write_bytes(path, payload, sync_dir=sync_dir)
 
 
 def is_pid_alive(pid: int | None) -> bool:
@@ -169,7 +178,7 @@ def push_inbox(root: Path, event: dict[str, Any]) -> Path:
     event["id"] = raw_id
     stem = "".join(c for c in raw_id if c.isalnum() or c in "-_")[:48]
     path = inbox / f"{ts_ms:013d}-{pid}-{_SEQ:06d}-{stem}.json"
-    atomic_write_json(path, event)
+    atomic_write_json(path, event, sync_dir=True)
     return path
 
 

@@ -766,17 +766,15 @@ def bet2_board_draft_never_wakes_peer(_cook_bin: Path) -> CheckResult:
     with tempfile.TemporaryDirectory(prefix="cook-b2-board-") as td:
         store = blib.LocalBoardStore(Path(td))
         # Agent A streams a draft mentioning @peer_b
-        res_post = store.dispatch("post", {"channel": "general", "sender": "agent_a", "text": "Draft thinking @peer_b ...", "draft": True})
-        msg = res_post.get("message", {})
+        msg = store.dispatch("post", {"channel": "general", "sender": "agent_a", "text": "Draft thinking @peer_b ...", "draft": True})
         mid = msg.get("id")
         if msg.get("draft") is not True:
             return CheckResult(2, "B2_board_draft_never_wakes_peer", False, f"post lacks draft=True support: {msg}")
-        cfg_b = {"me": "peer_b", "channels": ["*"], "owners": [], "leads": [], "peers": ["*"], "max_hops": 6}
+        cfg_b = {"name": "peer_b", "channels": {"*": "mention"}, "owners": [], "leads": [], "peers": ["*"], "max_hops": 6}
         # Draft must NOT route to peer_b!
         woke_on_draft = blib.route_inbound(cfg_b, msg) is not None
         # Finalize the draft -> MUST route to peer_b with final text!
-        res_edit = store.dispatch("edit", {"id": mid, "sender": "agent_a", "text": "Final answer for @peer_b", "draft": False})
-        final_msg = res_edit.get("message", {})
+        final_msg = store.dispatch("edit", {"id": mid, "sender": "agent_a", "text": "Final answer for @peer_b", "draft": False})
         routed_final = blib.route_inbound(cfg_b, final_msg)
         sees_final = routed_final is not None and routed_final.get("text") == "Final answer for @peer_b"
         ok = (not woke_on_draft) and sees_final

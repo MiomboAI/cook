@@ -15,8 +15,8 @@ use crate::engine::Engine;
 use crate::error::Result;
 use crate::store::{
     build_path_with_shim, create_private_dirs, host_name, now_ms, replace_symlink_atomic,
-    write_json_atomic, DirWatcher, EventLog, InboxSpool, Layout, OutboxSpool, ThreadStore,
-    TimerStore,
+    write_json_atomic, DirWatcher, EventLog, FileLock, InboxSpool, Layout, OutboxSpool,
+    ThreadStore, TimerStore,
 };
 use serde_json::json;
 use std::fs;
@@ -69,6 +69,7 @@ pub fn run_kernel_with_fallback(
     stop: Arc<AtomicBool>,
 ) -> Result<KernelExit> {
     layout.ensure_dirs()?;
+    let _kernel_lock = FileLock::try_acquire(&layout.kernel_lock_path())?;
     let _ = fs::remove_file(layout.reload_path());
     let started_ms = now_ms();
     let current_exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cook"));

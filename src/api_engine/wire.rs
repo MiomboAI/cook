@@ -1129,7 +1129,7 @@ fn read_openai_response(
             let (input, parse_error) = parse_tool_json_args(&raw_args);
             ToolCall {
                 id: if id.is_empty() {
-                    format!("call_{idx}")
+                    format!("call_{}_{idx}", crate::store::next_seq())
                 } else {
                     id
                 },

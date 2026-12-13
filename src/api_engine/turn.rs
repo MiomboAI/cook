@@ -541,8 +541,9 @@ impl TurnRuntime<'_> {
     /// lossless `.archive.jsonl` archival. Returns `true` if any messages were trimmed or compacted.
     fn enforce_context_budget(&self, state: &mut TurnState<'_>, max_chars: usize) -> bool {
         let archive_hint = self.store.archive_path(state.session_id);
+        let mut staged = state.session.messages.clone();
         let trim = trim_history_low_water(
-            &mut state.session.messages,
+            &mut staged,
             max_chars,
             self.cfg.protocol,
             Some(archive_hint.as_path()),
@@ -553,6 +554,15 @@ impl TurnRuntime<'_> {
         let archive_path = self
             .store
             .archive_messages(state.session_id, &trim.archived);
+        if !trim.archived.is_empty() && archive_path.is_none() {
+            // Archival write/sync failed — preserve unmutated history rather than promising an unarchived copy.
+            eprintln!(
+                "api_engine: skipping context trim because archive append failed for {}",
+                state.session_id
+            );
+            return false;
+        }
+        state.session.messages = staged;
         if trim.front_dropped > 0 {
             state.active_turn_start = state
                 .active_turn_start

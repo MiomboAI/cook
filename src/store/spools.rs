@@ -287,13 +287,30 @@ impl ThreadStore {
         }
     }
 
-    /// Persist `record` atomically.
+    /// Persist `record` atomically under a brief cross-process thread lock.
     ///
     /// # Errors
     ///
     /// Returns an error if writing fails.
     pub fn save(&self, record: &ThreadRecord) -> Result<()> {
+        let _lock = crate::store::FileLock::acquire(&self.dir.join(".lock"))?;
         write_json_atomic(&self.path_for(&record.addr), record)
+    }
+
+    /// Save `record` only if the current on-disk revision still matches `expected_rev`.
+    /// Returns `Ok(true)` if saved or `Ok(false)` if another operation bumped the revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if locking, reading, or writing fails.
+    pub fn save_if_revision(&self, record: &ThreadRecord, expected_rev: u64) -> Result<bool> {
+        let _lock = crate::store::FileLock::acquire(&self.dir.join(".lock"))?;
+        let cur_rev = self.load(&record.addr)?.map_or(0, |r| r.revision);
+        if cur_rev != expected_rev {
+            return Ok(false);
+        }
+        write_json_atomic(&self.path_for(&record.addr), record)?;
+        Ok(true)
     }
 
     /// Drop the engine session for `addr` so its next turn starts a fresh conversation
@@ -304,19 +321,23 @@ impl ThreadStore {
     ///
     /// Returns an error if the existing record cannot be read or the new one cannot be written.
     pub fn reset_session(&self, addr: &Address) -> Result<Option<String>> {
+        let _lock = crate::store::FileLock::acquire(&self.dir.join(".lock"))?;
         let prev = self.load(addr)?;
         let previous_sid = prev.as_ref().and_then(|r| r.session_id.clone());
         let next_rev = prev.as_ref().map_or(1, |r| r.revision.saturating_add(1));
-        self.save(&ThreadRecord {
-            addr: addr.clone(),
-            session_id: None,
-            last_model: prev.as_ref().and_then(|r| r.last_model.clone()),
-            updated_ms: now_ms(),
-            usage: None,
-            revision: next_rev,
-            engine: prev.and_then(|r| r.engine),
-            prompt_hash: None,
-        })?;
+        write_json_atomic(
+            &self.path_for(addr),
+            &ThreadRecord {
+                addr: addr.clone(),
+                session_id: None,
+                last_model: prev.as_ref().and_then(|r| r.last_model.clone()),
+                updated_ms: now_ms(),
+                usage: None,
+                revision: next_rev,
+                engine: prev.and_then(|r| r.engine),
+                prompt_hash: None,
+            },
+        )?;
         Ok(previous_sid)
     }
 
@@ -627,7 +648,14 @@ impl TimerStore {
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.ends_with(&suffix))
             {
-                return Ok(fs::remove_file(path).is_ok());
+                return match fs::remove_file(path) {
+                    Ok(()) => Ok(true),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+                    Err(err) => Err(Error::io(
+                        format!("cancelling timer {}", path.display()),
+                        err,
+                    )),
+                };
             }
         }
         for path in files {
@@ -638,7 +666,14 @@ impl TimerStore {
                 continue;
             };
             if entry.id == id {
-                return Ok(fs::remove_file(&path).is_ok());
+                return match fs::remove_file(&path) {
+                    Ok(()) => Ok(true),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+                    Err(err) => Err(Error::io(
+                        format!("cancelling timer {}", path.display()),
+                        err,
+                    )),
+                };
             }
         }
         Ok(false)
@@ -687,6 +722,9 @@ pub struct MemoryRecord {
     /// Optional locally verified sender trust tier (`owner` > `lead` > `peer` > `external`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<TrustTier>,
+    /// Optional causal inbound event ID that triggered this record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
     /// Engine session ID active for this turn, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -708,6 +746,8 @@ struct BorrowedMemoryRecord<'a> {
     sender: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     trust: Option<TrustTier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -741,6 +781,8 @@ pub struct NewMemoryEntry<'a> {
     pub sender: &'a str,
     /// Optional locally verified sender trust tier.
     pub trust: Option<TrustTier>,
+    /// Optional causal inbound event ID.
+    pub event_id: Option<&'a str>,
     /// Active engine session ID, if known.
     pub session_id: Option<&'a str>,
     /// Model name reported by the engine, if known.
@@ -832,6 +874,7 @@ impl EventLog {
             kind: entry.kind,
             sender: entry.sender,
             trust: entry.trust,
+            event_id: entry.event_id,
             session_id: entry.session_id,
             model: entry.model,
             text: entry.text,

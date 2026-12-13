@@ -787,9 +787,11 @@ struct OutputSpool {
     written_bytes: usize,
     total_seen_bytes: usize,
     hit_ceiling: bool,
-    /// Rolling final `INLINE_TAIL_BYTES` ring maintained after `hit_ceiling` so true stream tails
-    /// past 32 MiB (e.g. final checksums/errors) are still surfaced honestly alongside captured range.
-    ceiling_tail: std::collections::VecDeque<u8>,
+    /// Rolling final `INLINE_TAIL_BYTES` ring maintained across the entire stream once output
+    /// exceeds `INLINE_OUTPUT_CAP_BYTES`, preserving exact unbroken stream tails across the
+    /// 32 MiB spool ceiling boundary AND when disk spool creation fails.
+    tail_ring: std::collections::VecDeque<u8>,
+    tail_active: bool,
     closed: bool,
 }
 
@@ -803,27 +805,41 @@ impl OutputSpool {
             written_bytes: 0,
             total_seen_bytes: 0,
             hit_ceiling: false,
-            ceiling_tail: std::collections::VecDeque::new(),
+            tail_ring: std::collections::VecDeque::new(),
+            tail_active: false,
             closed: false,
         }
     }
 
-    fn push_ceiling_tail(&mut self, bytes: &[u8]) {
+    fn push_tail_ring(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
         if bytes.len() >= INLINE_TAIL_BYTES {
-            self.ceiling_tail.clear();
-            self.ceiling_tail
+            self.tail_ring.clear();
+            self.tail_ring
                 .extend(&bytes[bytes.len() - INLINE_TAIL_BYTES..]);
             return;
         }
         let overflow = self
-            .ceiling_tail
+            .tail_ring
             .len()
             .saturating_add(bytes.len())
             .saturating_sub(INLINE_TAIL_BYTES);
         if overflow > 0 {
-            self.ceiling_tail.drain(..overflow);
+            self.tail_ring.drain(..overflow);
         }
-        self.ceiling_tail.extend(bytes);
+        self.tail_ring.extend(bytes);
+    }
+
+    fn activate_tail_ring_from_in_mem(&mut self) {
+        if self.tail_active {
+            return;
+        }
+        self.tail_active = true;
+        let start = self.in_mem.len().saturating_sub(INLINE_TAIL_BYTES);
+        self.tail_ring.clear();
+        self.tail_ring.extend(&self.in_mem[start..]);
     }
 
     fn write_chunk(&mut self, bytes: &[u8]) {
@@ -832,7 +848,7 @@ impl OutputSpool {
         }
         self.total_seen_bytes = self.total_seen_bytes.saturating_add(bytes.len());
         if self.hit_ceiling {
-            self.push_ceiling_tail(bytes);
+            self.push_tail_ring(bytes);
             return;
         }
         if self.file.is_none() && self.in_mem.len() + bytes.len() <= INLINE_OUTPUT_CAP_BYTES {
@@ -840,6 +856,9 @@ impl OutputSpool {
             self.written_bytes = self.in_mem.len();
             return;
         }
+        // Output exceeds inline cap: start rolling tail capture from buffered prefix so boundary
+        // straddles at 32 MiB and failed disk spools both preserve the unbroken final 12 KiB.
+        self.activate_tail_ring_from_in_mem();
         // Promote to a private `0600` spool file once output exceeds inline cap.
         if self.file.is_none() && create_private_dirs(&self.sessions_dir).is_ok() {
             let path = self.sessions_dir.join(format!("{}.out", next_id("cmd")));
@@ -859,11 +878,11 @@ impl OutputSpool {
                 }
             }
         }
+        self.push_tail_ring(bytes);
         if let Some(ref mut f) = self.file {
             let room = SPOOL_MAX_BYTES.saturating_sub(self.written_bytes);
             if room == 0 {
                 self.hit_ceiling = true;
-                self.push_ceiling_tail(bytes);
                 return;
             }
             let take = bytes.len().min(room);
@@ -872,11 +891,11 @@ impl OutputSpool {
             }
             if take < bytes.len() {
                 self.hit_ceiling = true;
-                self.push_ceiling_tail(&bytes[take..]);
             }
         } else {
-            // Fallback if disk spool creation failed: keep bounded in-RAM prefix.
-            let room = INLINE_OUTPUT_CAP_BYTES.saturating_sub(self.in_mem.len());
+            // Fallback if disk spool creation failed: keep bounded in-RAM head prefix;
+            // `tail_ring` continues capturing the true final bytes across the rest of the stream.
+            let room = INLINE_HEAD_BYTES.saturating_sub(self.in_mem.len());
             if room > 0 {
                 let take = bytes.len().min(room);
                 self.in_mem.extend_from_slice(&bytes[..take]);
@@ -887,11 +906,27 @@ impl OutputSpool {
     }
 
     /// Close the sink, release any open spool FD, and format captured output for the model:
-    /// verbatim if ≤ inline cap, otherwise UTF-8-aligned true head + true tail from the spool file.
+    /// verbatim if ≤ inline cap, otherwise UTF-8-aligned true head + true final tail.
     fn render_for_model(&mut self) -> String {
         self.closed = true;
         let Some(mut f) = self.file.take() else {
-            return String::from_utf8_lossy(&self.in_mem).into_owned();
+            if self.total_seen_bytes <= self.in_mem.len() {
+                return String::from_utf8_lossy(&self.in_mem).into_owned();
+            }
+            let head_end = self.in_mem.len().min(INLINE_HEAD_BYTES);
+            let head = String::from_utf8_lossy(snap_utf8_head(&self.in_mem[..head_end]));
+            let max_tail = self.total_seen_bytes.saturating_sub(head_end);
+            let raw_tail: Vec<u8> = self.tail_ring.iter().copied().collect();
+            let tail_slice = if raw_tail.len() > max_tail {
+                &raw_tail[raw_tail.len() - max_tail..]
+            } else {
+                &raw_tail
+            };
+            let tail = String::from_utf8_lossy(snap_utf8_tail(tail_slice));
+            return format!(
+                "{head}\n…(truncated {} bytes; disk spool unavailable; true final tail shown below)…\n{tail}",
+                self.total_seen_bytes
+            );
         };
         let _ = f.flush();
         let file_len = self.written_bytes as u64;
@@ -900,8 +935,14 @@ impl OutputSpool {
         let n_head = read_at_exact_up_to(&mut f, 0, &mut head_bytes);
         head_bytes.truncate(n_head);
 
-        let tail_bytes: Vec<u8> = if self.hit_ceiling && !self.ceiling_tail.is_empty() {
-            self.ceiling_tail.iter().copied().collect()
+        let max_tail = self.total_seen_bytes.saturating_sub(head_len);
+        let tail_bytes: Vec<u8> = if self.tail_active && !self.tail_ring.is_empty() {
+            let raw: Vec<u8> = self.tail_ring.iter().copied().collect();
+            if raw.len() > max_tail {
+                raw[raw.len() - max_tail..].to_vec()
+            } else {
+                raw
+            }
         } else {
             let tail_len =
                 (INLINE_TAIL_BYTES as u64).min(file_len.saturating_sub(head_len as u64)) as usize;

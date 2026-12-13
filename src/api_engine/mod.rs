@@ -332,12 +332,16 @@ impl Default for ModelCaps {
     }
 }
 
+/// Per-`(endpoint, model)` capability cache carrying a TTL timestamp for each learned downgrade.
+pub(super) type ModelCapsCache =
+    Mutex<std::collections::HashMap<(String, String), (ModelCaps, Instant)>>;
+
 /// In-process Rust direct-API engine implementing [`Engine`].
 pub struct ApiEngine {
     cfg: ApiConfig,
     http: ureq::Agent,
     store: SessionStore,
-    caps_by_model: Mutex<std::collections::HashMap<(String, String), ModelCaps>>,
+    caps_by_model: ModelCapsCache,
 }
 
 impl fmt::Debug for ApiEngine {
@@ -969,6 +973,66 @@ mod tests {
             "process-group timeout hung waiting for grandchild: {dt:?}"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repair_unpaired_tool_calls_scopes_per_step_on_reused_ids() {
+        let mut oai = vec![
+            json!({ "role": "user", "content": "turn 1" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "bash", "arguments": "{}" } }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "ok1" }),
+            json!({ "role": "assistant", "content": "done1" }),
+            json!({ "role": "user", "content": "turn 2" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "bash", "arguments": "{}" } }]
+            }),
+        ];
+        assert_eq!(repair_unpaired_tool_calls(&mut oai, ApiProtocol::OpenAi), 1);
+        assert_eq!(oai.last().and_then(|m| m["role"].as_str()), Some("tool"));
+        assert_eq!(
+            oai.last().and_then(|m| m["tool_call_id"].as_str()),
+            Some("call_1")
+        );
+
+        let mut anth = vec![
+            json!({ "role": "user", "content": [{ "type": "text", "text": "t1" }] }),
+            json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "u1", "name": "bash", "input": {} }] }),
+            json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "u1", "content": "ok" }] }),
+            json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "u1", "name": "bash", "input": {} }] }),
+        ];
+        assert_eq!(
+            repair_unpaired_tool_calls(&mut anth, ApiProtocol::Anthropic),
+            1
+        );
+        assert_eq!(anth.len(), 5);
+        assert_eq!(anth[4]["role"].as_str(), Some("user"));
+        assert_eq!(anth[4]["content"][0]["tool_use_id"].as_str(), Some("u1"));
+    }
+
+    #[test]
+    fn session_save_checkpoint_writes_disk_before_cache() {
+        let dir =
+            std::env::temp_dir().join(format!("cook-test-ckpt-diskfirst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let blocked = dir.join("not-a-dir");
+        fs::write(&blocked, "blocker").expect("blocker");
+        let store = SessionStore::new(blocked);
+        let sess = session::StoredSession {
+            system: Some("sys".into()),
+            messages: vec![json!({ "role": "user", "content": "hi" })],
+            ..Default::default()
+        };
+        store.save_checkpoint("s1", &sess);
+        // Disk write failed, so cache MUST NOT hold stale in-memory state.
+        assert!(!store.has_system_prompt("s1"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

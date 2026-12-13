@@ -9,7 +9,7 @@ Applies MemoryTax (arXiv:2610.29823) and "The Bitter Lesson for Agent Memory":
 - L0 (`memory.md`) is an optional tiny agent-owned hot cache citing L2 `seq` IDs.
 
 Subcommands:
-  search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K]
+  search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K] [--include-active]
   read [--from S --to E | <seq> [to] | --around S [--window W] | --tail N] [--addr A]
   sessions [--limit N] [--since ISO]
   sql "<SELECT ...>"
@@ -30,7 +30,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from cook_plugin import cook_root, ensure_private_dir
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -120,7 +120,7 @@ def _is_index_current(log_path: Path, db_path: Path) -> bool:
             con.close()
         return (
             rows.get("schema_version") == SCHEMA_VERSION
-            and rows.get("source_status", "ok") == "ok"
+            and rows.get("source_status", "ok") in ("ok", "degraded_collision")
             and rows.get("log_inode") == log_inode
             and int(rows.get("log_offset", "-1")) == log_size
         )
@@ -140,6 +140,19 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         if not force_rebuild and _is_index_current(log_path, db_path):
+            return db_path
+
+        # Protect existing indexed records if a forced rebuild is invoked while events.jsonl is missing.
+        if force_rebuild and not log_path.is_file() and db_path.is_file():
+            con = sqlite3.connect(str(db_path), timeout=15.0)
+            try:
+                con.execute("PRAGMA busy_timeout = 15000")
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'missing')")
+                con.commit()
+            finally:
+                con.close()
             return db_path
 
         # On force_rebuild, build into a sibling temp DB and atomically replace under `.index.lock`.
@@ -185,26 +198,36 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
             con.executescript(SCHEMA_SQL)
             con.execute("BEGIN IMMEDIATE")
             meta_rows = dict(
-                con.execute("SELECT key, value FROM meta WHERE key IN ('log_offset', 'log_inode')").fetchall()
+                con.execute(
+                    "SELECT key, value FROM meta WHERE key IN ('log_offset', 'log_inode', 'seq_collisions')"
+                ).fetchall()
             )
             offset = int(meta_rows.get("log_offset", "0"))
             prev_inode = meta_rows.get("log_inode")
+            seq_collisions = int(meta_rows.get("seq_collisions", "0"))
             con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
 
             if not log_path.is_file():
                 # Mark source degraded without silently discarding previously indexed records.
                 con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'missing')")
                 con.commit()
             else:
                 st = log_path.stat()
                 size = st.st_size
                 cur_inode = str(st.st_ino)
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'ok')")
-                if size < offset or (prev_inode is not None and prev_inode != cur_inode):
+                # Rebuild whenever log shrank, inode changed, OR an upgraded pre-v4 index had
+                # `offset > 0` without a recorded `log_inode` (unknown log generation).
+                if (
+                    size < offset
+                    or (prev_inode is None and offset > 0)
+                    or (prev_inode is not None and prev_inode != cur_inode)
+                ):
                     # Stay inside the BEGIN IMMEDIATE transaction (never call executescript here!).
                     con.execute("DELETE FROM events")
                     con.execute("INSERT INTO events_fts(events_fts) VALUES('rebuild')")
                     offset = 0
+                    seq_collisions = 0
 
                 if size > offset or prev_inode != cur_inode:
                     insert_sql = (
@@ -212,6 +235,36 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                         "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     )
+
+                    def _flush_batch(rows_batch: list[tuple[Any, ...]]) -> int:
+                        if not rows_batch:
+                            return 0
+                        cur = con.executemany(insert_sql, rows_batch)
+                        if cur.rowcount == len(rows_batch):
+                            return 0
+                        # At least one row conflicted on `seq`: distinguish idempotent duplicates
+                        # from true sequence collisions carrying a different payload.
+                        collisions = 0
+                        seen_in_batch: dict[int, tuple[Any, ...]] = {}
+                        for row in rows_batch:
+                            seq_val = int(row[0])
+                            sig = (int(row[1]), str(row[3]), str(row[4]), str(row[10]))
+                            prev_batch_sig = seen_in_batch.get(seq_val)
+                            if prev_batch_sig is not None:
+                                if prev_batch_sig != sig:
+                                    collisions += 1
+                                continue
+                            seen_in_batch[seq_val] = sig
+                            existing = con.execute(
+                                "SELECT ts_ms, addr, direction, text FROM events WHERE seq = ?",
+                                (seq_val,),
+                            ).fetchone()
+                            if existing is not None:
+                                existing_sig = (int(existing[0]), str(existing[1]), str(existing[2]), str(existing[3]))
+                                if existing_sig != sig:
+                                    collisions += 1
+                        return collisions
+
                     with log_path.open("rb") as f:
                         f.seek(offset)
                         batch: list[tuple[Any, ...]] = []
@@ -244,13 +297,18 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                                 str(rec.get("text", "")),
                             ))
                             if len(batch) >= 2000:
-                                con.executemany(insert_sql, batch)
+                                seq_collisions += _flush_batch(batch)
                                 batch.clear()
                     if batch:
-                        con.executemany(insert_sql, batch)
+                        seq_collisions += _flush_batch(batch)
                         batch.clear()
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)", (str(new_offset),))
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)", (cur_inode,))
+
+                status_val = "degraded_collision" if seq_collisions > 0 else "ok"
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', ?)", (str(seq_collisions),))
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', ?)", (status_val,))
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', ?)", (status_val,))
                 con.commit()
             if force_rebuild:
                 con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -372,6 +430,7 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
     addr = sender = trust = since = until = None
     limit = 20
     context = 0
+    include_active = False
     terms: list[str] = []
     i = 0
     while i < len(args):
@@ -396,22 +455,26 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         elif args[i] == "--context" and i + 1 < len(args):
             context = max(0, min(5, int(args[i + 1])))
             i += 2
+        elif args[i] == "--include-active":
+            include_active = True
+            i += 1
         else:
             terms.append(args[i])
             i += 1
     query = " ".join(terms).strip()
     if not query:
         raise ValueError(
-            "usage: cook ctl memory search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K]"
+            "usage: cook ctl memory search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K] [--include-active]"
         )
 
     con = open_readonly(db_path)
     try:
         # Exclude the currently active inbound question on COOK_ADDR in SQL BEFORE ranking & LIMIT
-        # so `--limit 1` returns the best historical match rather than echoing the active question.
+        # so `--limit 1` returns historical matches rather than echoing the active question.
+        # Callers wanting explicit self-inspection pass `--include-active`.
         cur_addr = os.environ.get("COOK_ADDR", "").strip()
         cur_in_seq: int | None = None
-        if cur_addr:
+        if cur_addr and not include_active:
             latest_in = con.execute(
                 "SELECT seq FROM events WHERE addr = ? AND direction = 'in' ORDER BY seq DESC LIMIT 1",
                 (cur_addr,),
@@ -459,19 +522,12 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
                 rows = sub_rows
                 match_mode = "substring"
 
-        # If nothing historical matched and we excluded the active inbound event, fall back to
-        # unfiltered search so explicit self-inspection queries still work.
-        if not rows and cur_in_seq is not None:
-            unfiltered = dict(filters)
-            unfiltered["exclude_seq"] = None
-            try:
-                rows = _run_fts(con, query, **unfiltered)
-            except sqlite3.OperationalError:
-                q_tokens = [_quote_fts_token(t) for t in query.split() if t]
-                rows = _run_fts(con, " ".join(q_tokens), **unfiltered) if q_tokens else []
-
-        source_row = con.execute("SELECT value FROM meta WHERE key = 'source_status'").fetchone()
-        degraded = bool(source_row and source_row[0] != "ok")
+        meta_map = dict(
+            con.execute("SELECT key, value FROM meta WHERE key IN ('source_status', 'seq_collisions')").fetchall()
+        )
+        source_status = meta_map.get("source_status", "ok")
+        seq_collisions = int(meta_map.get("seq_collisions", "0"))
+        degraded = source_status != "ok" or seq_collisions > 0
 
         if context > 0 and rows:
             for row in rows[:10]:
@@ -495,7 +551,9 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         out: dict[str, Any] = {"query": query, "match_mode": match_mode, "count": len(rows), "matches": rows}
         if degraded:
             out["degraded"] = True
-            out["source_status"] = str(source_row[0])
+            out["source_status"] = source_status
+            if seq_collisions > 0:
+                out["seq_collisions"] = seq_collisions
         return out
     finally:
         con.close()
@@ -632,12 +690,17 @@ def cmd_describe(root: Path, db_path: Path) -> dict[str, Any]:
             "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 160) AS preview "
             "FROM events ORDER BY seq DESC LIMIT 3"
         ).fetchall()
+        meta_map = dict(
+            con.execute("SELECT key, value FROM meta WHERE key IN ('source_status', 'seq_collisions')").fetchall()
+        )
         hot_path = root / "memory.md"
         return {
             "event_log": str(log_path),
             "event_log_bytes": log_path.stat().st_size if log_path.exists() else 0,
             "index_sqlite": str(db_path),
             "schema_version": SCHEMA_VERSION,
+            "source_status": meta_map.get("source_status", "ok"),
+            "seq_collisions": int(meta_map.get("seq_collisions", "0")),
             "hot_cache_path": str(hot_path),
             "hot_cache_exists": hot_path.is_file(),
             "total_events": total,
@@ -654,7 +717,7 @@ def cmd_describe(root: Path, db_path: Path) -> dict[str, Any]:
 
 USAGE_TEXT = (
     "Usage: cook ctl memory <search|read|sessions|sql|describe|rebuild> [args...]\n"
-    "  search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K]\n"
+    "  search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K] [--include-active]\n"
     "  read [--from S --to E | <seq> [to] | --around S [--window W] | --tail N] [--addr A]\n"
     "  sessions [--limit N] [--since ISO]\n"
     '  sql "<read-only SELECT query>"\n'

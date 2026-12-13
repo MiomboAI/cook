@@ -796,6 +796,9 @@ pub struct MemoryRecord {
     /// Model reported by the engine plugin, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional structured control operation marker (e.g. `"reset"` on authorized `/reset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
     /// Verbatim message text (never summarized or truncated at ingest).
     pub text: String,
 }
@@ -817,6 +820,8 @@ struct BorrowedMemoryRecord<'a> {
     session_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    op: Option<&'a str>,
     text: &'a str,
 }
 
@@ -852,6 +857,8 @@ pub struct NewMemoryEntry<'a> {
     pub session_id: Option<&'a str>,
     /// Model name reported by the engine, if known.
     pub model: Option<&'a str>,
+    /// Optional structured control operation marker (e.g. `"reset"`).
+    pub op: Option<&'a str>,
     /// Verbatim message text.
     pub text: &'a str,
     /// Unix timestamp in milliseconds.
@@ -942,6 +949,7 @@ impl EventLog {
             event_id: entry.event_id,
             session_id: entry.session_id,
             model: entry.model,
+            op: entry.op,
             text: entry.text,
         };
         let mut line = serde_json::to_vec(&record)?;
@@ -1026,9 +1034,12 @@ impl EventLog {
                 continue;
             }
             let body = rec.text.trim();
-            // Stop ONLY at an authorized accepted `/reset` confirmation (`EXPLICIT_RESET_REPLY`);
-            // rejected/unauthorized inbound `/reset` attempts never wipe thread continuity.
-            if rec.direction == LogDirection::Out && body == EXPLICIT_RESET_REPLY {
+            // Stop ONLY at an authorized accepted `/reset` boundary (typed `op == "reset"`, with
+            // exact-phrase fallback for historical pre-typed logs); rejected/unauthorized inbound
+            // `/reset` attempts never wipe thread continuity.
+            if rec.op.as_deref() == Some("reset")
+                || (rec.direction == LogDirection::Out && body == EXPLICIT_RESET_REPLY)
+            {
                 break;
             }
             if rec.kind == EventKind::Signal && rec.sender == "heartbeat" {

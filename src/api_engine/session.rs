@@ -171,6 +171,10 @@ impl TurnStepStats {
     }
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 /// Persisted conversation state for one session ID (`state/sessions/<id>.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct StoredSession {
@@ -178,6 +182,8 @@ pub(super) struct StoredSession {
     pub(super) messages: Vec<Value>,
     #[serde(default)]
     pub(super) usage: SessionUsage,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) trim_count: u64,
 }
 
 impl StoredSession {
@@ -357,25 +363,37 @@ impl SessionStore {
                         StoredSession::default()
                     }
                 },
-                Err(_) => StoredSession::default(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => StoredSession::default(),
+                Err(err) => {
+                    eprintln!(
+                        "api_engine: failed reading session {} ({err}); starting fresh in-memory state",
+                        path.display()
+                    );
+                    StoredSession::default()
+                }
             }
         });
         let repaired = repair_unpaired_tool_calls(&mut session.messages, protocol);
         (session, repaired)
     }
 
-    /// Persist `session` synchronously and atomically in compact JSON to disk and update the LRU cache.
+    /// Persist `session` synchronously and atomically in compact JSON to disk BEFORE updating the
+    /// LRU cache so a failed checkpoint write never diverges RAM from disk.
     pub(super) fn save_checkpoint(&self, session_id: &str, session: &StoredSession) {
-        {
-            let mut guard = self.cache.lock().expect("session cache lock poisoned");
-            guard.put(session_id.to_string(), session.clone());
-        }
         let path = self.session_path(session_id);
-        if let Err(err) = write_json_compact_atomic(&path, session) {
-            eprintln!(
-                "api_engine: failed checkpointing session {}: {err}",
-                path.display()
-            );
+        match write_json_compact_atomic(&path, session) {
+            Ok(()) => {
+                let mut guard = self.cache.lock().expect("session cache lock poisoned");
+                guard.put(session_id.to_string(), session.clone());
+            }
+            Err(err) => {
+                eprintln!(
+                    "api_engine: failed checkpointing session {}: {err}",
+                    path.display()
+                );
+                let mut guard = self.cache.lock().expect("session cache lock poisoned");
+                guard.remove(session_id);
+            }
         }
     }
 
@@ -459,7 +477,7 @@ impl SessionStore {
 
 /// Approximate character budget charged for one attached vision image (~1k tokens) so raw
 /// base64 bytes do not trigger premature context trimming.
-const IMAGE_BUDGET_CHARS: usize = 4_000;
+pub(super) const IMAGE_BUDGET_CHARS: usize = 4_000;
 
 /// Zero-allocation character-weight estimate for one serialized message value.
 pub(super) fn message_char_len(val: &Value) -> usize {
@@ -895,39 +913,52 @@ pub(super) fn insert_trim_notice(
 }
 
 /// Splice synthetic `NO_RESULT` tool outputs after any assistant tool calls left unanswered by a
-/// mid-turn crash. Preserves strict provider wire invariants (including merging into an existing
-/// adjacent Anthropic `user` message rather than creating consecutive `user` messages).
+/// mid-turn crash. Pairs each assistant tool-call batch strictly against its immediately following
+/// tool-result slice (preventing reused historical IDs from masking later missing results) while
+/// preserving strict provider wire invariants (including merging into an adjacent Anthropic `user`
+/// message rather than creating consecutive `user` messages).
 pub(super) fn repair_unpaired_tool_calls(
     messages: &mut Vec<Value>,
     protocol: ApiProtocol,
 ) -> usize {
     match protocol {
         ApiProtocol::OpenAi => {
-            let answered: HashSet<String> = messages
-                .iter()
-                .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
-                .filter_map(|m| m.get("tool_call_id").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect();
             let mut added = 0usize;
             let mut i = 0usize;
             while i < messages.len() {
-                let missing_ids: Vec<String> =
-                    if messages[i].get("role").and_then(Value::as_str) == Some("assistant") {
-                        messages[i]
-                            .get("tool_calls")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|tc| tc.get("id").and_then(Value::as_str))
-                                    .filter(|id| !answered.contains(*id))
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
+                if messages[i].get("role").and_then(Value::as_str) != Some("assistant") {
+                    i += 1;
+                    continue;
+                }
+                let call_ids: Vec<String> = messages[i]
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|tc| tc.get("id").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if call_ids.is_empty() {
+                    i += 1;
+                    continue;
+                }
+                // Scan only the immediately following contiguous `role == "tool"` messages.
+                let mut end = i + 1;
+                let mut step_answered: HashSet<&str> = HashSet::new();
+                while end < messages.len()
+                    && messages[end].get("role").and_then(Value::as_str) == Some("tool")
+                {
+                    if let Some(id) = messages[end].get("tool_call_id").and_then(Value::as_str) {
+                        step_answered.insert(id);
+                    }
+                    end += 1;
+                }
+                let missing_ids: Vec<String> = call_ids
+                    .into_iter()
+                    .filter(|id| !step_answered.contains(id.as_str()))
+                    .collect();
                 if !missing_ids.is_empty() {
                     let stubs: Vec<Value> = missing_ids
                         .iter()
@@ -942,45 +973,54 @@ pub(super) fn repair_unpaired_tool_calls(
                     let n = stubs.len();
                     messages.splice((i + 1)..(i + 1), stubs);
                     added += n;
-                    i += 1 + n;
+                    i = end + n;
                 } else {
-                    i += 1;
+                    i = end;
                 }
             }
             added
         }
         ApiProtocol::Anthropic => {
-            let answered: HashSet<String> = messages
-                .iter()
-                .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-                .filter_map(|m| m.get("content").and_then(Value::as_array))
-                .flat_map(|arr| arr.iter())
-                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-                .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect();
             let mut added = 0usize;
             let mut i = 0usize;
             while i < messages.len() {
-                let missing_ids: Vec<String> =
-                    if messages[i].get("role").and_then(Value::as_str) == Some("assistant") {
-                        messages[i]
-                            .get("content")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter(|b| {
-                                        b.get("type").and_then(Value::as_str) == Some("tool_use")
-                                    })
-                                    .filter_map(|b| b.get("id").and_then(Value::as_str))
-                                    .filter(|id| !answered.contains(*id))
-                                    .map(str::to_string)
-                                    .collect()
+                if messages[i].get("role").and_then(Value::as_str) != Some("assistant") {
+                    i += 1;
+                    continue;
+                }
+                let call_ids: Vec<String> = messages[i]
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+                            .filter_map(|b| b.get("id").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if call_ids.is_empty() {
+                    i += 1;
+                    continue;
+                }
+                // Scan only the immediately following `user` message's `tool_result` blocks.
+                let step_answered: HashSet<&str> = messages
+                    .get(i + 1)
+                    .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                    .and_then(|m| m.get("content").and_then(Value::as_array))
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|b| {
+                                b.get("type").and_then(Value::as_str) == Some("tool_result")
                             })
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
+                            .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let missing_ids: Vec<String> = call_ids
+                    .into_iter()
+                    .filter(|id| !step_answered.contains(id.as_str()))
+                    .collect();
                 if !missing_ids.is_empty() {
                     let blocks: Vec<Value> = missing_ids
                         .iter()
@@ -1002,6 +1042,17 @@ pub(super) fn repair_unpaired_tool_calls(
                                 let mut combined = blocks.clone();
                                 combined.append(arr);
                                 *arr = combined;
+                                true
+                            } else if let Some(orig_text) = next_msg
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                            {
+                                let mut combined = blocks.clone();
+                                combined.push(json!({ "type": "text", "text": orig_text }));
+                                if let Some(obj) = next_msg.as_object_mut() {
+                                    obj.insert("content".into(), Value::Array(combined));
+                                }
                                 true
                             } else {
                                 false

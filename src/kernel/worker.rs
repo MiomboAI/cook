@@ -605,6 +605,7 @@ impl KernelCore {
             event_id: Some(ev.id.as_str()),
             session_id,
             model: None,
+            op: None,
             text: &ev.text,
             ts_ms: ev.ts_ms,
         }) {
@@ -842,6 +843,7 @@ impl KernelCore {
             event_id: Some(event.id.as_str()),
             session_id,
             model: None,
+            op: None,
             text: &event.text,
             ts_ms: event.ts_ms,
         }) {
@@ -905,15 +907,12 @@ impl KernelCore {
             last_progress_emit: None,
             latest_progress: None,
         });
+        const MAX_PARTIAL_PREVIEW_BYTES: usize = 32 * 1024;
         let stream_cb = |cumulative: &str| {
-            let visible = strip_think_blocks(cumulative);
-            let trimmed = visible.trim();
-            if trimmed.chars().count() < STREAM_MIN_CHARS || is_silent_for_event(event, trimmed) {
-                return;
-            }
             let now = Instant::now();
-            let progress_snap = {
-                let mut guard = stream_state.lock().expect("stream state lock poisoned");
+            // Fast-path throttle check BEFORE scanning/allocating on large cumulative deltas.
+            {
+                let guard = stream_state.lock().expect("stream state lock poisoned");
                 let due = match guard.last_text_emit {
                     None => now.duration_since(guard.started) >= STREAM_INITIAL_DELAY,
                     Some(prev) => now.duration_since(prev) >= STREAM_UPDATE_INTERVAL,
@@ -921,14 +920,33 @@ impl KernelCore {
                 if !due {
                     return;
                 }
+            }
+            let visible = strip_think_blocks(cumulative);
+            let trimmed = visible.trim();
+            if trimmed.chars().take(STREAM_MIN_CHARS).count() < STREAM_MIN_CHARS
+                || is_silent_for_event(event, trimmed)
+            {
+                return;
+            }
+            let progress_snap = {
+                let mut guard = stream_state.lock().expect("stream state lock poisoned");
                 guard.last_text_emit = Some(now);
                 guard.latest_progress.clone()
+            };
+            let preview = if trimmed.len() > MAX_PARTIAL_PREVIEW_BYTES {
+                let mut end = MAX_PARTIAL_PREVIEW_BYTES;
+                while end > 0 && !trimmed.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}…", &trimmed[..end])
+            } else {
+                trimmed.to_string()
             };
             stream_emitted.store(true, Ordering::Relaxed);
             let _ = self.outbox.push(&Outbound {
                 id: next_id("out"),
                 addr: event.addr.clone(),
-                text: trimmed.to_string(),
+                text: preview,
                 ts_ms: now_ms(),
                 reply_to_bot: event.from_bot,
                 stream_id: Some(stream_id.clone()),
@@ -1296,6 +1314,7 @@ impl KernelCore {
                     event_id: Some(event.id.as_str()),
                     session_id: logged_sid.as_deref(),
                     model: logged_model.as_deref(),
+                    op: None,
                     text: &turn.response,
                     ts_ms: completed_ms,
                 }) {
@@ -1440,6 +1459,17 @@ impl KernelCore {
         model: Option<&str>,
         text: &str,
     ) {
+        self.log_outbound_op(event, session_id, model, None, text);
+    }
+
+    fn log_outbound_op(
+        &self,
+        event: &Event,
+        session_id: Option<&str>,
+        model: Option<&str>,
+        op: Option<&str>,
+        text: &str,
+    ) {
         if let Err(err) = self.event_log.append(NewMemoryEntry {
             addr: &event.addr,
             direction: LogDirection::Out,
@@ -1449,6 +1479,7 @@ impl KernelCore {
             event_id: Some(event.id.as_str()),
             session_id,
             model,
+            op,
             text,
             ts_ms: now_ms(),
         }) {
@@ -1465,14 +1496,14 @@ impl KernelCore {
             self.log_outbound(event, session_id, None, msg);
             return self.deliver_reply(event, msg, None, None);
         }
-        let msg = match self.threads.reset_session(&event.addr) {
-            Ok(_) => EXPLICIT_RESET_REPLY.to_string(),
+        let (msg, op) = match self.threads.reset_session(&event.addr) {
+            Ok(_) => (EXPLICIT_RESET_REPLY.to_string(), Some("reset")),
             Err(err) => {
                 eprintln!("kernel: /reset failed on {}: {err}", event.addr);
-                format!("(reset failed: {err})")
+                (format!("(reset failed: {err})"), None)
             }
         };
-        self.log_outbound(event, session_id, None, &msg);
+        self.log_outbound_op(event, session_id, None, op, &msg);
         self.deliver_reply(event, &msg, None, None)
     }
 

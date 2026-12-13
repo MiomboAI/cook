@@ -3,7 +3,7 @@
 
 use crate::api_engine::session::{
     format_trim_note, insert_trim_notice, message_char_len, trim_history_low_water, SessionStore,
-    StoredSession, TrimReport, TurnStepStats,
+    StoredSession, TrimReport, TurnStepStats, IMAGE_BUDGET_CHARS,
 };
 use crate::api_engine::tools::{execute_tool_batch, truncate_chars, ToolContext, ToolOutput};
 use crate::api_engine::wire::{
@@ -13,8 +13,8 @@ use crate::api_engine::wire::{
     StopReason, StreamAbort, ToolMode,
 };
 use crate::api_engine::{
-    ApiConfig, ApiProtocol, ModelCaps, DEFAULT_ANTHROPIC_MAX_TOKENS, FALLBACK_ANTHROPIC_MAX_TOKENS,
-    MIN_MAX_HISTORY_CHARS,
+    ApiConfig, ApiProtocol, ModelCaps, ModelCapsCache, DEFAULT_ANTHROPIC_MAX_TOKENS,
+    FALLBACK_ANTHROPIC_MAX_TOKENS, MIN_MAX_HISTORY_CHARS,
 };
 use crate::engine::{InterruptMask, StreamCallback, TurnInterrupt, TurnOutcome, TurnRequest};
 use crate::error::{Error, ErrorKind, Result};
@@ -41,6 +41,9 @@ const BUDGET_SIGNAL_MIN_CTX_PCT: usize = 70;
 const WRAP_UP_GRACE: Duration = Duration::from_secs(20);
 const CANCEL_WATCH_POLL: Duration = Duration::from_millis(25);
 const MAX_STEERS_PER_POLL: usize = 32;
+/// Time-to-live before auto-downgraded per-model API capabilities are re-checked so a transient
+/// upstream HTTP 400 does not disable vision/effort for the lifetime of a long-running daemon.
+const MODEL_CAPS_TTL: Duration = Duration::from_secs(30 * 60);
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +186,7 @@ pub(super) struct TurnRuntime<'a> {
     pub(super) cfg: &'a ApiConfig,
     pub(super) http: &'a ureq::Agent,
     pub(super) store: &'a SessionStore,
-    pub(super) caps_by_model: &'a Mutex<std::collections::HashMap<(String, String), ModelCaps>>,
+    pub(super) caps_by_model: &'a ModelCapsCache,
 }
 
 impl TurnRuntime<'_> {
@@ -193,19 +196,25 @@ impl TurnRuntime<'_> {
 
     fn model_caps(&self) -> ModelCaps {
         let key = self.caps_key();
-        self.caps_by_model
-            .lock()
-            .expect("model caps lock poisoned")
-            .get(&key)
-            .copied()
-            .unwrap_or_default()
+        let guard = self.caps_by_model.lock().expect("model caps lock poisoned");
+        match guard.get(&key) {
+            Some(&(caps, updated_at)) if updated_at.elapsed() < MODEL_CAPS_TTL => caps,
+            _ => ModelCaps::default(),
+        }
     }
 
     fn update_model_caps(&self, f: impl FnOnce(&mut ModelCaps)) {
         let key = self.caps_key();
+        let now = Instant::now();
         let mut guard = self.caps_by_model.lock().expect("model caps lock poisoned");
-        let entry = guard.entry(key).or_default();
-        f(entry);
+        let entry = guard
+            .entry(key)
+            .or_insert_with(|| (ModelCaps::default(), now));
+        if entry.1.elapsed() >= MODEL_CAPS_TTL {
+            entry.0 = ModelCaps::default();
+        }
+        f(&mut entry.0);
+        entry.1 = now;
     }
     fn sleep_cancel_aware(dur: Duration, gov: &TurnGovernor<'_>) -> bool {
         let wake = Instant::now() + dur;
@@ -572,6 +581,11 @@ impl TurnRuntime<'_> {
     /// Keep history within `max_chars` using layered 70% low-water-mark compaction/trimming +
     /// lossless `.archive.jsonl` archival. Returns `true` if any messages were trimmed or compacted.
     fn enforce_context_budget(&self, state: &mut TurnState<'_>, max_chars: usize) -> bool {
+        // Fast path (Cut #2): avoid deep-cloning JSON/image history on every normal under-budget step.
+        let cur_chars: usize = state.session.messages.iter().map(message_char_len).sum();
+        if cur_chars <= max_chars {
+            return false;
+        }
         let archive_hint = self.store.archive_path(state.session_id);
         let mut staged = state.session.messages.clone();
         let trim = trim_history_low_water(
@@ -595,6 +609,7 @@ impl TurnRuntime<'_> {
             return false;
         }
         state.session.messages = staged;
+        state.session.trim_count = state.session.trim_count.saturating_add(1);
         if trim.front_dropped > 0 {
             state.active_turn_start = state
                 .active_turn_start
@@ -1182,7 +1197,19 @@ pub(super) fn run_unified_turn(
         // reflects the actual next-step payload rather than lagging by one step.
         let elapsed_secs = gov.started.elapsed().as_secs();
         let existing_chars: usize = state.session.messages.iter().map(message_char_len).sum();
-        let new_out_chars: usize = outputs.iter().map(|o| o.text.len()).sum();
+        let new_out_chars: usize = outputs
+            .iter()
+            .map(|o| {
+                o.text
+                    .len()
+                    .saturating_add(if o.image.is_some() {
+                        IMAGE_BUDGET_CHARS
+                    } else {
+                        0
+                    })
+                    .saturating_add(64)
+            })
+            .sum();
         let cur_chars = existing_chars.saturating_add(new_out_chars);
         let ctx_pct = (cur_chars.saturating_mul(100)) / eff_budget.max(1);
         if !cancelled_after_tools

@@ -52,8 +52,8 @@ def read_vm_hwm_kb(pid: int) -> int:
     return 0
 
 
-def read_proc_cpu_ticks(pid: int) -> int:
-    """Return total user+sys CPU ticks for `pid` from `/proc/<pid>/stat`."""
+def read_proc_cpu_ticks(pid: int) -> int | None:
+    """Return total user+sys CPU ticks for `pid` from `/proc/<pid>/stat`, or `None` on read failure."""
     try:
         raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
         # Skip past `(comm)` which may contain spaces/parens.
@@ -62,7 +62,7 @@ def read_proc_cpu_ticks(pid: int) -> int:
         stime = int(after[12])
         return utime + stime
     except Exception:
-        return 0
+        return None
 
 
 class ScriptedOpenAIServer:
@@ -460,14 +460,20 @@ def main() -> None:
         keepalive_sockets = len(srv.client_ports)
         req0 = srv.requests[0]
 
-        # B. Idle CPU over 3.0s (proving OS DirWatcher wakes 0 times while idle)
+        # B. Idle CPU sampled over 3.0s (proving OS DirWatcher sleeps while idle; surfaces tick-read failures)
         time.sleep(0.15)  # let post-turn flush settle
         t_idle0 = time.perf_counter()
         ticks0 = read_proc_cpu_ticks(kr.proc.pid)
         time.sleep(3.0)
         ticks1 = read_proc_cpu_ticks(kr.proc.pid)
         idle_wall = time.perf_counter() - t_idle0
-        idle_cpu_pct = round(100.0 * ((ticks1 - ticks0) / CLK_TCK) / idle_wall, 3)
+        tick_read_failures = int(ticks0 is None) + int(ticks1 is None)
+        if ticks0 is not None and ticks1 is not None:
+            ticks_delta: int | None = ticks1 - ticks0
+            idle_cpu_pct: float | None = round(100.0 * (ticks_delta / CLK_TCK) / idle_wall, 3)
+        else:
+            ticks_delta = None
+            idle_cpu_pct = None
         a_hwm, _ = kr.close()
 
         results["A_ping_and_boot"] = {
@@ -479,7 +485,9 @@ def main() -> None:
             "wire_max_tokens": req0["body"].get("max_tokens") or req0["body"].get("max_completion_tokens"),
         }
         results["B_idle_cpu_3s"] = {
-            "cpu_ticks_delta": ticks1 - ticks0,
+            "sampled_window_s": round(idle_wall, 3),
+            "tick_read_failures": tick_read_failures,
+            "cpu_ticks_delta": ticks_delta,
             "idle_cpu_pct": idle_cpu_pct,
         }
         results["C_keepalive_chunked_sse"] = {

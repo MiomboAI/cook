@@ -56,8 +56,8 @@ plugins/comms/telegram/
     "ts_ms": 1796516400000
   }
   ```
-- **Kernel → Outbound:** Poll `$COOK_ROOT/state/outbox/<name>/*.json`, deliver each message (`{"id", "addr", "text", "ts_ms", "reply_to_bot"}`), and unlink the file after successful delivery.
-- Because both spools live durably on disk, `listen` stays connected to its external platform across kernel restarts and self-modification reloads with zero lost messages.
+- **Kernel → Outbound:** Watch or poll `$COOK_ROOT/state/outbox/<name>/*.json`, deliver each message (`{"id", "addr", "text", "ts_ms", "in_reply_to", "disposition", "partial", "reply_to_bot"}`), and unlink the file only after the external platform acknowledges delivery (or quarantine terminal unrecoverable failures so transient retries remain intact).
+- Both spools use atomic `0600` temp-file + rename on disk, so `listen` stays connected to its external platform across kernel restarts and self-modification reloads with durable local handoff up to the adapter's acknowledgement boundary.
 
 **Contract (`ctl`, optional):**
 - Supports `send <addr> <text...>`, `read <addr> [--limit N] [--cursor C]`, `who`, or any custom subcommands via `cook ctl comms <name> ...`.

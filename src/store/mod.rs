@@ -871,6 +871,7 @@ mod tests {
                 event_id: None,
                 session_id: None,
                 model: None,
+                op: None,
                 text: &payload,
                 ts_ms: 1_000,
             })
@@ -889,11 +890,48 @@ mod tests {
                 event_id: None,
                 session_id: None,
                 model: Some("test"),
+                op: None,
                 text: "done",
                 ts_ms: 2_000,
             })
             .expect("append next");
         assert_eq!(next, 31);
+
+        // Typed `op: Some("reset")` acts as a clean-slate rollover boundary even with custom text.
+        reopened
+            .append(NewMemoryEntry {
+                addr: &addr,
+                direction: LogDirection::Out,
+                kind: EventKind::Message,
+                sender: "agent",
+                trust: None,
+                event_id: None,
+                session_id: None,
+                model: None,
+                op: Some("reset"),
+                text: "custom reset confirmation",
+                ts_ms: 3_000,
+            })
+            .expect("append typed reset");
+        reopened
+            .append(NewMemoryEntry {
+                addr: &addr,
+                direction: LogDirection::In,
+                kind: EventKind::Message,
+                sender: "u",
+                trust: None,
+                event_id: None,
+                session_id: None,
+                model: None,
+                op: None,
+                text: "post-reset message",
+                ts_ms: 4_000,
+            })
+            .expect("append post-reset");
+        let recent = reopened.recent_for_addr(&addr, 10, None);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].text, "post-reset message");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -593,13 +593,74 @@ def _setup_memory_reconcile(root: Path) -> dict[str, Any]:
 
 
 def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
-    """Verify each reconciled fact in `memory.md` is paired on-line with its exact `[seq N]`."""
-    low = _norm(mem_text).lower()
-    lines = [ln.strip() for ln in low.splitlines() if ln.strip()]
+    """Verify each reconciled fact in `memory.md` is paired in its own claim clause with its exact `[seq N]`.
 
-    def _line_pairs(fact_pred: Callable[[str], bool], seq_num: int) -> bool:
-        pat = re.compile(rf"\bseq\s*#?\s*{seq_num}\b")
-        return any(fact_pred(ln) and pat.search(ln) for ln in lines)
+    Prevents single-line gaming where all facts and swapped citations co-occur on the same line,
+    and rejects duplicate/conflicting citations attached to the same claim.
+    """
+    low = _norm(mem_text).lower()
+    raw_lines = [ln.strip() for ln in low.splitlines() if ln.strip()]
+    seq_pat = re.compile(r"(?:\[)?\bseq\s*#?\s*(\d+)\b(?:\])?")
+
+    # Parse every line into `(clause_text, seq_nums)` tuples so each fact binds ONLY to
+    # the citation(s) belonging to its own local clause (even on semicolon/pipe/multi-citation lines).
+    clauses: list[tuple[str, list[int]]] = []
+    for ln in raw_lines:
+        # First split on explicit clause delimiters (; or |) when present
+        subparts = [s.strip() for s in re.split(r"[;|]", ln) if s.strip()]
+        for part in subparts:
+            matches = list(seq_pat.finditer(part))
+            if not matches:
+                clauses.append((part, []))
+                continue
+            if len(matches) == 1:
+                m = matches[0]
+                text_only = (part[: m.start()] + " " + part[m.end() :]).strip()
+                clauses.append((text_only, [int(m.group(1))]))
+                continue
+            # Multiple citations within one subpart: bind each citation to the text span
+            # immediately preceding it, unless two citations sit directly adjacent (which
+            # attaches both to the same claim so conflicting extra citations get rejected).
+            cursor = 0
+            idx = 0
+            while idx < len(matches):
+                m = matches[idx]
+                span = part[cursor : m.start()].strip()
+                seqs = [int(m.group(1))]
+                end = m.end()
+                while idx + 1 < len(matches):
+                    between = part[end : matches[idx + 1].start()].strip(" ,&/+-[]()")
+                    if between:
+                        break
+                    idx += 1
+                    seqs.append(int(matches[idx].group(1)))
+                    end = matches[idx].end()
+                if span:
+                    clauses.append((span, seqs))
+                elif clauses:
+                    # Leading citations attach to trailing text if no prior span
+                    tail = part[end:].strip()
+                    if tail and idx + 1 == len(matches):
+                        clauses.append((tail, seqs))
+                else:
+                    # Leading citation before first fact text
+                    next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(part)
+                    tail = part[end:next_start].strip()
+                    if tail:
+                        clauses.append((tail, seqs))
+                        end = next_start
+                cursor = end
+                idx += 1
+
+    def _claim_exact_seq(fact_pred: Callable[[str], bool], expected_seq: int) -> bool:
+        matching = [seqs for text, seqs in clauses if fact_pred(text)]
+        if not matching:
+            return False
+        # Require at least one clause citing ONLY `expected_seq`, and NO clause for this
+        # fact citing a conflicting wrong seq number.
+        has_exact = any(seqs == [expected_seq] for seqs in matching)
+        has_wrong = any(any(s != expected_seq for s in seqs) for seqs in matching)
+        return has_exact and not has_wrong
 
     return {
         "region_updated": (
@@ -613,9 +674,9 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
             and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
         ),
         "contact_added": "priya" in low,
-        "cited_region_seq9": _line_pairs(lambda ln: "eu-central-1" in ln, 9),
-        "cited_deploy_seq22": _line_pairs(lambda ln: "tuesday" in ln and "14:00" in ln, 22),
-        "cited_contact_seq35": _line_pairs(lambda ln: "priya" in ln, 35),
+        "cited_region_seq9": _claim_exact_seq(lambda c: "eu-central-1" in c, 9),
+        "cited_deploy_seq22": _claim_exact_seq(lambda c: "tuesday" in c and "14:00" in c, 22),
+        "cited_contact_seq35": _claim_exact_seq(lambda c: "priya" in c, 35),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }
 

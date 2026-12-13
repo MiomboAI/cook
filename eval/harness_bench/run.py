@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import math
+import random
 import shutil
 import statistics
 import subprocess
@@ -133,6 +135,7 @@ def _cleanup_workspace_artifacts(ws: Path) -> None:
         ws.parent / f".turn_timings_{ws.name}.json",
         ws.parent / f".cancel_meta_{ws.name}.json",
         ws.parent / f".worker_meta_{ws.name}.json",
+        ws.parent / f".resilience_meta_{ws.name}.json",
         ws.parent / f".mcp_srv_{ws.name}",
         ws.parent / f".rt_board_data_{ws.name}",
         ws.parent / f".rt_board_daemon_{ws.name}.py",
@@ -168,61 +171,164 @@ def run_self_check(tasks: list[BenchTask]) -> int:
     return 1 if bad else 0
 
 
-def aggregate_arm(records: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(records)
-    if n == 0:
-        return {}
-    passed = sum(1 for r in records if r["passed"])
-    rubric = 100.0 * sum(r["rubric_score"] for r in records) / n
-    wall = sum(r["wall_ms"] for r in records) / n / 1000.0
-    med_wall = statistics.median(r["wall_ms"] for r in records) / 1000.0
-    api = sum(r["api_ms"] for r in records) / n / 1000.0
-    calls = sum(r["api_calls"] for r in records) / n
-    tools = sum(r["tool_calls"] for r in records) / n
-    pt = sum(r["prompt_tokens"] for r in records)
-    cached = sum(r["cached_tokens"] for r in records)
-    uncached = sum(r["uncached_input_tokens"] for r in records)
-    out = sum(r["completion_tokens"] for r in records)
-    eff50 = sum(r["eff_cost_50_3"] for r in records) / n
-    eff80 = sum(r["eff_cost_80_4"] for r in records) / n
+def _percentile(vals: list[float], pct: float) -> float:
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    idx = min(len(s) - 1, max(0, math.ceil((pct / 100.0) * len(s)) - 1))
+    return s[idx]
 
-    # Multi-trial pass@k (at least 1 trial passed) & pass^k (ALL trials passed) across unique tasks
-    by_task: dict[str, list[bool]] = {}
-    for r in records:
-        by_task.setdefault(r["task"], []).append(bool(r["passed"]))
-    n_tasks = len(by_task)
-    pass_at_k = sum(1 for vs in by_task.values() if any(vs))
-    pass_pow_k = sum(1 for vs in by_task.values() if all(vs))
-    max_k = max((len(vs) for vs in by_task.values()), default=1)
+
+def aggregate_arm(
+    records: list[dict[str, Any]],
+    *,
+    expected_tasks: list[str] | None = None,
+    expected_rounds: int | None = None,
+) -> dict[str, Any]:
+    """Aggregate one arm's trials over a strict `(task, round)` grid.
+
+    - Rejects duplicate `(task, round)` keys (`ValueError`).
+    - Counts missing attempts in the expected grid (or incomplete task attempt counts
+      when `len(vs) < k`) as failures for BOTH `pass_pct` and `pass^k`.
+    - Preserves censored/unknown token usage instead of treating absent usage as zero.
+    """
+    if not records and not (expected_tasks and expected_rounds):
+        return {}
+
+    # Deduplicate / validate keyed grid
+    seen_keys: set[tuple[str, int]] = set()
+    by_task: dict[str, dict[int, bool]] = {}
+    for idx, r in enumerate(records):
+        task_id = str(r["task"])
+        rnd = int(r.get("round", idx + 1))
+        key = (task_id, rnd)
+        if key in seen_keys:
+            raise ValueError(f"Duplicate attempt record for task={task_id!r} round={rnd}")
+        seen_keys.add(key)
+        by_task.setdefault(task_id, {})[rnd] = bool(r["passed"])
+
+    task_ids = list(dict.fromkeys(expected_tasks)) if expected_tasks else list(by_task.keys())
+    max_obs_k = max((len(m) for m in by_task.values()), default=0)
+    k = int(expected_rounds) if expected_rounds is not None else max(1, max_obs_k)
+    expected_n = len(task_ids) * k
+    observed_n = len(records)
+    missing_n = max(0, expected_n - observed_n)
+
+    passed = sum(1 for r in records if r["passed"])
+    rubric = 100.0 * sum(r["rubric_score"] for r in records) / expected_n if expected_n else 0.0
+    wall_vals = [float(r["wall_ms"]) / 1000.0 for r in records]
+    wall = sum(wall_vals) / observed_n if observed_n else 0.0
+    med_wall = statistics.median(wall_vals) if wall_vals else 0.0
+    p95_wall = _percentile(wall_vals, 95.0)
+    api = sum(float(r["api_ms"]) for r in records) / observed_n / 1000.0 if observed_n else 0.0
+    calls = sum(int(r["api_calls"]) for r in records) / observed_n if observed_n else 0.0
+    tools = sum(int(r["tool_calls"]) for r in records) / observed_n if observed_n else 0.0
+
+    # Preserve censored usage rather than silently treating missing usage as zero.
+    censored_trials = sum(
+        1 for r in records if r.get("usage_censored") or r.get("prompt_tokens") is None
+    )
+    known_usage = [r for r in records if not r.get("usage_censored") and r.get("prompt_tokens") is not None]
+    kn = len(known_usage)
+    if kn > 0:
+        pt = sum(int(r["prompt_tokens"]) for r in known_usage)
+        cached = sum(int(r.get("cached_tokens") or 0) for r in known_usage)
+        uncached = sum(int(r.get("uncached_input_tokens") or 0) for r in known_usage)
+        out = sum(int(r["completion_tokens"]) for r in known_usage)
+        eff50 = sum(float(r["eff_cost_50_3"]) for r in known_usage) / kn
+        eff80 = sum(float(r["eff_cost_80_4"]) for r in known_usage) / kn
+        known_passed = sum(1 for r in known_usage if r["passed"])
+        uncached_per_success = round(uncached / known_passed) if known_passed > 0 else None
+        prompt_tok_avg: int | None = round(pt / kn)
+        uncached_tok_avg: int | None = round(uncached / kn)
+        cache_pct: float | None = round(100.0 * cached / pt, 1) if pt else 0.0
+        out_tok_avg: int | None = round(out / kn)
+        eff50_val: int | None = round(eff50)
+        eff80_val: int | None = round(eff80)
+    else:
+        prompt_tok_avg = None
+        uncached_tok_avg = None
+        cache_pct = None
+        out_tok_avg = None
+        eff50_val = None
+        eff80_val = None
+        uncached_per_success = None
+
+    n_tasks = len(task_ids)
+    pass_at_k = 0
+    pass_pow_k = 0
+    for tid in task_ids:
+        attempts = by_task.get(tid, {})
+        if any(attempts.values()):
+            pass_at_k += 1
+        # pass^k requires ALL k planned attempts observed and passed (missing attempt == failure!)
+        if len(attempts) == k and all(attempts.values()):
+            pass_pow_k += 1
 
     return {
-        "n": n,
+        "n": expected_n,
+        "observed_n": observed_n,
+        "missing_attempts": missing_n,
         "n_tasks": n_tasks,
-        "k": max_k,
+        "k": k,
         "passed": passed,
-        "pass_pct": round(100.0 * passed / n, 1),
+        "pass_pct": round(100.0 * passed / expected_n, 1) if expected_n else 0.0,
         "pass_at_k": pass_at_k,
         "pass_pow_k": pass_pow_k,
+        "pass_pow_k_pct": round(100.0 * pass_pow_k / n_tasks, 1) if n_tasks else 0.0,
         "rubric_pct": round(rubric, 1),
         "wall_s": round(wall, 2),
         "med_wall_s": round(med_wall, 2),
+        "p95_wall_s": round(p95_wall, 2),
         "api_s": round(api, 2),
         "calls": round(calls, 2),
         "tools": round(tools, 2),
-        "prompt_tokens": round(pt / n),
-        "uncached_tokens": round(uncached / n),
-        "cache_pct": round(100.0 * cached / pt, 1) if pt else 0.0,
-        "output_tokens": round(out / n),
-        "eff50": round(eff50),
-        "eff80": round(eff80),
+        "prompt_tokens": prompt_tok_avg,
+        "uncached_tokens": uncached_tok_avg,
+        "uncached_per_success": uncached_per_success,
+        "cache_pct": cache_pct,
+        "output_tokens": out_tok_avg,
+        "eff50": eff50_val,
+        "eff80": eff80_val,
+        "usage_censored_trials": censored_trials,
     }
 
 
-def print_scorecard(records: list[dict[str, Any]]) -> None:
+def paired_bootstrap_ci(
+    base_by_task: dict[str, float],
+    cand_by_task: dict[str, float],
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Task-level paired 95% bootstrap confidence interval for `mean(cand - base)`."""
+    tasks = sorted(set(base_by_task) & set(cand_by_task))
+    if not tasks:
+        return {"n_tasks": 0, "delta": 0.0, "ci_low": 0.0, "ci_high": 0.0}
+    diffs = [cand_by_task[t] - base_by_task[t] for t in tasks]
+    obs = sum(diffs) / len(diffs)
+    rng = random.Random(seed)
+    n = len(diffs)
+    samples: list[float] = []
+    for _ in range(n_boot):
+        s = sum(diffs[rng.randrange(n)] for _ in range(n)) / n
+        samples.append(s)
+    samples.sort()
+    lo = samples[int(0.025 * len(samples))]
+    hi = samples[min(len(samples) - 1, int(0.975 * len(samples)))]
+    return {"n_tasks": n, "delta": round(obs, 4), "ci_low": round(lo, 4), "ci_high": round(hi, 4)}
+
+
+def print_scorecard(
+    records: list[dict[str, Any]],
+    *,
+    expected_tasks: list[str] | None = None,
+    expected_rounds: int | None = None,
+) -> None:
     models = list(dict.fromkeys(r["model"] for r in records))
     arms = list(dict.fromkeys(r["arm"] for r in records))
     categories = list(dict.fromkeys(r["category"] for r in records))
-    task_ids = list(dict.fromkeys(r["task"] for r in records))
+    task_ids = list(dict.fromkeys(expected_tasks or [r["task"] for r in records]))
 
     for m in models:
         print(f"\n==================== SCORECARD: {m.upper()} ====================")
@@ -232,20 +338,26 @@ def print_scorecard(records: list[dict[str, Any]]) -> None:
         )
         for arm in arms:
             rows = [r for r in records if r["model"] == m and r["arm"] == arm]
-            a = aggregate_arm(rows)
+            a = aggregate_arm(rows, expected_tasks=task_ids, expected_rounds=expected_rounds)
             if not a:
                 continue
+            pt_s = f"{a['prompt_tokens']:7d}" if a["prompt_tokens"] is not None else f"{'n/a':>7s}"
+            un_s = f"{a['uncached_tokens']:7d}" if a["uncached_tokens"] is not None else f"{'n/a':>7s}"
+            ca_s = f"{a['cache_pct']:5.1f}%" if a["cache_pct"] is not None else f"{'n/a':>6s}"
+            ou_s = f"{a['output_tokens']:6d}" if a["output_tokens"] is not None else f"{'n/a':>6s}"
+            e5_s = f"{a['eff50']:7d}" if a["eff50"] is not None else f"{'n/a':>7s}"
+            e8_s = f"{a['eff80']:7d}" if a["eff80"] is not None else f"{'n/a':>7s}"
             print(
                 f"{arm:14s} {a['passed']:2d}/{a['n']:<2d} ({a['pass_pct']:4.0f}%) "
                 f"{a['rubric_pct']:5.1f}% {a['wall_s']:6.2f}s {a['med_wall_s']:5.1f}s {a['calls']:6.2f} "
-                f"{a['prompt_tokens']:7d} {a['uncached_tokens']:7d} {a['cache_pct']:5.1f}% "
-                f"{a['output_tokens']:6d} {a['eff50']:7d} {a['eff80']:7d}"
+                f"{pt_s} {un_s} {ca_s} {ou_s} {e5_s} {e8_s}"
             )
-            if a["k"] > 1:
+            if a["k"] > 1 or a["missing_attempts"] > 0 or a["usage_censored_trials"] > 0:
                 print(
-                    f"  -> reliability (k={a['k']}): pass@k={a['pass_at_k']}/{a['n_tasks']} "
-                    f"({100.0 * a['pass_at_k'] / a['n_tasks']:.1f}%), "
-                    f"pass^k={a['pass_pow_k']}/{a['n_tasks']} ({100.0 * a['pass_pow_k'] / a['n_tasks']:.1f}%)"
+                    f"  -> reliability (k={a['k']}, missing={a['missing_attempts']}, censored={a['usage_censored_trials']}): "
+                    f"pass@k={a['pass_at_k']}/{a['n_tasks']} ({100.0 * a['pass_at_k'] / a['n_tasks']:.1f}%), "
+                    f"pass^k={a['pass_pow_k']}/{a['n_tasks']} ({a['pass_pow_k_pct']:.1f}%), "
+                    f"p95={a['p95_wall_s']:.2f}s"
                 )
 
         print("\nBy Category:")
@@ -269,13 +381,14 @@ def print_scorecard(records: list[dict[str, Any]]) -> None:
                 rub = 100.0 * sum(r["rubric_score"] for r in rows) / len(rows)
                 wall = sum(r["wall_ms"] for r in rows) / len(rows) / 1000.0
                 calls = sum(r["api_calls"] for r in rows) / len(rows)
-                tok = sum(r["prompt_tokens"] for r in rows) / len(rows)
+                tok_vals = [int(r["prompt_tokens"]) for r in rows if r.get("prompt_tokens") is not None]
+                tok_str = f"{sum(tok_vals) / len(tok_vals):6.0f}in" if tok_vals else "   n/ain"
                 mark = "PASS" if p_cnt == len(rows) else f"FAIL({p_cnt}/{len(rows)})"
                 extra = ""
                 if p_cnt < len(rows):
                     fails = [r["detail"] for r in rows if not r["passed"]]
                     extra = f" [{fails[0][:38]}]"
-                parts.append(f"{arm}:{mark} {rub:3.0f}% {wall:4.1f}s {calls:4.1f}c {tok:6.0f}in{extra}")
+                parts.append(f"{arm}:{mark} {rub:3.0f}% {wall:4.1f}s {calls:4.1f}c {tok_str}{extra}")
             print(f"  {tid:42s} | " + " || ".join(parts))
 
 
@@ -290,6 +403,7 @@ def _run_task_pair(
     cook_bin: Path,
     fh_src: Path,
     print_lock: threading.Lock,
+    plugins_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Run all arms for one (round, model, task) back-to-back through a dedicated isolated proxy."""
     proxy = LoggingApiProxy(api_key, upstream_base=upstream_base)
@@ -308,6 +422,7 @@ def _run_task_pair(
                         ws,
                         prompts,
                         cook_bin=cook_bin,
+                        plugins_dir=plugins_dir,
                         timeout_s=task.timeout_s,
                         max_steps=task.max_steps,
                         harness_cfg=h_cfg,
@@ -375,11 +490,14 @@ def _run_task_pair(
                 out_records.append(rec)
                 mark = "PASS" if passed else "FAIL"
                 with print_lock:
+                    in_s = f"{stats['prompt_tokens']:6d}" if stats["prompt_tokens"] is not None else "   n/a"
+                    ca_s = f"{stats['cache_hit_pct']:4.1f}%" if stats["cache_hit_pct"] is not None else " n/a "
+                    ou_s = f"{stats['completion_tokens']:4d}" if stats["completion_tokens"] is not None else " n/a"
                     print(
                         f"[r{rnd} {m_alias:8s} {task.id:40s} {arm:8s}] {mark} "
                         f"rub={100*rscore:3.0f}% wall={stats['wall_ms']:6.0f}ms "
-                        f"calls={stats['api_calls']:2d} in={stats['prompt_tokens']:6d} "
-                        f"cache={stats['cache_hit_pct']:4.1f}% out={stats['completion_tokens']:4d} "
+                        f"calls={stats['api_calls']:2d} in={in_s} "
+                        f"cache={ca_s} out={ou_s} "
                         f"| {detail[:50]}",
                         flush=True,
                     )
@@ -405,6 +523,7 @@ def main() -> int:
     ap.add_argument("--rounds", type=int, default=1, help="Number of rounds per task (alternates arm order)")
     ap.add_argument("--concurrency", type=int, default=1, help="Parallel task pairs (isolated proxy per worker)")
     ap.add_argument("--cook-bin", default=str(DEFAULT_COOK_BIN))
+    ap.add_argument("--plugins-dir", default="", help="Optional plugins dir paired with --cook-bin")
     ap.add_argument("--freehand-src", default=str(DEFAULT_FREEHAND_SRC))
     ap.add_argument("--out", default="", help="Write full JSON results to this path")
     ap.add_argument("--compare", nargs=2, metavar=("BASE", "CAND"), help="Print scorecards for two saved JSON runs")
@@ -433,7 +552,9 @@ def main() -> int:
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     arms = [a.strip() for a in args.arms.split(",") if a.strip()]
     cook_bin = Path(args.cook_bin)
+    plugins_dir = Path(args.plugins_dir).resolve() if args.plugins_dir else None
     fh_src = Path(args.freehand_src)
+    expected_task_ids = [t.id for t in selected]
     model_specs = {m: resolve_model_spec(m) for m in models}
     print_lock = threading.Lock()
 
@@ -452,7 +573,7 @@ def main() -> int:
             _, api_key, upstream_base = model_specs[m_alias]
             records.extend(
                 _run_task_pair(
-                    api_key, upstream_base, rnd, m_alias, model_id, task, arm_order, cook_bin, fh_src, print_lock
+                    api_key, upstream_base, rnd, m_alias, model_id, task, arm_order, cook_bin, fh_src, print_lock, plugins_dir
                 )
             )
     else:
@@ -471,6 +592,7 @@ def main() -> int:
                     cook_bin,
                     fh_src,
                     print_lock,
+                    plugins_dir,
                 ): idx
                 for idx, (rnd, m_alias, model_id, task, arm_order) in enumerate(jobs)
             }
@@ -480,7 +602,7 @@ def main() -> int:
             if chunk:
                 records.extend(chunk)
 
-    print_scorecard(records)
+    print_scorecard(records, expected_tasks=expected_task_ids, expected_rounds=args.rounds)
     if args.out:
         Path(args.out).write_text(json.dumps(records, indent=2), encoding="utf-8")
         print(f"\nSaved full results to {args.out}")

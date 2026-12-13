@@ -239,14 +239,25 @@ class LoggingApiProxy:
                         pass
 
                 dt_ms = (time.perf_counter() - t0) * 1000
-                pt = int(usage.get("prompt_tokens") or 0)
-                ct = int(usage.get("completion_tokens") or 0)
-                cached = int(
-                    ((usage.get("prompt_tokens_details") or {}).get("cached_tokens"))
-                    or usage.get("prompt_cache_hit_tokens")
-                    or 0
+                has_pt = isinstance(usage, dict) and ("prompt_tokens" in usage) and (usage.get("prompt_tokens") is not None)
+                has_ct = isinstance(usage, dict) and ("completion_tokens" in usage) and (usage.get("completion_tokens") is not None)
+                usage_known = bool(has_pt and has_ct)
+                pt: int | None = int(usage["prompt_tokens"]) if has_pt else None
+                ct: int | None = int(usage["completion_tokens"]) if has_ct else None
+                raw_cached = (
+                    (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                    if isinstance(usage, dict)
+                    else None
                 )
-                rtok = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
+                if raw_cached is None and isinstance(usage, dict):
+                    raw_cached = usage.get("prompt_cache_hit_tokens")
+                cached: int | None = int(raw_cached) if raw_cached is not None else (0 if usage_known else None)
+                raw_rtok = (
+                    (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                    if isinstance(usage, dict)
+                    else None
+                )
+                rtok: int | None = int(raw_rtok) if raw_rtok is not None else (0 if usage_known else None)
                 tools_summary = [
                     {"name": name, "args_preview": args[:100]}
                     for _, (name, args) in sorted(tc_acc.items())
@@ -261,6 +272,7 @@ class LoggingApiProxy:
                             "rc_sent_msgs": rc_sent,
                             "ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
                             "api_ms": round(dt_ms, 1),
+                            "usage_known": usage_known,
                             "prompt_tokens": pt,
                             "cached_tokens": cached,
                             "completion_tokens": ct,
@@ -292,18 +304,45 @@ class LoggingApiProxy:
 
 
 def summarize_calls(calls: list[dict[str, Any]], wall_ms: float) -> dict[str, Any]:
-    """Compute standardized token, cache, latency, and effective-cost metrics."""
+    """Compute standardized token, cache, latency, and effective-cost metrics.
+
+    Preserves missing upstream usage fields as censored (`usage_censored_calls > 0`
+    and `None` token sums when no call reported usage) instead of silently mapping
+    absent usage to zero.
+    """
     api_ms = sum(float(c["api_ms"]) for c in calls)
-    pt = sum(int(c["prompt_tokens"]) for c in calls)
-    cached = sum(int(c["cached_tokens"]) for c in calls)
-    uncached = max(0, pt - cached)
-    ct = sum(int(c["completion_tokens"]) for c in calls)
-    rt = sum(int(c["reasoning_tokens"]) for c in calls)
+    known_calls = [
+        c for c in calls
+        if c.get("usage_known", c.get("prompt_tokens") is not None and c.get("completion_tokens") is not None)
+    ]
+    censored_calls = len(calls) - len(known_calls)
+    all_censored = len(calls) > 0 and len(known_calls) == 0
+    if all_censored:
+        pt: int | None = None
+        cached: int | None = None
+        uncached: int | None = None
+        ct: int | None = None
+        rt: int | None = None
+        cache_hit_pct: float | None = None
+        eff50: float | None = None
+        eff80: float | None = None
+    else:
+        pt = sum(int(c["prompt_tokens"]) for c in known_calls if c.get("prompt_tokens") is not None)
+        cached = sum(int(c.get("cached_tokens") or 0) for c in known_calls)
+        uncached = max(0, pt - cached)
+        ct = sum(int(c["completion_tokens"]) for c in known_calls if c.get("completion_tokens") is not None)
+        rt = sum(int(c.get("reasoning_tokens") or 0) for c in known_calls)
+        cache_hit_pct = round(100.0 * cached / pt, 1) if pt > 0 else 0.0
+        eff50 = round(uncached + 0.5 * cached + 3.0 * ct, 1)
+        eff80 = round(uncached + 0.2 * cached + 4.0 * ct, 1)
     tc = sum(int(c["tool_calls"]) for c in calls)
     rc_sent = sum(int(c["rc_sent_msgs"]) for c in calls)
     errs = [c["error"] for c in calls if c.get("error")]
     return {
         "api_calls": len(calls),
+        "usage_known_calls": len(known_calls),
+        "usage_censored_calls": censored_calls,
+        "usage_censored": censored_calls > 0,
         "tool_calls": tc,
         "wall_ms": round(wall_ms, 1),
         "api_ms": round(api_ms, 1),
@@ -311,18 +350,19 @@ def summarize_calls(calls: list[dict[str, Any]], wall_ms: float) -> dict[str, An
         "prompt_tokens": pt,
         "cached_tokens": cached,
         "uncached_input_tokens": uncached,
-        "cache_hit_pct": round(100.0 * cached / pt, 1) if pt > 0 else 0.0,
+        "cache_hit_pct": cache_hit_pct,
         "completion_tokens": ct,
         "reasoning_tokens": rt,
         "rc_sent_msgs": rc_sent,
-        "eff_cost_50_3": round(uncached + 0.5 * cached + 3.0 * ct, 1),
-        "eff_cost_80_4": round(uncached + 0.2 * cached + 4.0 * ct, 1),
+        "eff_cost_50_3": eff50,
+        "eff_cost_80_4": eff80,
         "http_errors": len(errs),
         "step_trace": [
             {
                 "pt": c["prompt_tokens"],
                 "cached": c["cached_tokens"],
                 "ct": c["completion_tokens"],
+                "usage_known": bool(c.get("usage_known", c.get("prompt_tokens") is not None)),
                 "api_ms": c["api_ms"],
                 "tools": [t["name"] for t in c["tools"]],
                 "err": c["error"],

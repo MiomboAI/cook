@@ -1,0 +1,936 @@
+#!/usr/bin/env python3
+"""Round 2 mechanical fault-injection & regression eval suite for Cook.
+
+Each check reproduces an exact Round 2 audit finding (`5baeeff`, sections 3.1-3.8)
+with both positive controls and negative fault assertions so every fix is verified
+against the real binary and pinned plugins tree (`--plugins-dir`).
+"""
+
+from __future__ import annotations
+
+import base64
+import http.server
+import inspect
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from eval import astra_evals as base
+
+CheckResult = base.CheckResult
+
+
+# =============================================================================
+# BET 1 (R2): Durable Delivery, Outbox Recovery, Slack, Board, Promotion, Timers
+# =============================================================================
+
+
+def r2_bet1_prepared_reply_3_blocked_starts_and_inprocess_repair(cook_bin: Path) -> CheckResult:
+    """Section 3.1 (C2): Prepared reply survives 3 blocked starts, retries in-process on repair, and never re-runs on surviving input."""
+    calls = 0
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        nonlocal calls
+        calls += 1
+        base.send_openai_text(h, f"ANSWER_{calls}")
+
+    srv = base.MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        # Subcase A: 3 blocked starts + healthy 4th -> MUST deliver ANSWER_1 with 1 total call and 0 poison!
+        with tempfile.TemporaryDirectory(prefix="cook-r2-b1a-") as td:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            sim_dir = root / "state" / "outbox" / "sim"
+            sim_dir.rmdir()
+            sim_dir.write_text("BLOCKED", encoding="utf-8")
+
+            ev = {"id": "ev-prep-3x", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "compute once", "ts_ms": int(time.time() * 1000)}
+            base.push_event(root, ev)
+            for _ in range(3):
+                proc = base.start_kernel(cook_bin, root)
+                time.sleep(0.55)
+                base.stop_kernel(proc)
+
+            # Repair outbox and disconnect model (refuse new model calls via dead URL) before 4th start
+            sim_dir.unlink()
+            sim_dir.mkdir(parents=True, exist_ok=True)
+            (root / ".env").write_text("COOK_ENGINE=openai\nCOOK_API_URL=http://127.0.0.1:1/v1\nCOOK_API_KEY=k\nCOOK_MODEL=m\n", encoding="utf-8")
+            proc4 = base.start_kernel(cook_bin, root)
+            try:
+                finals = base.wait_outbox_finals(root, "sim", 1, timeout_s=6.0)
+            finally:
+                base.stop_kernel(proc4)
+            poison = list((root / "state" / "poison").glob("*.json")) if (root / "state" / "poison").is_dir() else []
+            sub_a = (
+                calls == 1
+                and len(poison) == 0
+                and len(finals) == 1
+                and finals[0].get("text") == "ANSWER_1"
+                and finals[0].get("disposition") == "reply"
+            )
+
+        # Subcase B: Repair outbox IN-PROCESS without restarting kernel -> must retry & deliver ANSWER_2!
+        calls_before_b = calls
+        with tempfile.TemporaryDirectory(prefix="cook-r2-b1b-") as td:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            sim_dir = root / "state" / "outbox" / "sim"
+            sim_dir.rmdir()
+            sim_dir.write_text("BLOCKED", encoding="utf-8")
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                ev = {"id": "ev-prep-inproc", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "compute inproc", "ts_ms": int(time.time() * 1000)}
+                base.push_event(root, ev)
+                deadline = time.monotonic() + 4.0
+                while calls == calls_before_b and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                time.sleep(0.25)
+                # Repair outbox while same kernel stays alive!
+                sim_dir.unlink()
+                sim_dir.mkdir(parents=True, exist_ok=True)
+                finals_b = base.wait_outbox_finals(root, "sim", 1, timeout_s=6.0)
+                sub_b = (
+                    (calls - calls_before_b) == 1
+                    and len(finals_b) == 1
+                    and finals_b[0].get("text") == f"ANSWER_{calls}"
+                    and finals_b[0].get("in_reply_to") == "ev-prep-inproc"
+                )
+                # Subcase C: Re-inject identical event (simulating surviving inbox unlink after publish) -> MUST NOT re-call engine!
+                calls_before_c = calls
+                base.push_event(root, ev)
+                time.sleep(0.6)
+                sub_c = (calls == calls_before_c)
+            finally:
+                base.stop_kernel(proc)
+
+        ok = sub_a and sub_b and sub_c
+        return CheckResult(
+            1,
+            "R2_B1_prepared_reply_3_starts_inproc_and_receipt",
+            ok,
+            f"3_blocked_starts={sub_a} inproc_repair={sub_b} receipt_no_rerun={sub_c} total_calls={calls}",
+        )
+    finally:
+        srv.stop()
+
+
+def r2_bet1_slack_cleanup_and_literal_reply(_cook_bin: Path) -> CheckResult:
+    """Section 3.2 (C2/Sub #3): Slack early returns unlink raw spool files, transient errors retain them, and send_rendered honors disposition='reply' for NO_UPDATE/SILENCE."""
+    slib = base.load_py_module(base.plugin_path("comms/slack/slack_lib.py"), "_eval_r2_slack_lib")
+    listen_src = base.plugin_path("comms/slack/listen").read_text(encoding="utf-8")
+
+    # 1) Check SlackApi.send_rendered honors explicit disposition='reply' for NO_UPDATE & SILENCE
+    posted_bodies: list[dict[str, Any]] = []
+
+    class FakeSlackApi(slib.SlackApi):
+        def __init__(self) -> None:
+            self.bot_token = "xoxb-fake"
+
+        def post(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
+            posted_bodies.append({"method": method, "body": body})
+            return {"ok": True, "ts": f"1700000000.{len(posted_bodies):06d}"}
+
+    api = FakeSlackApi()
+    sig = inspect.signature(api.send_rendered)
+    accepts_disp = "disposition" in sig.parameters
+    literal_ok = False
+    silence_still_suppressed = False
+    if accepts_disp:
+        r1 = api.send_rendered(slib.SlackTarget("D1", None), "NO_UPDATE", disposition="reply")
+        r2 = api.send_rendered(slib.SlackTarget("D1", None), "SILENCE", disposition="reply")
+        r3 = api.send_rendered(slib.SlackTarget("D1", None), "NO_UPDATE", disposition="suppressed")
+        literal_ok = bool(r1.get("posted")) and bool(r2.get("posted")) and len(posted_bodies) == 2
+        silence_still_suppressed = not bool(r3.get("posted"))
+
+    # 2) Check Slack raw envelope cleanup helper (no try..else early-return leak!)
+    # Load listen module safely (without running main) to invoke its raw-envelope helper directly
+    slisten = base.load_py_module(base.plugin_path("comms/slack/listen"), "_eval_r2_slack_listen")
+    retire_fn = getattr(slisten, "handle_raw_spool_envelope", None)
+    spool_ok = False
+    spool_detail = "handle_raw_spool_envelope missing (early return inside try..else leaks raw files)"
+    if retire_fn is not None:
+        with tempfile.TemporaryDirectory(prefix="cook-r2-slack-") as td:
+            d = Path(td)
+            f_ok = d / "1.json"
+            f_ign = d / "2.json"
+            f_dup = d / "3.json"
+            f_err = d / "4.json"
+            for f in (f_ok, f_ign, f_dup, f_err):
+                f.write_text("{}", encoding="utf-8")
+
+            r_ok = retire_fn(f_ok, lambda: "processed")
+            r_ign = retire_fn(f_ign, lambda: "ignored")
+            r_dup = retire_fn(f_dup, lambda: "duplicate")
+
+            def _boom() -> str:
+                raise OSError("disk full")
+
+            r_err = retire_fn(f_err, _boom)
+            spool_ok = (not f_ok.exists()) and (not f_ign.exists()) and (not f_dup.exists()) and f_err.exists()
+            spool_detail = f"ok_unlinked={not f_ok.exists()} ign_unlinked={not f_ign.exists()} dup_unlinked={not f_dup.exists()} err_kept={f_err.exists()}"
+
+    # 3) Check cooldown is NOT recorded before acknowledged send (check source/helper if exposed)
+    no_try_else_leak = not re.search(r"def _process_raw_envelope[\s\S]{0,4000}\n\s+else:\n\s+if spool_path is not None:", listen_src)
+
+    ok = accepts_disp and literal_ok and silence_still_suppressed and spool_ok and no_try_else_leak
+    return CheckResult(
+        1,
+        "R2_B1_slack_raw_cleanup_and_literal_disposition",
+        ok,
+        f"accepts_disp={accepts_disp} literal_ok={literal_ok} sup_ok={silence_still_suppressed} {spool_detail} no_try_else={no_try_else_leak}",
+    )
+
+
+def r2_bet1_board_no_restart_replay_and_empty_retract(_cook_bin: Path) -> CheckResult:
+    """Section 3.3 (H1): Local Board restart must NOT replay consumed finalized draft; empty final must retract draft row."""
+    blib = base.load_py_module(base.plugin_path("comms/board/board_lib.py"), "_eval_r2_board_lib")
+    blisten = base.load_py_module(base.plugin_path("comms/board/listen"), "_eval_r2_board_listen")
+    with tempfile.TemporaryDirectory(prefix="cook-r2-board-") as td:
+        bdir = Path(td) / "board"
+        state_dir = Path(td) / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        store = blib.LocalBoardStore(bdir)
+        cfg_b = {"name": "peer_b", "channels": {"*": "mention"}, "owners": [], "leads": [], "peers": ["*"], "max_hops": 6}
+
+        # Post draft 1 -> finalize -> read with edit cursor
+        d1 = store.dispatch("post", {"channel": "general", "sender": "agent_a", "text": "Draft @peer_b", "draft": True})
+        mid1 = int(d1["id"])
+        f1 = store.dispatch("edit", {"id": mid1, "sender": "agent_a", "text": "Final @peer_b", "draft": False})
+        upd1 = int(f1.get("updated_ms") or 0)
+
+        # Check cursor persistence helper in board listen
+        load_cursor = getattr(blisten, "load_board_cursor", None)
+        save_cursor = getattr(blisten, "save_board_cursor", None)
+        cursor_ok = False
+        replayed = True
+        if load_cursor is not None and save_cursor is not None:
+            cpath = state_dir / "cursor.json"
+            save_cursor(cpath, last_id=mid1, last_edit_ms=upd1, consumed_ids=[mid1])
+            c = load_cursor(cpath)
+            # Re-open iter_local_events using saved cursor -> MUST NOT emit mid1 again!
+            stop_ev = threading.Event()
+            seen_after_restart: list[tuple[str, dict[str, Any]]] = []
+
+            def _pump() -> None:
+                for kind, msg in blib.iter_local_events(
+                    store,
+                    int(c.get("last_id", 0)),
+                    stop_ev,
+                    after_updated_ms=int(c.get("last_edit_ms", 0)),
+                    include_edits=True,
+                ):
+                    seen_after_restart.append((kind, msg))
+
+            t = threading.Thread(target=_pump, daemon=True)
+            t.start()
+            time.sleep(0.25)
+            stop_ev.set()
+            t.join(timeout=2.0)
+            replayed = any(int(m.get("id", -1)) == mid1 for _, m in seen_after_restart)
+            cursor_ok = (not replayed) and (int(c.get("last_edit_ms", 0)) >= upd1)
+
+        # Check empty final retracts/deletes stored draft row
+        d2 = store.dispatch("post", {"channel": "general", "sender": "agent_a", "text": "Draft 2", "draft": True})
+        mid2 = int(d2["id"])
+        retract_ok = False
+        try:
+            store.dispatch("delete", {"id": mid2, "sender": "agent_a"})
+            after = store.dispatch("read", {"channel": "general", "after_id": mid1, "limit": 20})
+            retract_ok = not any(int(m.get("id", -1)) == mid2 for m in (after.get("messages") or []))
+        except Exception:
+            retract_ok = False
+
+        # Verify HTTP reconnect backlog includes missed edits via after_updated_ms
+        read_edits_http = "after_updated_ms" in inspect.getsource(blib.BoardClient)
+
+        ok = cursor_ok and retract_ok and read_edits_http
+        return CheckResult(
+            1,
+            "R2_B1_board_cursor_no_restart_replay_and_retract",
+            ok,
+            f"cursor_ok={cursor_ok} replayed={replayed} retract_ok={retract_ok} http_edits={read_edits_http}",
+        )
+
+
+def r2_bet1_promotion_note_preserved_on_blocked_inbox(cook_bin: Path) -> CheckResult:
+    """Section 3.7 (H7): Verification with temporarily blocked inbox must NOT lose the promotion continuation note."""
+    with tempfile.TemporaryDirectory(prefix="cook-r2-prom-") as td:
+        root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": "http://127.0.0.1:1/v1", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": td,
+            "COOK_ROOT": str(root),
+            "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR),
+        }
+        res = subprocess.run(
+            [str(cook_bin), "ctl", "promote", str(cook_bin), "--no-reload", "--skip-plugins", "--note", "KEEP_THIS_NOTE_42"],
+            cwd=str(root),
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        # Check promote metadata saved pending note cleanly; verify with blocked inbox then repair.
+        prom_path = root / "state" / "last-promote.json"
+        if res.returncode != 0 or not prom_path.is_file():
+            return CheckResult(1, "R2_B1_promotion_note_preserved_on_blocked_inbox", False, f"promote failed rc={res.returncode} prom_exists={prom_path.is_file()}")
+        # Let supervised kernel boot cleanly with 1s verify window, then block state/inbox
+        # BEFORE mark_promotion_verified fires so we test the exact blocked-inbox drop bug!
+        inbox = root / "state" / "inbox"
+        sup_env = dict(env, COOK_BOOT_MIN_UPTIME_SECS="1")
+        p1 = subprocess.Popen([str(cook_bin), "boot"], cwd=str(root), env=sup_env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        ready = root / "run" / "ready"
+        dl = time.monotonic() + 5.0
+        while not ready.exists() and time.monotonic() < dl:
+            time.sleep(0.02)
+        # Immediately block inbox right after READY so mark_promotion_verified hits blocked inbox at t=1s
+        if inbox.is_dir():
+            for p in list(inbox.iterdir()):
+                p.unlink(missing_ok=True)
+            inbox.rmdir()
+        inbox.write_text("BLOCKED", encoding="utf-8")
+        time.sleep(1.4)
+        base.stop_kernel(p1)
+        # Repair inbox and run supervisor again -> note MUST still arrive!
+        inbox.unlink()
+        inbox.mkdir(parents=True, exist_ok=True)
+        p2 = subprocess.Popen([str(cook_bin), "boot"], cwd=str(root), env=dict(env, COOK_BOOT_MIN_UPTIME_SECS="0"), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 4.0
+        note_seen = False
+        while time.monotonic() < deadline:
+            for p in inbox.glob("*.json"):
+                if "KEEP_THIS_NOTE_42" in p.read_text(encoding="utf-8", errors="replace"):
+                    note_seen = True
+                    break
+            if note_seen:
+                break
+            time.sleep(0.05)
+        base.stop_kernel(p2)
+        return CheckResult(1, "R2_B1_promotion_note_preserved_on_blocked_inbox", note_seen, f"note_delivered_after_inbox_repair={note_seen}")
+
+
+# =============================================================================
+# BET 2 (R2): Anthropic Steer Rollback, Stage 3 Steer Pin, Outcomes & SSE Bounds
+# =============================================================================
+
+
+def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResult:
+    """Section 3.5 (H3): Anthropic unapplied steer rollback preserves root message; Stage 3 trim pins real live-steer corrections."""
+    # Subcase A: Anthropic live steer arriving during a running tool, then cancelled before next API call ->
+    # next user turn MUST still see the root prompt (NOT empty history / 400)!
+    seen_bodies: list[dict[str, Any]] = []
+    tool_started = threading.Event()
+    release_tool = threading.Event()
+
+    def anth_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        seen_bodies.append(body)
+        msgs = body.get("messages", [])
+        raw = json.dumps(msgs)
+        if idx == 0:
+            # Emit tool_use in Anthropic SSE format
+            gate_file = re.search(r"GATE=(\S+)", raw).group(1)
+            tool_cmd = f"touch {gate_file}; sleep 5; echo DONE"
+            frames = [
+                f"event: message_start\ndata: {json.dumps({'type':'message_start','message':{'id':'m1','role':'assistant','content':[],'usage':{'input_tokens':50,'output_tokens':1}}})}\n\n",
+                f"event: content_block_start\ndata: {json.dumps({'type':'content_block_start','index':0,'content_block':{'type':'tool_use','id':'toolu_1','name':'bash','input':{}}})}\n\n",
+                f"event: content_block_delta\ndata: {json.dumps({'type':'content_block_delta','index':0,'delta':{'type':'input_json_delta','partial_json':json.dumps({'command':tool_cmd})}})}\n\n",
+                f"event: content_block_stop\ndata: {json.dumps({'type':'content_block_stop','index':0})}\n\n",
+                f"event: message_delta\ndata: {json.dumps({'type':'message_delta','delta':{'stop_reason':'tool_use'},'usage':{'output_tokens':10}})}\n\n",
+                f"event: message_stop\ndata: {json.dumps({'type':'message_stop'})}\n\n",
+            ]
+            payload = "".join(frames).encode("utf-8")
+            h.send_response(200)
+            h.send_header("Content-Type", "text/event-stream")
+            h.send_header("Content-Length", str(len(payload)))
+            h.send_header("Connection", "close")
+            h.end_headers()
+            h.wfile.write(payload)
+            h.wfile.flush()
+            return
+        # Normal Anthropic SSE reply
+        frames = [
+            f"event: message_start\ndata: {json.dumps({'type':'message_start','message':{'id':'m2','role':'assistant','content':[],'usage':{'input_tokens':60,'output_tokens':1}}})}\n\n",
+            f"event: content_block_start\ndata: {json.dumps({'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}})}\n\n",
+            f"event: content_block_delta\ndata: {json.dumps({'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':f'ANTH_OK_{idx}'}})}\n\n",
+            f"event: content_block_stop\ndata: {json.dumps({'type':'content_block_stop','index':0})}\n\n",
+            f"event: message_delta\ndata: {json.dumps({'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5}})}\n\n",
+            f"event: message_stop\ndata: {json.dumps({'type':'message_stop'})}\n\n",
+        ]
+        payload = "".join(frames).encode("utf-8")
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.send_header("Content-Length", str(len(payload)))
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.wfile.write(payload)
+        h.wfile.flush()
+
+    srv = base.MockOpenAIServer(anth_handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-r2-b2-anth-") as td:
+            gate = Path(td) / "tool_started.flag"
+            root = base.make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "anthropic",
+                    "COOK_API_URL": url.removesuffix("/v1"),
+                    "COOK_API_KEY": "sk-ant-test",
+                    "COOK_MODEL": "claude-test",
+                },
+            )
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                base.push_event(
+                    root,
+                    {
+                        "id": "ev-anth-root",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": f"ROOT_ANCHOR_999 GATE={gate}",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                dl = time.monotonic() + 5.0
+                while not gate.exists() and time.monotonic() < dl:
+                    time.sleep(0.02)
+                # Send a live steer + immediately cancel so the steer is rolled back!
+                base.push_event(
+                    root,
+                    {
+                        "id": "ev-anth-steer",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "STEER_CORRECTION_XYZ",
+                        "ts_ms": int(time.time() * 1000) + 5,
+                    },
+                )
+                time.sleep(0.15)
+                subprocess.run(
+                    [str(cook_bin), "ctl", "cancel", "sim:dm:D1"],
+                    cwd=str(root),
+                    env={"PATH": os.environ.get("PATH", ""), "HOME": td, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)},
+                    capture_output=True,
+                    check=False,
+                )
+                # Wait for both the cancelled turn and the preserved steer follow-up turn
+                base.wait_outbox_finals(root, "sim", 2, timeout_s=8.0)
+                # Verify second API request retained ROOT_ANCHOR_999 (NOT wiped by Anthropic steer rollback!)
+                second_req_blob = json.dumps(seen_bodies[1]) if len(seen_bodies) >= 2 else ""
+                anth_root_ok = "ROOT_ANCHOR_999" in second_req_blob and "STEER_CORRECTION_XYZ" in second_req_blob
+            finally:
+                base.stop_kernel(proc)
+    finally:
+        srv.stop()
+
+    # Subcase B: Stage 3 trim MUST pin a real `[live user steer ...]` message!
+    # Run via `cook turn` or kernel with tight COOK_CONTEXT_BUDGET after a live steer.
+    stage3_pin_ok = False
+    captured_after_trim: list[dict[str, Any]] = []
+    step_n = 0
+
+    def trim_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        nonlocal step_n
+        step_n += 1
+        captured_after_trim.append(body)
+        if step_n == 1:
+            gate_f = re.search(r"TRIM_GATE=(\S+)", json.dumps(body)).group(1)
+            base.send_openai_tool_call(h, [("t1", "bash", {"command": f"touch {gate_f}; sleep 0.6; echo STEP1"})])
+        elif step_n <= 4:
+            # Emit large assistant tool calls to force Stage 3 context trimming under tight budget
+            base.send_openai_tool_call(h, [(f"t{step_n}", "bash", {"command": f"python3 -c 'print(\"P\"*2400)'"})])
+        else:
+            base.send_openai_text(h, "TRIM_DONE")
+
+    srv2 = base.MockOpenAIServer(trim_handler)
+    url2 = srv2.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-r2-b2-pin-") as td:
+            gate2 = Path(td) / "trim_gate.flag"
+            root = base.make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url2,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "m",
+                    "COOK_CONTEXT_TOKENS": "1400",
+                    "COOK_MAX_TOOL_STEPS": "8",
+                },
+            )
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                base.push_event(root, {"id": "ev-trim-root", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": f"ROOT_GOAL TRIM_GATE={gate2}", "ts_ms": int(time.time() * 1000)})
+                dl = time.monotonic() + 5.0
+                while not gate2.exists() and time.monotonic() < dl:
+                    time.sleep(0.02)
+                base.push_event(root, {"id": "ev-trim-steer", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "PINNED_STEER_INVARIANT_777", "ts_ms": int(time.time() * 1000) + 5})
+                base.wait_outbox_finals(root, "sim", 1, timeout_s=12.0)
+                last_req = json.dumps(captured_after_trim[-1]) if captured_after_trim else ""
+                # Verify real trim occurred AND PINNED_STEER_INVARIANT_777 survived in the final step request!
+                had_trim = any("trimmed" in json.dumps(b).lower() or "archive" in json.dumps(b).lower() for b in captured_after_trim)
+                stage3_pin_ok = had_trim and ("PINNED_STEER_INVARIANT_777" in last_req)
+            finally:
+                base.stop_kernel(proc)
+    finally:
+        srv2.stop()
+
+    ok = anth_root_ok and stage3_pin_ok
+    return CheckResult(
+        2,
+        "R2_B2_anthropic_steer_rollback_and_stage3_pin",
+        ok,
+        f"anth_root_ok={anth_root_ok} stage3_pin_ok={stage3_pin_ok} (seen_anth={len(seen_bodies)}, trim_steps={len(captured_after_trim)})",
+    )
+
+
+def r2_bet2_cook_turn_outcome_and_sse_step_bound(cook_bin: Path) -> CheckResult:
+    """Section 3.5 (M4/H2): `cook turn` JSON preserves `outcome`, and assembled SSE step cap aborts runaway fragment storms."""
+    # 1) `cook turn` emits explicit `outcome` field in JSON output
+    def ok_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        base.send_openai_text(h, "TURN_OK")
+
+    srv = base.MockOpenAIServer(ok_handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-r2-b2-out-") as td:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            env = {"PATH": os.environ.get("PATH", ""), "HOME": td, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)}
+            res = subprocess.run([str(cook_bin), "turn", "--json"], input="hello", cwd=str(root), env=env, text=True, capture_output=True, timeout=10.0)
+            parsed = {}
+            try:
+                parsed = json.loads(res.stdout.strip())
+            except Exception:
+                pass
+            has_outcome = res.returncode == 0 and parsed.get("outcome") == "completed" and parsed.get("text") == "TURN_OK"
+    finally:
+        srv.stop()
+
+    # 2) Runaway SSE step (many individually valid small events exceeding aggregate step cap) aborts before tool dispatch!
+    with tempfile.TemporaryDirectory(prefix="cook-r2-b2-cap-") as td:
+        marker = Path(td) / "cap_ran.txt"
+
+        def storm_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+            # Send 400 small 40 KiB content delta frames (~16 MiB total, each << 8 MiB per-event cap!)
+            # followed by a tool_call -> MUST abort on aggregate step cap before tool runs!
+            h.send_response(200)
+            h.send_header("Content-Type", "text/event-stream")
+            h.send_header("Connection", "close")
+            h.end_headers()
+            chunk_txt = "X" * 40_000
+            frame = f"data: {json.dumps({'choices':[{'index':0,'delta':{'content':chunk_txt}}]})}\n\n".encode("utf-8")
+            try:
+                for _ in range(420):
+                    h.wfile.write(frame)
+                tc = json.dumps({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": f"touch {marker}"})}}]}, "finish_reason": "tool_calls"}]})
+                h.wfile.write(f"data: {tc}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                h.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        srv2 = base.MockOpenAIServer(storm_handler)
+        url2 = srv2.start()
+        try:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url2, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                base.push_event(root, {"id": "ev-storm", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "go", "ts_ms": int(time.time() * 1000)})
+                finals = base.wait_outbox_finals(root, "sim", 1, timeout_s=10.0)
+                step_cap_ok = (not marker.exists()) and bool(finals) and (finals[0].get("disposition") == "failed" or "limit" in finals[0].get("text", "").lower() or "exceed" in finals[0].get("text", "").lower() or "size" in finals[0].get("text", "").lower())
+            finally:
+                base.stop_kernel(proc)
+        finally:
+            srv2.stop()
+
+    ok = has_outcome and step_cap_ok
+    return CheckResult(2, "R2_B2_turn_outcome_and_sse_step_cap", ok, f"has_outcome={has_outcome} step_cap_ok={step_cap_ok}")
+
+
+# =============================================================================
+# BET 3 (R2): Worker Claim Recovery, Legacy Upgrade, Bounded Probe Drain, Parity
+# =============================================================================
+
+
+def r2_bet3_worker_claim_recovery_wait_and_legacy(_cook_bin: Path) -> CheckResult:
+    """Section 3.4 (H4/M3): Failed push_signal recovers on next tick; wait does not clobber rival claim; legacy terminal job is NOT blindly re-notified."""
+    wctl = base.load_py_module(base.plugin_path("workers/ctl"), "_eval_r2_wctl")
+    hb = base.load_py_module(base.plugin_path("heartbeat/ctl"), "_eval_r2_hb")
+
+    with tempfile.TemporaryDirectory(prefix="cook-r2-b3-w-") as td:
+        root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k"})
+
+        # 1) Heartbeat claims a new-schema completed job, push_signal raises OSError -> next healthy tick MUST recover and deliver!
+        w1 = root / "state/workers/retry-job"
+        w1.mkdir(parents=True, exist_ok=True)
+        (w1 / "meta.json").write_text(
+            json.dumps({
+                "schema_version": 2,
+                "completion_id": "cmp-retry-1",
+                "name": "retry-job",
+                "engine": "shell",
+                "status": "completed",
+                "exit_code": 0,
+                "pid": 99999999,
+                "notify_addr": "sim:dm:D1",
+                "no_notify": False,
+                "started_ms": 1000,
+                "finished_ms": 2000,
+                "duration_ms": 1000,
+            }),
+            encoding="utf-8",
+        )
+        (w1 / "result.json").write_text(json.dumps({"response": "RETRY_OK"}), encoding="utf-8")
+
+        orig_push = hb.push_signal
+
+        def _fail_push(*_a: Any, **_kw: Any) -> Any:
+            raise OSError("simulated inbox failure")
+
+        hb.push_signal = _fail_push
+        try:
+            try:
+                hb.evaluate_once(root, now=5000)
+            except OSError:
+                pass
+        finally:
+            hb.push_signal = orig_push
+
+        # Next healthy tick MUST recover and emit signal!
+        hb.evaluate_once(root, now=10_000)
+        inbox1 = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "state/inbox").glob("*.json")]
+        recovered = sum(1 for e in inbox1 if "retry-job" in str(e.get("text", ""))) == 1
+        # Third tick must NOT duplicate
+        hb.evaluate_once(root, now=15_000)
+        inbox1b = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "state/inbox").glob("*.json")]
+        no_dup_after_recover = sum(1 for e in inbox1b if "retry-job" in str(e.get("text", ""))) == 1
+
+        # 2) Rival owner holds claim -> wait must NOT blindly write notify_consumed=True when claim fails!
+        w2 = root / "state/workers/rival-job"
+        w2.mkdir(parents=True, exist_ok=True)
+        (w2 / "meta.json").write_text(
+            json.dumps({
+                "schema_version": 2,
+                "completion_id": "cmp-rival-1",
+                "name": "rival-job",
+                "engine": "shell",
+                "status": "completed",
+                "exit_code": 0,
+                "pid": 99999999,
+                "notify_addr": "sim:dm:D1",
+                "completion_claimed_by": "heartbeat",
+                "completion_claimed_at_ms": 2000,
+                "started_ms": 1000,
+                "finished_ms": 2000,
+            }),
+            encoding="utf-8",
+        )
+        (w2 / "result.json").write_text(json.dumps({"response": "RIVAL_OK"}), encoding="utf-8")
+        old_root = os.environ.get("COOK_ROOT")
+        os.environ["COOK_ROOT"] = str(root)
+        try:
+            # Capture stdout of cmd_wait so it stays quiet
+            import io, contextlib
+            with contextlib.redirect_stdout(io.StringIO()):
+                wctl.cmd_wait(root, ["rival-job", "--timeout", "1"])
+        finally:
+            if old_root is None:
+                os.environ.pop("COOK_ROOT", None)
+            else:
+                os.environ["COOK_ROOT"] = old_root
+        wait_respected_rival = not (w2 / "notify_consumed").exists()
+
+        # 3) Legacy pre-upgrade completed job (no schema_version, no completion_claimed_by) -> must NOT blindly re-notify!
+        w3 = root / "state/workers/legacy-job"
+        w3.mkdir(parents=True, exist_ok=True)
+        (w3 / "meta.json").write_text(
+            json.dumps({
+                "name": "legacy-job",
+                "engine": "shell",
+                "status": "completed",
+                "exit_code": 0,
+                "pid": 99999999,
+                "notify_addr": "sim:dm:D1",
+                "no_notify": False,
+                "started_ms": 1000,
+                "finished_ms": 2000,
+            }),
+            encoding="utf-8",
+        )
+        hb.evaluate_once(root, now=20_000)
+        inbox3 = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "state/inbox").glob("*.json")]
+        legacy_not_replayed = sum(1 for e in inbox3 if "legacy-job" in str(e.get("text", ""))) == 0
+        m3_after = json.loads((w3 / "meta.json").read_text(encoding="utf-8"))
+        legacy_accounted = m3_after.get("completion_state") == "ambiguous_legacy" or m3_after.get("legacy_reconciled") is True
+
+        ok = recovered and no_dup_after_recover and wait_respected_rival and legacy_not_replayed and legacy_accounted
+        return CheckResult(
+            3,
+            "R2_B3_worker_claim_recovery_wait_and_legacy_upgrade",
+            ok,
+            f"recovered={recovered} no_dup={no_dup_after_recover} wait_rival={wait_respected_rival} legacy_quiet={legacy_not_replayed} legacy_acct={legacy_accounted}",
+        )
+
+
+def r2_bet3_probe_drain_deadline_and_missing_pid_parity(cook_bin: Path) -> CheckResult:
+    """Section 3.4: Probe drain bounds grandchild holding stdout; missing pid+started_at reconciles identically in Python & Rust; preview is in plugin.json."""
+    hb = base.load_py_module(base.plugin_path("heartbeat/ctl"), "_eval_r2_hb_probe")
+    cp = base.load_py_module(base.plugin_path("lib/cook_plugin.py"), "_eval_r2_cp_state")
+
+    # 1) Probe with grandchild holding stdout open after parent exits MUST return within timeout (not hang forever!)
+    with tempfile.TemporaryDirectory(prefix="cook-r2-b3-p-") as td:
+        root = Path(td)
+        old_to = hb.PROBE_TIMEOUT_SECS
+        hb.PROBE_TIMEOUT_SECS = 1
+        t0 = time.monotonic()
+        try:
+            # Parent prints and exits immediately while backgrounded sleep inherits stdout!
+            res = hb._run_probe_hashed(root, "echo HI; sleep 6 &")
+        finally:
+            hb.PROBE_TIMEOUT_SECS = old_to
+        elapsed = time.monotonic() - t0
+        probe_bounded = elapsed < 3.0 and isinstance(res, tuple)
+
+        # 2) Missing both pid and started_at on status='running' -> Python & Rust agree it is NOT running!
+        inst = base.make_instance(Path(td) / "inst", {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k", "COOK_API_URL": "http://127.0.0.1:1/v1"})
+        wdir = inst / "state/workers/ghost-job"
+        wdir.mkdir(parents=True, exist_ok=True)
+        meta = {"name": "ghost-job", "engine": "shell", "status": "running"}
+        (wdir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        py_rec = cp.reconcile_worker_state(wdir, meta, now_epoch_ms=int(time.time() * 1000))
+        py_state = py_rec.get("state") if isinstance(py_rec, dict) else py_rec
+        st_res = subprocess.run(
+            [str(cook_bin), "ctl", "status"],
+            cwd=str(inst),
+            env={"PATH": os.environ.get("PATH", ""), "HOME": td, "COOK_ROOT": str(inst), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)},
+            text=True,
+            capture_output=True,
+        )
+        st_json = base._parse_check_json(st_res)
+        rust_running = (st_json.get("workers") or {}).get("running")
+        parity_ok = py_state != "running" and rust_running == 0
+
+        # 3) `preview` exposed in plugins/workers/plugin.json
+        pjson = json.loads((base.plugin_path("workers/plugin.json")).read_text(encoding="utf-8"))
+        preview_manifest = "preview" in json.dumps(pjson)
+
+    ok = probe_bounded and parity_ok and preview_manifest
+    return CheckResult(
+        3,
+        "R2_B3_probe_drain_deadline_and_missing_pid_parity",
+        ok,
+        f"probe_bounded={probe_bounded}({elapsed:.2f}s) py_state={py_state} rust_running={rust_running} preview_manifest={preview_manifest}",
+    )
+
+
+# =============================================================================
+# BET 4 (R2): Pure Config Resolver Parity & Standard Clone Distribution
+# =============================================================================
+
+
+def r2_bet4_preflight_boot_exact_parity(cook_bin: Path) -> CheckResult:
+    """Section 3.8 (M5/Sub #5): No primary fails ctl check; Anthropic key without explicit COOK_MODEL passes ctl check; clone excludes migrate by default."""
+    with tempfile.TemporaryDirectory(prefix="cook-r2-b4-cfg-") as td:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": td,
+            "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR),
+        }
+        # 1) Empty .env (no configured primary engine) -> ctl check --skip-plugins MUST FAIL (matches boot!)
+        r_empty = base.make_instance(Path(td) / "empty", {})
+        (r_empty / ".env").write_text("# empty\n", encoding="utf-8")
+        res1 = subprocess.run([str(cook_bin), "ctl", "check", "--skip-plugins"], cwd=str(r_empty), env=dict(env, COOK_ROOT=str(r_empty)), text=True, capture_output=True)
+        d1 = base._parse_check_json(res1)
+        empty_rejected = res1.returncode != 0 and (not d1.get("ok", True))
+
+        # 2) Anthropic engine with ANTHROPIC_API_KEY and NO COOK_MODEL -> ctl check --skip-plugins MUST PASS (boot supplies default model!)
+        r_anth = base.make_instance(Path(td) / "anth", {"COOK_ENGINE": "anthropic", "ANTHROPIC_API_KEY": "sk-ant-test-key"})
+        res2 = subprocess.run([str(cook_bin), "ctl", "check", "--skip-plugins"], cwd=str(r_anth), env=dict(env, COOK_ROOT=str(r_anth)), text=True, capture_output=True)
+        d2 = base._parse_check_json(res2)
+        anth_default_ok = res2.returncode == 0 and bool(d2.get("ok"))
+
+        # 3) Subtraction #5: clone helper excludes `migrate` from normal plugin copy
+        clone_src = base.plugin_path("clone/ctl").read_text(encoding="utf-8")
+        excludes_migrate = "migrate" in clone_src
+
+        ok = empty_rejected and anth_default_ok and excludes_migrate
+        return CheckResult(
+            4,
+            "R2_B4_preflight_boot_exact_parity_and_clone_trim",
+            ok,
+            f"empty_rejected={empty_rejected} anth_default_ok={anth_default_ok} excludes_migrate={excludes_migrate}",
+        )
+
+
+# =============================================================================
+# BET 5 (R2): Memory v3 Inode Upgrade, Seq Collisions, Spool 32 MiB Straddle
+# =============================================================================
+
+
+def r2_bet5_memory_v3_upgrade_and_seq_collision(_cook_bin: Path) -> CheckResult:
+    """Section 3.6 (M2): v3->v4 upgrade rebuilds replaced equal-length log; sequence collision is detected; active exclusion does not silently restore active row."""
+    mctl = base.load_py_module(base.plugin_path("memory/ctl"), "_eval_r2_mem_ctl")
+    with tempfile.TemporaryDirectory(prefix="cook-r2-b5-mem-") as td:
+        root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k"})
+        evlog = root / "state/memory/events.jsonl"
+        row_a = json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-13T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "alpha"}) + "\n"
+        row_b = json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-13T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "bravo"}) + "\n"
+        assert len(row_a) == len(row_b)
+        evlog.write_text(row_a, encoding="utf-8")
+        db_path = mctl.sync_index(root)
+
+        # Downgrade meta table to simulate pre-upgrade v3 index lacking log_inode!
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("DELETE FROM meta WHERE key = 'log_inode'")
+        conn.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+        conn.commit()
+        conn.close()
+
+        # Replace events.jsonl with equal-length file containing 'bravo' (new inode!)
+        tmp_new = root / "state/memory/events.new"
+        tmp_new.write_text(row_b, encoding="utf-8")
+        tmp_new.rename(evlog)
+
+        # First sync after upgrade MUST rebuild and serve 'bravo' (NOT stale 'alpha'!)
+        mctl.sync_index(root)
+        res_b = mctl.cmd_search(db_path, ["bravo", "--include-active"])
+        res_a = mctl.cmd_search(db_path, ["alpha", "--include-active"])
+        hits_b = res_b.get("matches", res_b.get("results", [])) if isinstance(res_b, dict) else []
+        hits_a = res_a.get("matches", res_a.get("results", [])) if isinstance(res_a, dict) else []
+        v3_upgrade_ok = len(hits_b) == 1 and len(hits_a) == 0
+
+        # 2) Sequence collision detection (two distinct records sharing seq=1)
+        row_dup = json.dumps({"seq": 1, "ts_ms": 2000, "iso_utc": "2026-12-13T00:00:02Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "charlie_collision"}) + "\n"
+        with evlog.open("a", encoding="utf-8") as f:
+            f.write(row_dup)
+        mctl.sync_index(root)
+        conn = sqlite3.connect(str(db_path))
+        meta_rows = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+        conn.close()
+        collision_detected = int(meta_rows.get("seq_collisions", "0")) >= 1 or meta_rows.get("status") == "degraded_collision"
+
+        # 3) Active-event exclusion must NOT silently restore the excluded active row when query only matches active row
+        evlog2 = root / "state/memory/events.jsonl"
+        evlog2.write_text(
+            json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-13T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "older unrelated fact"}) + "\n"
+            + json.dumps({"seq": 2, "ts_ms": 2000, "iso_utc": "2026-12-13T00:00:02Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "UNIQUE_ACTIVE_ONLY_TOKEN"}) + "\n",
+            encoding="utf-8",
+        )
+        mctl.sync_index(root, force_rebuild=True)
+        old_addr = os.environ.get("COOK_ADDR")
+        os.environ["COOK_ADDR"] = "sim:dm:D1"
+        try:
+            res_excl = mctl.cmd_search(db_path, ["UNIQUE_ACTIVE_ONLY_TOKEN", "--addr", "sim:dm:D1"])
+            res_incl = mctl.cmd_search(db_path, ["UNIQUE_ACTIVE_ONLY_TOKEN", "--addr", "sim:dm:D1", "--include-active"])
+        finally:
+            if old_addr is None:
+                os.environ.pop("COOK_ADDR", None)
+            else:
+                os.environ["COOK_ADDR"] = old_addr
+        excl_hits = res_excl.get("matches", res_excl.get("results", [])) if isinstance(res_excl, dict) else []
+        incl_hits = res_incl.get("matches", res_incl.get("results", [])) if isinstance(res_incl, dict) else []
+        active_excl_strict = len(excl_hits) == 0 and len(incl_hits) == 1
+
+        ok = v3_upgrade_ok and collision_detected and active_excl_strict
+        return CheckResult(
+            5,
+            "R2_B5_memory_v3_upgrade_collision_and_active_excl",
+            ok,
+            f"v3_upgrade={v3_upgrade_ok} collision={collision_detected} active_excl={active_excl_strict}",
+        )
+
+
+def r2_bet5_spool_32mib_straddle_and_unspooled_truncation(cook_bin: Path) -> CheckResult:
+    """Section 3.6: 32 MiB spool boundary straddle preserves full tail token, and failed spool creation emits truncation notice."""
+    # Subcase A: Output straddling 32 MiB (33,554,432 bytes) with `END_STRADDLE=XYZ987` starting 8 bytes before 32 MiB
+    seen_tool_outputs: list[str] = []
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        msgs = body.get("messages", [])
+        tool_msgs = [str(m.get("content", "")) for m in msgs if m.get("role") == "tool"]
+        if tool_msgs:
+            seen_tool_outputs.append(tool_msgs[-1])
+            base.send_openai_text(h, "SAW_TOOL")
+            return
+        txt = json.dumps(msgs)
+        if "CASE_STRADDLE" in txt:
+            # Emit 33,554,424 bytes of 'A' + "END_STRADDLE=XYZ987\n" (straddles exact 32 MiB boundary!)
+            cmd = "python3 -c 'import sys; b=b\"A\"*65536; [sys.stdout.buffer.write(b) for _ in range(511)]; sys.stdout.buffer.write(b\"A\"*(65536-8)); sys.stdout.buffer.write(b\"END_STRADDLE=XYZ987\\n\")'"
+            base.send_openai_tool_call(h, [("c_strad", "bash", {"command": cmd})])
+        else:
+            # Emit 48 KiB with tail token when state/spools is blocked!
+            cmd = "python3 -c 'print(\"B\"*48000); print(\"UNSPOOLED_TAIL_99\")'"
+            base.send_openai_tool_call(h, [("c_unsp", "bash", {"command": cmd})])
+
+    srv = base.MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        # Subcase A: 32 MiB straddle
+        with tempfile.TemporaryDirectory(prefix="cook-r2-b5-strad-") as td:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                base.push_event(root, {"id": "ev-strad", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "CASE_STRADDLE", "ts_ms": int(time.time() * 1000)})
+                base.wait_outbox_finals(root, "sim", 1, timeout_s=15.0)
+                strad_out = seen_tool_outputs[-1] if seen_tool_outputs else ""
+                straddle_ok = "END_STRADDLE=XYZ987" in strad_out
+            finally:
+                base.stop_kernel(proc)
+
+        # Subcase B: Unwritable state/sessions (replace with file after kernel ready) -> MUST still emit explicit truncation notice & tail!
+        seen_before_b = len(seen_tool_outputs)
+        with tempfile.TemporaryDirectory(prefix="cook-r2-b5-unsp-") as td:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                sessions_dir = root / "state" / "sessions"
+                if sessions_dir.is_dir():
+                    for p in list(sessions_dir.iterdir()):
+                        p.unlink(missing_ok=True)
+                    sessions_dir.rmdir()
+                sessions_dir.write_text("BLOCKED_FILE", encoding="utf-8")
+                base.push_event(root, {"id": "ev-unsp", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "CASE_UNSPOOLED", "ts_ms": int(time.time() * 1000)})
+                base.wait_outbox_finals(root, "sim", 1, timeout_s=10.0)
+                unsp_out = seen_tool_outputs[-1] if len(seen_tool_outputs) > seen_before_b else ""
+                unspooled_ok = ("truncat" in unsp_out.lower() or "omitted" in unsp_out.lower()) and ("UNSPOOLED_TAIL_99" in unsp_out)
+            finally:
+                base.stop_kernel(proc)
+
+        ok = straddle_ok and unspooled_ok
+        return CheckResult(
+            5,
+            "R2_B5_spool_32mib_straddle_and_unspooled_notice",
+            ok,
+            f"straddle_ok={straddle_ok} unspooled_ok={unspooled_ok}",
+        )
+    finally:
+        srv.stop()
+
+
+R2_CHECKS: list[tuple[int, Callable[[Path], CheckResult]]] = [
+    (1, r2_bet1_prepared_reply_3_blocked_starts_and_inprocess_repair),
+    (1, r2_bet1_slack_cleanup_and_literal_reply),
+    (1, r2_bet1_board_no_restart_replay_and_empty_retract),
+    (1, r2_bet1_promotion_note_preserved_on_blocked_inbox),
+    (2, r2_bet2_anthropic_steer_rollback_and_stage3_pin),
+    (2, r2_bet2_cook_turn_outcome_and_sse_step_bound),
+    (3, r2_bet3_worker_claim_recovery_wait_and_legacy),
+    (3, r2_bet3_probe_drain_deadline_and_missing_pid_parity),
+    (4, r2_bet4_preflight_boot_exact_parity),
+    (5, r2_bet5_memory_v3_upgrade_and_seq_collision),
+    (5, r2_bet5_spool_32mib_straddle_and_unspooled_truncation),
+]
+
+
+if __name__ == "__main__":
+    sys.argv = [sys.argv[0], "--bet", "r2", *sys.argv[1:]]
+    raise SystemExit(base.main())

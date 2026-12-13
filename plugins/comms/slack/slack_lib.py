@@ -1046,8 +1046,14 @@ class SlackApi:
         data = self.post("chat.stopStream", body)
         return {"stopped": True, "ts": str(data.get("ts") or ts), "channel": channel}
 
-    def send_rendered(self, target: SlackTarget, text: str) -> dict[str, Any]:
-        if is_silence_text(text):
+    def send_rendered(
+        self,
+        target: SlackTarget,
+        text: str,
+        *,
+        disposition: str | None = None,
+    ) -> dict[str, Any]:
+        if disposition == "silent" or (disposition != "reply" and is_silence_text(text)):
             return {"posted": False}
         if "sandbox:/" in text:
             text = resolve_sandbox_links(self, target, text)
@@ -1422,16 +1428,32 @@ class SlackStreamSession:
 
         return chunks, next_title, next_tasks
 
-    def _stage_text_delta(self, text: str) -> tuple[str, bool, str, int]:
-        """Return `(delta, overflowed, next_source_text, next_md_sent)` for append-only `markdown_text`."""
-        if not text or is_silence_text(text):
+    def _is_suppressed(self, text: str, disposition: str | None) -> bool:
+        if disposition == "silent":
+            return True
+        if disposition == "reply":
+            return not text.strip()
+        return is_silence_text(text)
+
+    def _stage_text_delta(
+        self,
+        text: str,
+        *,
+        disposition: str | None = None,
+    ) -> tuple[str, bool, str, int]:
+        """Return `(delta, overflowed, next_source_text, next_md_sent)` for append-only `markdown_text`.
+
+        Non-prefix revisions signal `overflowed=True` so the caller replaces the message cleanly
+        instead of concatenating incompatible drafts.
+        """
+        if not text or self._is_suppressed(text, disposition):
             return "", False, self._last_source_text, self._md_sent
         if self._md_sent == 0:
             delta = text
         elif text.startswith(self._last_source_text):
             delta = text[len(self._last_source_text):]
         else:
-            delta = "\n\n" + text
+            return "", True, self._last_source_text, self._md_sent
         if not delta:
             return "", False, text, self._md_sent
         if self._md_sent + len(delta) > MAX_STREAM_MARKDOWN_CHARS:
@@ -1465,6 +1487,11 @@ class SlackStreamSession:
         except Exception:
             pass
 
+    def _send_rendered_with_disp(self, text: str, disposition: str | None) -> dict[str, Any]:
+        if disposition is not None:
+            return self.api.send_rendered(self.target, text, disposition=disposition)
+        return self.api.send_rendered(self.target, text)
+
     def _deliver_draft(
         self,
         text: str,
@@ -1472,8 +1499,9 @@ class SlackStreamSession:
         *,
         partial: bool,
         failed: bool = False,
+        disposition: str | None = None,
     ) -> None:
-        if is_silence_text(text) and not partial:
+        if self._is_suppressed(text, disposition) and not partial:
             self._abort_open_message()
             return
         plan_blk = build_plan_block(progress) if self._plan_blocks_supported else None
@@ -1484,7 +1512,7 @@ class SlackStreamSession:
             done = sum(1 for t in plan_blk["tasks"] if t["status"] == "complete")
             plan_blk["title"] = "Failed" if failed else f"{done}/{len(plan_blk['tasks'])} complete"
 
-        has_text = bool(text) and not is_silence_text(text)
+        has_text = bool(text) and not self._is_suppressed(text, disposition)
         post_plan = plan_post(text) if has_text else {"kind": "empty"}
         is_file_attach = post_plan["kind"] == "file_attach"
         sig = json.dumps({"p": plan_blk, "t": text if has_text else "", "partial": partial}, sort_keys=True)
@@ -1560,12 +1588,12 @@ class SlackStreamSession:
                     self.api.update_rendered(self.target, self.ts, text, partial=False)
                 except SlackApiError as exc:
                     if exc.code in ("message_not_found", "cant_update_message"):
-                        self.api.send_rendered(self.target, text)
+                        self._send_rendered_with_disp(text, disposition)
                     else:
                         raise
                 self.ts = None
             else:
-                self.api.send_rendered(self.target, text)
+                self._send_rendered_with_disp(text, disposition)
 
     def push(
         self,
@@ -1574,10 +1602,11 @@ class SlackStreamSession:
         *,
         partial: bool,
         failed: bool = False,
+        disposition: str | None = None,
     ) -> None:
         """Process one streamed partial or final outbox message for this turn."""
         if self.mode != "native":
-            self._deliver_draft(text, progress, partial=partial, failed=failed)
+            self._deliver_draft(text, progress, partial=partial, failed=failed, disposition=disposition)
             return
 
         if partial:
@@ -1594,7 +1623,7 @@ class SlackStreamSession:
                 return
 
             prog_chunks, next_title, next_tasks = self._stage_progress_chunks(progress, finalize=False)
-            delta, overflowed, next_src, next_sent = self._stage_text_delta(text)
+            delta, overflowed, next_src, next_sent = self._stage_text_delta(text, disposition=disposition)
             chunks = list(prog_chunks)
             if delta and not overflowed:
                 chunks.append({"type": "markdown_text", "text": delta})
@@ -1612,7 +1641,7 @@ class SlackStreamSession:
                 except SlackApiError as exc:
                     if exc.code in _STREAM_FALLBACK_ERRORS:
                         self.mode = "draft"
-                        self._deliver_draft(text, progress, partial=True, failed=failed)
+                        self._deliver_draft(text, progress, partial=True, failed=failed, disposition=disposition)
                         return
                     raise
                 if res.get("ts"):
@@ -1632,7 +1661,7 @@ class SlackStreamSession:
             return
 
         # Final delivery (`partial=False`) in native mode
-        if is_silence_text(text):
+        if self._is_suppressed(text, disposition):
             self._abort_open_message()
             return
 
@@ -1641,7 +1670,7 @@ class SlackStreamSession:
         prog_chunks, next_title, next_tasks = self._stage_progress_chunks(
             progress, finalize=True, failed=failed
         )
-        delta, overflowed, next_src, next_sent = self._stage_text_delta(text)
+        delta, overflowed, next_src, next_sent = self._stage_text_delta(text, disposition=disposition)
 
         if self.ts is not None:
             ts = self.ts
@@ -1652,7 +1681,7 @@ class SlackStreamSession:
                     if exc.code not in _STREAM_FALLBACK_ERRORS:
                         raise
                 self.ts = None
-                self.api.send_rendered(self.target, text)
+                self._send_rendered_with_disp(text, disposition)
                 return
             final_chunks = list(prog_chunks)
             if delta:
@@ -1666,7 +1695,7 @@ class SlackStreamSession:
                 if exc.code in _STREAM_FALLBACK_ERRORS:
                     self.ts = None
                     if delta or self._md_sent == 0:
-                        self.api.send_rendered(self.target, text)
+                        self._send_rendered_with_disp(text, disposition)
                     return
                 raise
 
@@ -1686,7 +1715,7 @@ class SlackStreamSession:
             except SlackApiError as exc:
                 if exc.code in _STREAM_FALLBACK_ERRORS:
                     self.mode = "draft"
-                    self._deliver_draft(text, progress, partial=False, failed=failed)
+                    self._deliver_draft(text, progress, partial=False, failed=failed, disposition=disposition)
                     return
                 raise
             started_ts = str(res.get("ts") or "")
@@ -1701,9 +1730,9 @@ class SlackStreamSession:
 
         if next_tasks:
             self.mode = "draft"
-            self._deliver_draft(text, progress, partial=False, failed=failed)
+            self._deliver_draft(text, progress, partial=False, failed=failed, disposition=disposition)
         else:
-            self.api.send_rendered(self.target, text)
+            self._send_rendered_with_disp(text, disposition)
 
 
 class Lease:

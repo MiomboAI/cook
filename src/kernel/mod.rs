@@ -184,7 +184,7 @@ pub fn run_kernel_with_fallback(
 }
 
 fn compute_wait_duration(core: &KernelCore, watch_ok: bool) -> Duration {
-    let base = if watch_ok {
+    let mut base = if watch_ok {
         // Bound wait by next due timer (if any) and a 500 ms stop-flag responsiveness ceiling.
         if let Some(next_ms) = core.next_timer_fire_ms() {
             let delta_ms = next_ms.saturating_sub(now_ms()).max(5);
@@ -197,6 +197,10 @@ fn compute_wait_duration(core: &KernelCore, watch_ok: bool) -> Duration {
     } else {
         POLL_FALLBACK_IDLE
     };
+    if let Some(retry_ms) = core.next_delivery_retry_ms() {
+        let delta_ms = retry_ms.saturating_sub(now_ms()).max(10);
+        base = base.min(Duration::from_millis(delta_ms));
+    }
     if core.has_waiting_addresses() {
         // Re-check quickly when concurrency slots are saturated.
         base.min(Duration::from_millis(20))

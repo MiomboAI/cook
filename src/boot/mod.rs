@@ -411,31 +411,48 @@ fn ready_matches_pid(ready_path: &Path, expected_pid: u32) -> bool {
         == Some(u64::from(expected_pid))
 }
 
-fn mark_promotion_verified(layout: &Layout, active_bin: &Path) {
+fn mark_promotion_verified(layout: &Layout, active_bin: &Path) -> bool {
     let path = layout.promote_meta_path();
     let Ok(raw) = fs::read_to_string(&path) else {
-        return;
+        return true;
     };
     let Ok(mut meta) = serde_json::from_str::<PromoteMeta>(&raw) else {
-        return;
+        return true;
     };
-    if meta.pending_verify && Path::new(&meta.release_path) == active_bin {
-        let pending_note = meta.continuation_note.take();
-        meta.pending_verify = false;
-        let _ = write_json_atomic(&path, &meta);
-        if let Some(note) = pending_note.filter(|n| !n.trim().is_empty()) {
-            let _ = InboxSpool::new(layout.inbox_dir()).push(&Event::signal(
-                next_id("promote"),
-                meta.notify_addr.clone(),
-                "promote",
-                format!(
-                    "Post-reload continuation (release {}):\n{note}",
-                    meta.release_path
-                ),
-                now_ms(),
-            ));
+    if !meta.pending_verify || Path::new(&meta.release_path) != active_bin {
+        return true;
+    }
+    // Deliver any continuation note idempotently BEFORE clearing `pending_verify` so a
+    // temporarily unwritable inbox never drops the post-reload continuation.
+    if let Some(note) = meta
+        .continuation_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let key = format!("promote-{}", crate::store::fnv1a_hex(&meta.release_path));
+        let ev = Event::signal(
+            key.clone(),
+            meta.notify_addr.clone(),
+            "promote",
+            format!(
+                "Post-reload continuation (release {}):\n{note}",
+                meta.release_path
+            ),
+            now_ms(),
+        );
+        if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&key, &ev) {
+            eprintln!("boot: promotion continuation enqueue failed (will retry): {err}");
+            return false;
         }
     }
+    meta.continuation_note = None;
+    meta.pending_verify = false;
+    if let Err(err) = write_json_atomic(&path, &meta) {
+        eprintln!("boot: failed updating verified promote metadata (will retry): {err}");
+        return false;
+    }
+    true
 }
 
 fn wait_until_exit(
@@ -449,8 +466,7 @@ fn wait_until_exit(
     let mut verified = false;
     while !stop.load(Ordering::Relaxed) {
         if !verified && ready_at.elapsed() >= min_uptime {
-            verified = true;
-            mark_promotion_verified(layout, active_bin);
+            verified = mark_promotion_verified(layout, active_bin);
         }
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),

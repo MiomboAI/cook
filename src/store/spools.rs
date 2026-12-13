@@ -8,7 +8,7 @@ use super::{Address, Event, EventKind, Outbound, TrustTier};
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -62,6 +62,22 @@ impl InboxSpool {
             sanitize_stem(&event.id)
         );
         let path = self.dir.join(filename);
+        write_json_atomic(&path, event)?;
+        Ok(path)
+    }
+
+    /// Persist `event` under a deterministic filename derived from `key` so crash-retry
+    /// handoffs (e.g. promotion continuation or timer wakes) do not create duplicate inbox files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if persistence fails.
+    pub fn push_with_key(&self, key: &str, event: &Event) -> Result<PathBuf> {
+        let filename = format!("{:013}-key-{}.json", event.ts_ms, sanitize_stem(key));
+        let path = self.dir.join(filename);
+        if path.exists() {
+            return Ok(path);
+        }
         write_json_atomic(&path, event)?;
         Ok(path)
     }
@@ -212,6 +228,21 @@ impl OutboxSpool {
             pid,
             sanitize_stem(&msg.id)
         );
+        let path = dir.join(filename);
+        write_json_atomic(&path, msg)?;
+        Ok(path)
+    }
+
+    /// Persist a final [`Outbound`] reply under a deterministic filename derived from `msg.id`
+    /// so replaying a prepared reply after a crash between outbox write and receipt commit
+    /// cannot create duplicate files in `state/outbox/<plugin>/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if persistence fails.
+    pub fn push_idempotent(&self, msg: &Outbound) -> Result<PathBuf> {
+        let dir = self.root.join(msg.addr.plugin());
+        let filename = format!("{:013}-idemp-{}.json", msg.ts_ms, sanitize_stem(&msg.id));
         let path = dir.join(filename);
         write_json_atomic(&path, msg)?;
         Ok(path)
@@ -531,11 +562,25 @@ impl TimerStore {
     }
 
     /// Recover any `.claiming-<pid>-<seq>-<orig>` timer files left behind by a crashed kernel.
+    /// If a newer successor file for the same timer ID already exists on disk (crash occurred
+    /// between writing the successor and removing the claim), drops the stale claim instead of
+    /// resurrecting a duplicate predecessor.
     #[must_use]
     pub fn recover_abandoned_claims(&self) -> usize {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return 0;
         };
+        let mut active_max_fire: HashMap<String, u64> = HashMap::new();
+        if let Ok(active_files) = list_sorted_json(&self.dir) {
+            for p in active_files {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(e) = serde_json::from_str::<TimerEntry>(&raw) {
+                        let slot = active_max_fire.entry(e.id).or_insert(0);
+                        *slot = (*slot).max(e.fire_at_ms);
+                    }
+                }
+            }
+        }
         let mut recovered = 0usize;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -554,6 +599,17 @@ impl TimerStore {
                 }
                 _ => continue,
             };
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(claimed_entry) = serde_json::from_str::<TimerEntry>(&raw) {
+                    if active_max_fire
+                        .get(&claimed_entry.id)
+                        .is_some_and(|&max_fire| max_fire > claimed_entry.fire_at_ms)
+                    {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                }
+            }
             let target = self.dir.join(orig);
             if !target.exists() && fs::rename(&path, &target).is_ok() {
                 recovered += 1;
@@ -586,14 +642,23 @@ impl TimerStore {
         }
     }
 
-    /// Complete a fired (or claimed) timer: reschedules recurring timers before unlinking `path`.
+    /// Complete a fired (or claimed) timer: reschedules recurring timers on a deterministic
+    /// cadence anchored to `entry.fire_at_ms` (skipping any missed slots <= `now`) before unlinking `path`.
     ///
     /// # Errors
     ///
     /// Returns an error if rescheduling a recurring timer fails.
     pub fn finish_fired(&self, path: &Path, entry: &TimerEntry, now: u64) -> Result<()> {
         if let Some(every) = entry.interval_secs.filter(|&s| s > 0) {
-            let next_fire = now.saturating_add(every.saturating_mul(1_000));
+            let step_ms = every.saturating_mul(1_000);
+            let mut next_fire = entry.fire_at_ms.saturating_add(step_ms);
+            if next_fire <= now {
+                let behind = now.saturating_sub(entry.fire_at_ms);
+                let hops = (behind / step_ms).saturating_add(1);
+                next_fire = entry
+                    .fire_at_ms
+                    .saturating_add(hops.saturating_mul(step_ms));
+            }
             let next_entry = TimerEntry {
                 fire_at_ms: next_fire,
                 ..entry.clone()
@@ -634,49 +699,49 @@ impl TimerStore {
         Ok(due)
     }
 
-    /// Cancel one pending timer by ID. Returns `true` if removed.
+    /// Cancel all pending (and any abandoned `.claiming-`) timer files matching `id`.
+    /// Returns `true` if at least one matching timer file was removed.
     ///
     /// # Errors
     ///
-    /// Returns an error if listing fails.
+    /// Returns an error if listing or removing fails.
     pub fn cancel(&self, id: &str) -> Result<bool> {
         let suffix = format!("-{id}.json");
-        let files = list_sorted_json(&self.dir)?;
-        for path in &files {
-            if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(&suffix))
-            {
-                return match fs::remove_file(path) {
-                    Ok(()) => Ok(true),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-                    Err(err) => Err(Error::io(
-                        format!("cancelling timer {}", path.display()),
-                        err,
-                    )),
-                };
-            }
-        }
-        for path in files {
-            let Ok(raw) = fs::read_to_string(&path) else {
+        let mut removed = false;
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Ok(false);
+        };
+        for de in entries.flatten() {
+            let path = de.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let Ok(entry) = serde_json::from_str::<TimerEntry>(&raw) else {
+            if !name.ends_with(".json") {
                 continue;
+            }
+            let matches_name = name.ends_with(&suffix);
+            let matches_body = if matches_name {
+                true
+            } else {
+                fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<TimerEntry>(&raw).ok())
+                    .is_some_and(|e| e.id == id)
             };
-            if entry.id == id {
-                return match fs::remove_file(&path) {
-                    Ok(()) => Ok(true),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-                    Err(err) => Err(Error::io(
-                        format!("cancelling timer {}", path.display()),
-                        err,
-                    )),
-                };
+            if matches_body {
+                match fs::remove_file(&path) {
+                    Ok(()) => removed = true,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(Error::io(
+                            format!("cancelling timer {}", path.display()),
+                            err,
+                        ));
+                    }
+                }
             }
         }
-        Ok(false)
+        Ok(removed)
     }
 }
 

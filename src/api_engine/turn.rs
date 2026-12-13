@@ -9,7 +9,8 @@ use crate::api_engine::tools::{execute_tool_batch, truncate_chars, ToolContext, 
 use crate::api_engine::wire::{
     append_steer_message, append_tool_results, build_request_body, count_images_in_messages,
     evict_oldest_images_in_messages, messages_contain_images, read_step_response,
-    remove_trailing_harness_note, RequestOptions, StepOutput, StopReason, StreamAbort, ToolMode,
+    remove_trailing_harness_note, rollback_steer_edits, RequestOptions, SteerUndo, StepOutput,
+    StopReason, StreamAbort, ToolMode,
 };
 use crate::api_engine::{
     ApiConfig, ApiProtocol, ModelCaps, DEFAULT_ANTHROPIC_MAX_TOKENS, FALLBACK_ANTHROPIC_MAX_TOKENS,
@@ -21,7 +22,7 @@ use crate::store::{fnv1a_u64, now_ms, ProgressTask, TaskStatus, TurnProgress};
 use serde_json::Value;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -73,7 +74,7 @@ struct TurnGovernor<'a> {
     deadline: Instant,
     turn_budget_secs: u64,
     max_steps: usize,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     pending_steers: Mutex<Vec<String>>,
     poll_interrupt: Option<crate::engine::InterruptCallback<'a>>,
 }
@@ -90,14 +91,14 @@ impl<'a> TurnGovernor<'a> {
             deadline: started + turn_budget,
             turn_budget_secs: turn_budget.as_secs().max(1),
             max_steps,
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::new(AtomicBool::new(false)),
             pending_steers: Mutex::new(Vec::new()),
             poll_interrupt,
         }
     }
 
-    /// Build a bounded grace-period governor for `graceful_wrap_up` so a `TurnDeadline` wrap-up
-    /// gets a dedicated 20s window to complete and retry transient errors while honoring `Cancel`.
+    /// Build a bounded grace-period governor for `graceful_wrap_up` sharing the EXACT same
+    /// cancellation atomic so any cancel observed during wrap-up propagates back to the outer loop.
     fn for_wrap_up(&self, grace: Duration) -> Self {
         let now = Instant::now();
         Self {
@@ -105,7 +106,7 @@ impl<'a> TurnGovernor<'a> {
             deadline: now + grace,
             turn_budget_secs: self.turn_budget_secs,
             max_steps: self.max_steps,
-            cancelled: AtomicBool::new(self.is_cancelled()),
+            cancelled: Arc::clone(&self.cancelled),
             pending_steers: Mutex::new(Vec::new()),
             poll_interrupt: self.poll_interrupt,
         }
@@ -240,7 +241,7 @@ impl TurnRuntime<'_> {
             }
             let remaining = gov.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(ApiCallError::Cancelled);
+                return Err(ApiCallError::Other(Error::timeout("turn deadline reached")));
             }
             let mut req = self
                 .http
@@ -641,6 +642,9 @@ impl TurnRuntime<'_> {
     /// Perform one tool-disabled wrap-up call (with a dedicated 20s grace window and KV-cache-
     /// preserving `ToolMode::DisabledKeepSchema`) when step or wall-clock budget expires so
     /// completed work is preserved and summarized instead of discarded.
+    ///
+    /// Returns `(reply_text, summary_succeeded)` so callers know whether unapplied steers were
+    /// actually seen by a completed wrap-up step and can surface wrap-up failures explicitly.
     fn graceful_wrap_up(
         &self,
         url: &str,
@@ -648,7 +652,7 @@ impl TurnRuntime<'_> {
         stop: BudgetStop,
         req: &TurnRequest<'_>,
         gov: &TurnGovernor<'_>,
-    ) -> String {
+    ) -> (String, bool) {
         let reason = match stop {
             BudgetStop::MaxSteps(n) => format!("step limit ({n} tool steps) reached"),
             BudgetStop::TurnDeadline(s) => format!("turn time budget ({s}s) reached"),
@@ -656,7 +660,8 @@ impl TurnRuntime<'_> {
         let prompt = format!(
             "[harness] {reason}; tools are disabled for this final message. Briefly summarize what you completed, what remains, and any file paths or worker names."
         );
-        append_steer_message(self.cfg.protocol, &mut state.session.messages, &prompt);
+        let wrap_undo =
+            append_steer_message(self.cfg.protocol, &mut state.session.messages, &prompt);
         self.store.save_checkpoint(state.session_id, state.session);
 
         let wrap_gov = gov.for_wrap_up(WRAP_UP_GRACE);
@@ -687,9 +692,31 @@ impl TurnRuntime<'_> {
                 if out.has_assistant_content {
                     state.session.messages.push(out.assistant_message);
                 }
-                out.text
+                (out.text, true)
             }
-            _ => format!("(turn stopped cleanly: {reason}; session state was saved)"),
+            Ok(_) => {
+                if let Some(op) = wrap_undo {
+                    let mut u = vec![op];
+                    rollback_steer_edits(&mut state.session.messages, &mut u);
+                }
+                (
+                    format!("(turn stopped cleanly: {reason}; wrap-up summary returned empty; session state was saved)"),
+                    false,
+                )
+            }
+            Err(err) => {
+                if let Some(op) = wrap_undo {
+                    let mut u = vec![op];
+                    rollback_steer_edits(&mut state.session.messages, &mut u);
+                }
+                (
+                    format!(
+                        "(turn stopped cleanly: {reason}; wrap-up summary failed: {}; session state was saved)",
+                        truncate_chars(&err.to_string(), 160)
+                    ),
+                    false,
+                )
+            }
         }
     }
 }
@@ -734,32 +761,7 @@ pub(super) fn run_unified_turn(
     let mut side_effects_executed = false;
     let mut applied_steers = 0usize;
     let mut unapplied_steers = 0usize;
-    let mut unapplied_steer_msgs = 0usize;
-    let mut unapplied_anthropic_tail_steer = false;
-
-    let drop_unapplied_steers =
-        |messages: &mut Vec<Value>, steer_msgs: &mut usize, anthropic_tail: &mut bool| {
-            if *steer_msgs > 0 {
-                let keep = messages.len().saturating_sub(*steer_msgs);
-                messages.truncate(keep);
-                *steer_msgs = 0;
-            }
-            if *anthropic_tail {
-                if let Some(last) = messages.last_mut() {
-                    if let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut) {
-                        if blocks
-                            .last()
-                            .and_then(|b| b.get("type"))
-                            .and_then(Value::as_str)
-                            == Some("text")
-                        {
-                            blocks.pop();
-                        }
-                    }
-                }
-                *anthropic_tail = false;
-            }
-        };
+    let mut steer_undo: Vec<SteerUndo> = Vec::new();
 
     rt.store.save_checkpoint(state.session_id, state.session);
 
@@ -767,11 +769,7 @@ pub(super) fn run_unified_turn(
         // 1) Poll at step entry — honor BOTH Cancel AND Steer (never drop a step-entry steer).
         gov.poll_all();
         if gov.is_cancelled() {
-            drop_unapplied_steers(
-                &mut state.session.messages,
-                &mut unapplied_steer_msgs,
-                &mut unapplied_anthropic_tail_steer,
-            );
+            rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
             rt.store.save_checkpoint(state.session_id, state.session);
             return Ok(UnifiedTurnOutput {
                 response: "(turn cancelled)".to_string(),
@@ -784,22 +782,21 @@ pub(super) fn run_unified_turn(
         let entry_steers = gov.take_steers();
         if !entry_steers.is_empty() {
             for s in entry_steers {
-                append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s);
+                if let Some(op) =
+                    append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s)
+                {
+                    steer_undo.push(op);
+                }
                 unapplied_steers += 1;
-                unapplied_steer_msgs += 1;
             }
             rt.store.save_checkpoint(state.session_id, state.session);
         }
 
         // 2) Check turn step & wall-clock budgets -> graceful wrap-up instead of fatal discard.
         if let Some(stop) = gov.check_budget(completed_steps) {
-            let reply = rt.graceful_wrap_up(&url, &mut state, stop, req, &gov);
+            let (reply, wrap_ok) = rt.graceful_wrap_up(&url, &mut state, stop, req, &gov);
             if gov.is_cancelled() {
-                drop_unapplied_steers(
-                    &mut state.session.messages,
-                    &mut unapplied_steer_msgs,
-                    &mut unapplied_anthropic_tail_steer,
-                );
+                rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
                 rt.store.save_checkpoint(state.session_id, state.session);
                 return Ok(UnifiedTurnOutput {
                     response: "(turn cancelled)".to_string(),
@@ -809,7 +806,13 @@ pub(super) fn run_unified_turn(
                     applied_steers,
                 });
             }
-            applied_steers += unapplied_steers;
+            if wrap_ok {
+                applied_steers += unapplied_steers;
+                steer_undo.clear();
+            } else {
+                rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
+                rt.store.save_checkpoint(state.session_id, state.session);
+            }
             return Ok(UnifiedTurnOutput {
                 response: reply,
                 served_model: state.served_model,
@@ -870,16 +873,11 @@ pub(super) fn run_unified_turn(
             Ok(out) => {
                 applied_steers += unapplied_steers;
                 unapplied_steers = 0;
-                unapplied_steer_msgs = 0;
-                unapplied_anthropic_tail_steer = false;
+                steer_undo.clear();
                 out
             }
             Err(err) if err.is_cancelled() && gov.is_cancelled() => {
-                drop_unapplied_steers(
-                    &mut state.session.messages,
-                    &mut unapplied_steer_msgs,
-                    &mut unapplied_anthropic_tail_steer,
-                );
+                rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
                 rt.store.save_checkpoint(state.session_id, state.session);
                 return Ok(UnifiedTurnOutput {
                     response: "(turn cancelled)".to_string(),
@@ -894,19 +892,36 @@ pub(super) fn run_unified_turn(
                     && !gov.is_cancelled()
                     && Instant::now() >= gov.deadline =>
             {
-                let wrap = rt.graceful_wrap_up(
+                let (wrap, wrap_ok) = rt.graceful_wrap_up(
                     &url,
                     &mut state,
                     BudgetStop::TurnDeadline(gov.turn_budget_secs),
                     req,
                     &gov,
                 );
+                if gov.is_cancelled() {
+                    rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
+                    rt.store.save_checkpoint(state.session_id, state.session);
+                    return Ok(UnifiedTurnOutput {
+                        response: "(turn cancelled)".to_string(),
+                        served_model: state.served_model,
+                        stats: state.stats,
+                        outcome: TurnOutcome::Cancelled,
+                        applied_steers,
+                    });
+                }
                 let reply = if reply_prefix.is_empty() {
                     wrap
                 } else {
                     format!("{reply_prefix}\n\n{wrap}")
                 };
-                applied_steers += unapplied_steers;
+                if wrap_ok {
+                    applied_steers += unapplied_steers;
+                    steer_undo.clear();
+                } else {
+                    rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
+                    rt.store.save_checkpoint(state.session_id, state.session);
+                }
                 return Ok(UnifiedTurnOutput {
                     response: reply,
                     served_model: state.served_model,
@@ -922,11 +937,7 @@ pub(super) fn run_unified_turn(
                     overflow_retries += 1;
                     continue;
                 }
-                drop_unapplied_steers(
-                    &mut state.session.messages,
-                    &mut unapplied_steer_msgs,
-                    &mut unapplied_anthropic_tail_steer,
-                );
+                rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
                 rt.store.save_checkpoint(state.session_id, state.session);
                 let err = if side_effects_executed {
                     err.with_side_effects()
@@ -936,11 +947,7 @@ pub(super) fn run_unified_turn(
                 return Err(err);
             }
             Err(err) => {
-                drop_unapplied_steers(
-                    &mut state.session.messages,
-                    &mut unapplied_steer_msgs,
-                    &mut unapplied_anthropic_tail_steer,
-                );
+                rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
                 rt.store.save_checkpoint(state.session_id, state.session);
                 let err = if side_effects_executed {
                     err.with_side_effects()
@@ -1032,8 +1039,10 @@ pub(super) fn run_unified_turn(
                 full.push_str(&step_out.text);
                 full
             };
+            let mut final_outcome = TurnOutcome::Completed;
             if step_out.stop_reason == StopReason::MaxTokens {
                 reply.push_str("\n\n[harness: response cut off at max_tokens limit]");
+                final_outcome = TurnOutcome::MaxTokensTruncated;
             }
             if step_out.has_assistant_content {
                 state.session.messages.push(step_out.assistant_message);
@@ -1043,9 +1052,12 @@ pub(super) fn run_unified_turn(
                 let trailing_steers = gov.take_steers();
                 if !trailing_steers.is_empty() {
                     for s in trailing_steers {
-                        append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s);
+                        if let Some(op) =
+                            append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s)
+                        {
+                            steer_undo.push(op);
+                        }
                         unapplied_steers += 1;
-                        unapplied_steer_msgs += 1;
                     }
                     rt.store.save_checkpoint(state.session_id, state.session);
                     reply_prefix.clear();
@@ -1056,7 +1068,7 @@ pub(super) fn run_unified_turn(
                 response: reply,
                 served_model: state.served_model,
                 stats: state.stats,
-                outcome: TurnOutcome::Completed,
+                outcome: final_outcome,
                 applied_steers,
             });
         }
@@ -1080,9 +1092,12 @@ pub(super) fn run_unified_turn(
         let pre_tool_steers = gov.take_steers();
         if !pre_tool_steers.is_empty() {
             for s in pre_tool_steers {
-                append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s);
+                if let Some(op) =
+                    append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s)
+                {
+                    steer_undo.push(op);
+                }
                 unapplied_steers += 1;
-                unapplied_steer_msgs += 1;
             }
             rt.store.save_checkpoint(state.session_id, state.session);
             continue;
@@ -1221,8 +1236,7 @@ pub(super) fn run_unified_turn(
         }
         let note = (!note_parts.is_empty()).then(|| note_parts.join("\n"));
 
-        let has_post_steer = combined_steer.is_some();
-        append_tool_results(
+        let post_steer_undo = append_tool_results(
             rt.cfg.protocol,
             &mut state.session.messages,
             &step_out.tool_calls,
@@ -1230,12 +1244,9 @@ pub(super) fn run_unified_turn(
             combined_steer,
             note,
         );
-        if has_post_steer {
+        if let Some(op) = post_steer_undo {
             unapplied_steers += post_steer_count;
-            match rt.cfg.protocol {
-                ApiProtocol::OpenAi => unapplied_steer_msgs += 1,
-                ApiProtocol::Anthropic => unapplied_anthropic_tail_steer = true,
-            }
+            steer_undo.push(op);
         }
 
         if cancelled_after_tools {

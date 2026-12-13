@@ -98,6 +98,22 @@ pub enum TurnOutcome {
     BudgetStopped,
     /// Refused by upstream provider safety policy.
     Refusal,
+    /// Exhausted max_tokens continuation budget and returned a truncated response.
+    MaxTokensTruncated,
+}
+
+impl TurnOutcome {
+    /// Stable lowercase wire label used in JSON outputs and outbox dispositions.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::BudgetStopped => "budget_stopped",
+            Self::Refusal => "refusal",
+            Self::MaxTokensTruncated => "truncated",
+        }
+    }
 }
 
 /// Output parsed from one engine plugin turn.
@@ -492,6 +508,7 @@ pub fn parse_plugin_output(stdout: &str, fallback_session_id: Option<&str>) -> T
             Some("cancelled") => TurnOutcome::Cancelled,
             Some("budget_stopped") => TurnOutcome::BudgetStopped,
             Some("refusal") => TurnOutcome::Refusal,
+            Some("truncated") => TurnOutcome::MaxTokensTruncated,
             _ => TurnOutcome::Completed,
         };
         Some(TurnResult {

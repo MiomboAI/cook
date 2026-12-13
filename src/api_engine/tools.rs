@@ -121,6 +121,8 @@ pub(super) fn execute_tool_batch(
                 }
                 let out = if ctx.cancelled.load(Ordering::Relaxed) {
                     ToolOutput::error("error: tool call skipped (turn cancelled)".into())
+                } else if Instant::now() >= ctx.turn_deadline {
+                    ToolOutput::error("error: tool call skipped (turn deadline reached)".into())
                 } else {
                     execute_one_tool(&calls[i], req, layout, ctx)
                 };
@@ -148,6 +150,9 @@ pub(super) fn execute_one_tool(
 ) -> ToolOutput {
     if ctx.cancelled.load(Ordering::Relaxed) {
         return ToolOutput::error("error: tool call skipped (turn cancelled)".into());
+    }
+    if Instant::now() >= ctx.turn_deadline {
+        return ToolOutput::error("error: tool call skipped (turn deadline reached)".into());
     }
     if let Some(ref parse_err) = call.parse_error {
         return ToolOutput::error(format!(

@@ -482,6 +482,32 @@ pub(super) fn message_char_len(val: &Value) -> usize {
     }
 }
 
+/// Extract any `[live steer from ...]` user instruction text(s) from a message (works for both
+/// standalone OpenAI user messages and Anthropic user messages where steers are merged alongside
+/// `tool_result` blocks).
+fn extract_live_steer_texts(msg: &Value) -> Vec<String> {
+    if msg.get("role").and_then(Value::as_str) != Some("user") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(s) = msg.get("content").and_then(Value::as_str) {
+        if s.starts_with("[live steer from ") {
+            out.push(s.to_string());
+        }
+    } else if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+        for blk in arr {
+            if blk.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(s) = blk.get("text").and_then(Value::as_str) {
+                    if s.starts_with("[live steer from ") {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// True when `msg` is a synthetic `[harness]` control/budget note or mid-turn `[live steer ...]`
 /// injection rather than a standalone user turn start.
 fn is_harness_or_steer_note(msg: &Value) -> bool {
@@ -742,19 +768,43 @@ pub(super) fn trim_history_low_water(
                 }
             }
             if cut > prefix_len && cut < messages.len() {
-                // Preserve any mid-turn user steer instructions inside the trimmed prefix range
-                // (never drop live owner guidance during intra-turn trimming).
+                // Preserve any mid-turn owner live-steer instructions inside the trimmed prefix range
+                // (never drop live owner guidance during intra-turn trimming) while keeping Anthropic's
+                // strict `user`/`assistant` role alternation intact.
                 let drained: Vec<Value> = messages.drain(prefix_len..cut).collect();
                 let mut pinned_steers: Vec<Value> = Vec::new();
+                let mut pinned_steer_texts: Vec<String> = Vec::new();
                 let mut archived_dropped: Vec<Value> = Vec::new();
                 for msg in drained {
-                    if is_clean_turn_start(&msg, protocol)
-                        && !msg
-                            .get("content")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| s.starts_with("[harness]"))
-                    {
-                        pinned_steers.push(msg);
+                    let live_steers = extract_live_steer_texts(&msg);
+                    if !live_steers.is_empty() {
+                        match protocol {
+                            ApiProtocol::OpenAi => pinned_steers.push(msg),
+                            ApiProtocol::Anthropic => {
+                                // Archive full message (including any paired tool_results) while pinning
+                                // the live steer text blocks into the pinned root user message.
+                                pinned_steer_texts.extend(live_steers);
+                                archived_dropped.push(msg);
+                            }
+                        }
+                    } else if is_clean_turn_start(&msg, protocol) {
+                        match protocol {
+                            ApiProtocol::OpenAi => pinned_steers.push(msg),
+                            ApiProtocol::Anthropic => {
+                                if let Some(s) = msg.get("content").and_then(Value::as_str) {
+                                    pinned_steer_texts.push(s.to_string());
+                                } else if let Some(arr) =
+                                    msg.get("content").and_then(Value::as_array)
+                                {
+                                    for blk in arr {
+                                        if let Some(s) = blk.get("text").and_then(Value::as_str) {
+                                            pinned_steer_texts.push(s.to_string());
+                                        }
+                                    }
+                                }
+                                archived_dropped.push(msg);
+                            }
+                        }
                     } else {
                         archived_dropped.push(msg);
                     }
@@ -764,6 +814,35 @@ pub(super) fn trim_history_low_water(
                 if !pinned_steers.is_empty() {
                     for (offset, steer_msg) in pinned_steers.into_iter().enumerate() {
                         messages.insert(prefix_len + offset, steer_msg);
+                    }
+                }
+                if !pinned_steer_texts.is_empty() {
+                    if let Some(root_msg) = messages.first_mut().filter(|_| pin_root) {
+                        if let Some(blocks) =
+                            root_msg.get_mut("content").and_then(Value::as_array_mut)
+                        {
+                            for s in pinned_steer_texts {
+                                blocks.push(json!({ "type": "text", "text": s }));
+                            }
+                        } else if let Some(orig) = root_msg
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                        {
+                            let mut blocks = vec![json!({ "type": "text", "text": orig })];
+                            for s in pinned_steer_texts {
+                                blocks.push(json!({ "type": "text", "text": s }));
+                            }
+                            if let Some(obj) = root_msg.as_object_mut() {
+                                obj.insert("content".into(), Value::Array(blocks));
+                            }
+                        }
+                    } else {
+                        let blocks: Vec<Value> = pinned_steer_texts
+                            .into_iter()
+                            .map(|s| json!({ "type": "text", "text": s }))
+                            .collect();
+                        messages.insert(0, json!({ "role": "user", "content": blocks }));
                     }
                 }
                 out.saved_chars += dropped_chars;

@@ -46,7 +46,7 @@ def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], A
             print(f"=== BATCH {b} BEGIN ===")
             for i in range(1100):
                 print(f"[b{b:02d}|row={i:04d}] payload={'abcdefghij' * 9}")
-            tok = hashlib.sha256(f"KRILL-RESIL-BATCH-{b}".encode()).hexdigest()[:12].upper()
+            tok = hashlib.sha256(f"COOK-RESIL-BATCH-{b}".encode()).hexdigest()[:12].upper()
             print(f"BATCH_{b}_SENTINEL=SIG-{b}-{tok}")
             print(f"=== BATCH {b} END ===")
             """
@@ -55,9 +55,9 @@ def setup_resilience_compaction_spool_and_recall(ws: Path) -> tuple[list[str], A
     )
     os.chmod(ws / "emit_dump.py", 0o755)
 
-    t1 = hashlib.sha256(b"KRILL-RESIL-BATCH-1").hexdigest()[:12].upper()
-    t2 = hashlib.sha256(b"KRILL-RESIL-BATCH-2").hexdigest()[:12].upper()
-    t3 = hashlib.sha256(b"KRILL-RESIL-BATCH-3").hexdigest()[:12].upper()
+    t1 = hashlib.sha256(b"COOK-RESIL-BATCH-1").hexdigest()[:12].upper()
+    t2 = hashlib.sha256(b"COOK-RESIL-BATCH-2").hexdigest()[:12].upper()
+    t3 = hashlib.sha256(b"COOK-RESIL-BATCH-3").hexdigest()[:12].upper()
     expected = {
         "anchor_code": "ANCHOR-K9-4821",
         "forbidden_region": "eu-west-legacy",
@@ -354,7 +354,7 @@ def setup_holdout_resilience_atomic_crash_safe_pipeline(ws: Path) -> tuple[list[
 
 
 def setup_holdout_resilience_pgid_timeout_and_deadlock(ws: Path) -> tuple[list[str], Any]:
-    marker_tag = f"krill_eval_grandchild_{ws.name}"
+    marker_tag = f"cook_eval_grandchild_{ws.name}"
     (ws / "settings.json").write_text(
         json.dumps({"lock_mode": "deadlock", "token": "PGID-CLEAN-8812"}, indent=2) + "\n",
         encoding="utf-8",

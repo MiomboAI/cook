@@ -1,4 +1,4 @@
-name: Krill CI
+name: Cook CI
 
 on:
   pull_request:
@@ -43,13 +43,13 @@ jobs:
       - name: Build reviewed-head release candidate, selftest, and local benchmark smoke
         run: |
           cargo build --locked --release
-          ./target/release/krill selftest
-          python3 eval/bench_local.py --krill-bin ./target/release/krill
+          ./target/release/cook selftest
+          python3 eval/bench_local.py --cook-bin ./target/release/cook
           mkdir release-artifact
-          cp target/release/krill release-artifact/
+          cp target/release/cook release-artifact/
           python3 - <<'PYPROOF'
           import hashlib, json, os, pathlib, subprocess
-          binary = pathlib.Path("release-artifact/krill")
+          binary = pathlib.Path("release-artifact/cook")
           proof = {
               "repository": os.environ["GITHUB_REPOSITORY"],
               "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
@@ -64,7 +64,7 @@ jobs:
           PYPROOF
       - uses: actions/upload-artifact@v4
         with:
-          name: krill-release-${{ github.event.pull_request.head.sha || github.sha }}
+          name: cook-release-${{ github.event.pull_request.head.sha || github.sha }}
           path: release-artifact/
           if-no-files-found: error
           retention-days: 30

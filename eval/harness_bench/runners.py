@@ -1,4 +1,4 @@
-"""Symmetric isolated runners for Krill, Microsoft Freehand, and OpenClaw."""
+"""Symmetric isolated runners for Cook, Microsoft Freehand, and OpenClaw."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_KRILL_BIN = Path(
-    os.environ.get("BENCH_KRILL_BIN", str(REPO_ROOT / "target" / "release" / "krill"))
+DEFAULT_COOK_BIN = Path(
+    os.environ.get("BENCH_COOK_BIN", str(REPO_ROOT / "target" / "release" / "cook"))
 )
 DEFAULT_FREEHAND_SRC = Path(
     os.environ.get(
@@ -24,21 +24,21 @@ DEFAULT_FREEHAND_SRC = Path(
 )
 
 
-def run_krill(
+def run_cook(
     proxy_url: str,
     model: str,
     ws: Path,
     prompts: list[str],
     *,
-    krill_bin: Path = DEFAULT_KRILL_BIN,
+    cook_bin: Path = DEFAULT_COOK_BIN,
     timeout_s: float = 120.0,
     max_steps: int = 40,
     extra_env: dict[str, str] | None = None,
     harness_cfg: dict[str, object] | None = None,
     interrupt_spec: dict[str, object] | None = None,
 ) -> tuple[list[str], float, str | None]:
-    """Run a multi-turn task against Krill (`krill kernel`) inside workspace `ws`."""
-    root = Path(tempfile.mkdtemp(prefix="hb_krill_"))
+    """Run a multi-turn task against Cook (`cook kernel`) inside workspace `ws`."""
+    root = Path(tempfile.mkdtemp(prefix="hb_cook_"))
     for sub in ("state/inbox", "state/outbox/cli", "state/threads", "state/sessions", "state/memory", "run"):
         (root / sub).mkdir(parents=True, exist_ok=True)
 
@@ -56,12 +56,12 @@ def run_krill(
             )
 
     env_lines = [
-        "KRILL_ENGINE=openai",
-        f"KRILL_API_URL={proxy_url}",
-        "KRILL_API_KEY=proxy-key",
-        f"KRILL_MODEL={model}",
-        f"KRILL_MAX_TOOL_STEPS={max_steps}",
-        f"KRILL_TURN_TIMEOUT_SECS={int(timeout_s)}",
+        "COOK_ENGINE=openai",
+        f"COOK_API_URL={proxy_url}",
+        "COOK_API_KEY=proxy-key",
+        f"COOK_MODEL={model}",
+        f"COOK_MAX_TOOL_STEPS={max_steps}",
+        f"COOK_TURN_TIMEOUT_SECS={int(timeout_s)}",
     ]
     if extra_env:
         for k, v in extra_env.items():
@@ -70,12 +70,12 @@ def run_krill(
 
     env = {
         **os.environ,
-        "KRILL_ROOT": str(root),
-        "KRILL_WORKDIR": str(ws),
-        "KRILL_WORKERS_NATIVE_ONLY": "1",
+        "COOK_ROOT": str(root),
+        "COOK_WORKDIR": str(ws),
+        "COOK_WORKERS_NATIVE_ONLY": "1",
     }
     proc = subprocess.Popen(
-        [str(krill_bin), "kernel"],
+        [str(cook_bin), "kernel"],
         cwd=str(ws),
         env=env,
         stdout=subprocess.DEVNULL,
@@ -147,7 +147,7 @@ def run_krill(
                     if flag_seen_at is not None and (time.perf_counter() - flag_seen_at) >= delay_s:
                         cancel_sent_at = time.perf_counter()
                         subprocess.run(
-                            [str(krill_bin), "ctl", "cancel", "cli:bench"],
+                            [str(cook_bin), "ctl", "cancel", "cli:bench"],
                             env=env,
                             capture_output=True,
                             timeout=10,

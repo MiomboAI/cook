@@ -1,7 +1,7 @@
-"""Zero-dependency Python 3 stdlib SDK shared by Agent engine and comms plugins.
+"""Zero-dependency Python 3 stdlib SDK shared by Cook engine and comms plugins.
 
 Provides:
-- Instance layout & `.env` loading (`krill_root`, `load_env`)
+- Instance layout & `.env` loading (`cook_root`, `load_env`)
 - Private (`0600`) atomic JSON writes and inbox/outbox Maildir spool helpers
 - Engine plugin helpers (`read_prompt`, `emit_turn`, `run_cli`, `first_json_object`)
 - Pure-stdlib RFC 6455 `WebSocketClient` (`ws://` and `wss://`) for comms plugins
@@ -31,8 +31,8 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def krill_root() -> Path:
-    raw = os.environ.get("KRILL_ROOT", "").strip()
+def cook_root() -> Path:
+    raw = os.environ.get("COOK_ROOT", "").strip()
     return Path(raw) if raw else Path.cwd()
 
 
@@ -63,22 +63,22 @@ def parse_env_file(env_file: Path) -> dict[str, str]:
 def load_env(root: Path | None = None) -> None:
     """Load key=value lines from `.env` without overriding existing environment variables.
 
-    Skips when `KRILL_ENV_FRESH=1` (already freshly built by `krill boot` so deleted/edited keys
-    take effect live on `krill ctl restart`).
+    Skips when `COOK_ENV_FRESH=1` (already freshly built by `cook boot` so deleted/edited keys
+    take effect live on `cook ctl restart`).
     """
-    if os.environ.get("KRILL_ENV_FRESH") == "1":
+    if os.environ.get("COOK_ENV_FRESH") == "1":
         return
-    root = root or krill_root()
-    env_file = Path(os.environ.get("KRILL_ENV_FILE") or (root / ".env"))
+    root = root or cook_root()
+    env_file = Path(os.environ.get("COOK_ENV_FILE") or (root / ".env"))
     for key, val in parse_env_file(env_file).items():
-        if key not in os.environ and key != "KRILL_ENV_FRESH":
+        if key not in os.environ and key != "COOK_ENV_FRESH":
             os.environ[key] = val
 
 
 @contextlib.contextmanager
 def prompt_file(prompt: str) -> Iterator[str]:
     """Write `prompt` to a private (`0600`) temp file for CLIs supporting `--prompt-file`."""
-    fd, raw_path = tempfile.mkstemp(prefix="krill-prompt-", suffix=".txt")
+    fd, raw_path = tempfile.mkstemp(prefix="cook-prompt-", suffix=".txt")
     path = Path(raw_path)
     try:
         os.chmod(path, 0o600)
@@ -539,7 +539,7 @@ def engine_config(plugin_file: str | Path) -> dict[str, Any]:
     """Resolve binary, model, effort, service_tier, and extra_args for an engine plugin.
 
     Priority (zero allowlists — any CLI-compatible model passes straight through):
-      1) KRILL_MODEL / KRILL_EFFORT / KRILL_SERVICE_TIER (front-end .env or worker --model)
+      1) COOK_MODEL / COOK_EFFORT / COOK_SERVICE_TIER (front-end .env or worker --model)
       2) <ENGINE>_MODEL / <ENGINE>_EFFORT / <ENGINE>_SERVICE_TIER / <ENGINE>_BIN / <ENGINE>_EXTRA_ARGS
       3) Default values from `plugin.json` beside `run` (single source of truth).
     """
@@ -558,7 +558,7 @@ def engine_config(plugin_file: str | Path) -> dict[str, Any]:
 
     def _pick(shared_key: str, manifest_key: str) -> str:
         val = (
-            os.environ.get(f"KRILL_{shared_key}", "").strip()
+            os.environ.get(f"COOK_{shared_key}", "").strip()
             or os.environ.get(f"{prefix}_{shared_key}", "").strip()
             or str(manifest.get(manifest_key) or "").strip()
         )
@@ -582,7 +582,7 @@ def engine_config(plugin_file: str | Path) -> dict[str, Any]:
         "effort": _pick("EFFORT", "default_effort"),
         "service_tier": _pick("SERVICE_TIER", "default_service_tier"),
         "extra_args": extra_args,
-        "session_id": os.environ.get("KRILL_SESSION_ID", "").strip() or None,
+        "session_id": os.environ.get("COOK_SESSION_ID", "").strip() or None,
     }
 
 
@@ -694,13 +694,13 @@ def emit_turn(
 class StreamEmitter:
     """Live reply streaming for engine plugins.
 
-    When the kernel sets `KRILL_STREAM=1`, emits throttled `{"partial": "<cumulative text>"}` stdout
+    When the kernel sets `COOK_STREAM=1`, emits throttled `{"partial": "<cumulative text>"}` stdout
     lines ahead of the final `emit_turn` line; the kernel relays them to the comms plugin as in-place
     message edits. A no-op otherwise (detached workers, evals, CLI use).
     """
 
     def __init__(self, min_interval: float = 0.25) -> None:
-        self.enabled = os.environ.get("KRILL_STREAM", "").strip() == "1"
+        self.enabled = os.environ.get("COOK_STREAM", "").strip() == "1"
         self.text = ""
         self._min = min_interval
         self._last = 0.0
@@ -839,7 +839,7 @@ def _normalize_task_status(raw: str | None) -> str:
 
 
 class ProgressTracker:
-    """Structured live task/plan progress emitter for CLI engine plugins (`KRILL_STREAM=1`).
+    """Structured live task/plan progress emitter for CLI engine plugins (`COOK_STREAM=1`).
 
     Emits `{"progress": {"title": ..., "tasks": [...]}}` JSONL lines on stdout, which the Rust
     kernel relays cleanly to comms plugins (e.g. Slack native `chat.*Stream` plan cards).
@@ -847,7 +847,7 @@ class ProgressTracker:
 
     def __init__(self, *, enabled: bool | None = None) -> None:
         self.enabled = (
-            enabled if enabled is not None else os.environ.get("KRILL_STREAM", "").strip() == "1"
+            enabled if enabled is not None else os.environ.get("COOK_STREAM", "").strip() == "1"
         )
         self._plan_tasks: list[dict[str, str]] = []
         self._tool_order: list[str] = []
@@ -1029,7 +1029,7 @@ def run_cli_stream(
     import threading
 
     want_err = capture_stderr or stderr_out is not None
-    workdir = os.environ.get("KRILL_WORKDIR") or os.getcwd()
+    workdir = os.environ.get("COOK_WORKDIR") or os.getcwd()
     proc = subprocess.Popen(
         argv,
         cwd=workdir,
@@ -1275,7 +1275,7 @@ def run_cli(argv: list[str], *, stdin_text: str | None = None) -> str:
     """Run an engine CLI (optional stdin text), streaming stderr live to the caller."""
     import subprocess
 
-    workdir = os.environ.get("KRILL_WORKDIR") or os.getcwd()
+    workdir = os.environ.get("COOK_WORKDIR") or os.getcwd()
     proc = subprocess.run(
         argv,
         cwd=workdir,

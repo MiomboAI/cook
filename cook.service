@@ -1,0 +1,21 @@
+[Unit]
+Description=Cook — Layer 0 watchdog and microkernel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=COOK_DIR
+Environment=COOK_ROOT=COOK_DIR
+# Note: `cook` loads COOK_DIR/.env natively on every kernel start/restart so editing `.env`
+# and running `cook ctl restart` takes effect live without needing `systemctl restart`.
+ExecStart=COOK_DIR/bin/current boot
+Restart=always
+RestartSec=5
+# Keep detached workers alive across service restarts; `cook boot` cleanly stops kernel & supervised daemons on SIGTERM.
+KillMode=process
+# Uncomment and adjust if coding CLIs live outside default systemd PATH:
+# Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=multi-user.target

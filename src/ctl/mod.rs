@@ -1,4 +1,4 @@
-//! Control CLI (`krill ctl`) operating directly on file spools and comms/tool plugin `ctl` entrypoints.
+//! Control CLI (`cook ctl`) operating directly on file spools and comms/tool plugin `ctl` entrypoints.
 //!
 //! Organized into three clean submodules:
 //! - `mod.rs`: command dispatch, dynamic plugin usage/hints, and plugin `ctl` execution
@@ -23,7 +23,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Result of dispatching one `krill ctl <args...>` invocation.
+/// Result of dispatching one `cook ctl <args...>` invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CtlDispatch {
     /// Executed directly in-process with formatted output (zero subprocess forks).
@@ -37,7 +37,7 @@ pub enum CtlDispatch {
     },
 }
 
-/// Dispatch one `krill ctl <args...>` command, running kernel builtins in-process and
+/// Dispatch one `cook ctl <args...>` command, running kernel builtins in-process and
 /// resolving comms/tool plugins to their direct executable path.
 ///
 /// # Errors
@@ -88,7 +88,7 @@ pub fn dispatch_ctl(
             let id = rest
                 .first()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| Error::invalid_input("usage: krill ctl cancel-timer <id>"))?;
+                .ok_or_else(|| Error::invalid_input("usage: cook ctl cancel-timer <id>"))?;
             let removed = TimerStore::new(layout.timers_dir()).cancel(id)?;
             Ok(CtlDispatch::InProcess(serde_json::to_string_pretty(
                 &json!({ "removed": removed }),
@@ -105,7 +105,7 @@ pub fn dispatch_ctl(
         )?)),
         "reload" => {
             if !rest.is_empty() {
-                return Err(Error::invalid_input("usage: krill ctl reload"));
+                return Err(Error::invalid_input("usage: cook ctl reload"));
             }
             ops::trigger_reload(layout)?;
             Ok(CtlDispatch::InProcess(serde_json::to_string_pretty(
@@ -118,7 +118,7 @@ pub fn dispatch_ctl(
         "send" => {
             if rest.len() < 2 {
                 return Err(Error::invalid_input(
-                    "usage: krill ctl send <addr> <text...>",
+                    "usage: cook ctl send <addr> <text...>",
                 ));
             }
             let addr = Address::try_new(&rest[0])?;
@@ -129,7 +129,7 @@ pub fn dispatch_ctl(
         "read" => {
             let Some(raw) = rest.first() else {
                 return Err(Error::invalid_input(
-                    "usage: krill ctl read <addr> [--limit N] [--cursor C]",
+                    "usage: cook ctl read <addr> [--limit N] [--cursor C]",
                 ));
             };
             let addr = Address::try_new(raw)?;
@@ -141,13 +141,13 @@ pub fn dispatch_ctl(
             let plugin = rest
                 .first()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| Error::invalid_input("usage: krill ctl who <plugin>"))?;
+                .ok_or_else(|| Error::invalid_input("usage: cook ctl who <plugin>"))?;
             resolve_comms_ctl(layout, plugin, vec!["who".to_string()])
         }
         "comms" => {
             let Some((plugin, plugin_args)) = rest.split_first() else {
                 return Err(Error::invalid_input(
-                    "usage: krill ctl comms <plugin> <args...>",
+                    "usage: cook ctl comms <plugin> <args...>",
                 ));
             };
             resolve_comms_ctl(layout, plugin, plugin_args.to_vec())
@@ -172,7 +172,7 @@ pub fn dispatch_ctl(
             let hint = suggest_tool_plugin_for_subcommand(&tools, other)
                 .map(|plugin| {
                     format!(
-                        "\nhint: `{other}` is a command of tool plugin `{plugin}` — try: `krill ctl {plugin} {other} ...`"
+                        "\nhint: `{other}` is a command of tool plugin `{plugin}` — try: `cook ctl {plugin} {other} ...`"
                     )
                 })
                 .unwrap_or_default();
@@ -184,7 +184,7 @@ pub fn dispatch_ctl(
     }
 }
 
-/// Execute one `krill ctl <args...>` command from the CLI.
+/// Execute one `cook ctl <args...>` command from the CLI.
 ///
 /// # Errors
 ///
@@ -228,10 +228,10 @@ fn is_valid_tool_name(name: &str) -> bool {
 
 fn exec_plugin_ctl(layout: &Layout, ctl: &Path, args: &[String]) -> Result<()> {
     let mut cmd = Command::new(ctl);
-    cmd.args(args).env("KRILL_ROOT", layout.root());
-    if std::env::var_os("KRILL_BIN").is_none() {
+    cmd.args(args).env("COOK_ROOT", layout.root());
+    if std::env::var_os("COOK_BIN").is_none() {
         if let Ok(exe) = std::env::current_exe() {
-            cmd.env("KRILL_BIN", exe);
+            cmd.env("COOK_BIN", exe);
         }
     }
     let err = cmd.exec();
@@ -242,7 +242,7 @@ pub(super) fn default_addr(fallback_scope: &str, explicit_addr: Option<&str>) ->
     if let Some(raw) = explicit_addr.filter(|v| !v.trim().is_empty()) {
         return Address::try_new(raw);
     }
-    if let Some(raw) = std::env::var("KRILL_ADDR")
+    if let Some(raw) = std::env::var("COOK_ADDR")
         .ok()
         .filter(|v| !v.trim().is_empty())
     {
@@ -279,7 +279,7 @@ fn suggest_tool_plugin_for_subcommand<'a>(
 
 fn ctl_usage(tools: &[PluginInfo]) -> String {
     let mut out = String::from(
-        "Usage: krill ctl <command>\n\
+        "Usage: cook ctl <command>\n\
          Commands:\n  \
            status                                            Show live self-introspection, active turns, daemons & plugins\n  \
            daemons                                           Show Layer 0 supervised daemons, PIDs, restarts & log paths\n  \
@@ -295,7 +295,7 @@ fn ctl_usage(tools: &[PluginInfo]) -> String {
            read <addr> [--limit N] [--cursor C]              Read history via comms plugin ctl\n  \
            who <plugin>                                      List contacts/peers via comms plugin ctl\n  \
            comms <plugin> <args...>                          Invoke arbitrary comms plugin ctl\n  \
-           <tool> <args...>                                  Invoke any discovered tool plugin (`krill plugins`)\n  \
+           <tool> <args...>                                  Invoke any discovered tool plugin (`cook plugins`)\n  \
            wake <delay_secs> <prompt...> [--addr A] [--every S]  Schedule one-shot or recurring wake-up\n  \
            timers                                            List pending wake-ups\n  \
            cancel-timer <id>                                 Cancel a pending wake-up\n  \
@@ -304,7 +304,7 @@ fn ctl_usage(tools: &[PluginInfo]) -> String {
            promote <bin> [--addr A] [--note N] [--no-reload] Verify, stage binary and reload under Layer 0",
     );
     if !tools.is_empty() {
-        out.push_str("\nTool plugins (`krill ctl <tool> <cmd>`):");
+        out.push_str("\nTool plugins (`cook ctl <tool> <cmd>`):");
         for plugin in tools {
             let cmds: Vec<&str> = plugin
                 .manifest
@@ -329,19 +329,19 @@ fn ctl_usage(tools: &[PluginInfo]) -> String {
 
 fn builtin_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
-        "status" => "usage: krill ctl status\n\nShow live self-introspection, active turns, daemons & plugins.",
-        "daemons" => "usage: krill ctl daemons\n\nShow Layer 0 supervised daemons, PIDs, restarts & log paths.",
-        "sessions" => "usage: krill ctl sessions [--active] [--limit N]\n\nList active & recent sessions with token/cache telemetry.",
-        "session" => "usage: krill ctl session <addr|session_id> [--tail N] | reset <addr> | compact <addr> <summary...> | fork <src> <dst>",
-        "check" => "usage: krill ctl check [--binary <path>] [--skip-plugins]\n\nVerify binary selftest, Python plugins & JSON configs.",
-        "wake" => "usage: krill ctl wake <delay_secs> <prompt...> [--addr <addr>] [--every <secs>]",
-        "timers" => "usage: krill ctl timers\n\nList pending scheduled wake-ups.",
-        "cancel-timer" => "usage: krill ctl cancel-timer <id>\n\nCancel a pending scheduled wake-up.",
-        "cancel" => "usage: krill ctl cancel [addr]\n\nCancel an in-flight turn cleanly between tool steps.",
-        "restart" => "usage: krill ctl restart <daemon|all>\n\nHot-restart a Layer 0 supervised daemon (or all daemons).",
-        "event" => "usage: krill ctl event --text <text> [--addr <addr>] [--sender S] [--trust owner|lead|peer|external] [--kind signal|message]",
-        "reload" => "usage: krill ctl reload\n\nTrigger graceful kernel reload after in-flight turns drain (re-reads .env under Layer 0).",
-        "promote" => "usage: krill ctl promote <binary> [--addr <addr>] [--note <text>] [--skip-selftest] [--skip-plugins] [--no-reload]",
+        "status" => "usage: cook ctl status\n\nShow live self-introspection, active turns, daemons & plugins.",
+        "daemons" => "usage: cook ctl daemons\n\nShow Layer 0 supervised daemons, PIDs, restarts & log paths.",
+        "sessions" => "usage: cook ctl sessions [--active] [--limit N]\n\nList active & recent sessions with token/cache telemetry.",
+        "session" => "usage: cook ctl session <addr|session_id> [--tail N] | reset <addr> | compact <addr> <summary...> | fork <src> <dst>",
+        "check" => "usage: cook ctl check [--binary <path>] [--skip-plugins]\n\nVerify binary selftest, Python plugins & JSON configs.",
+        "wake" => "usage: cook ctl wake <delay_secs> <prompt...> [--addr <addr>] [--every <secs>]",
+        "timers" => "usage: cook ctl timers\n\nList pending scheduled wake-ups.",
+        "cancel-timer" => "usage: cook ctl cancel-timer <id>\n\nCancel a pending scheduled wake-up.",
+        "cancel" => "usage: cook ctl cancel [addr]\n\nCancel an in-flight turn cleanly between tool steps.",
+        "restart" => "usage: cook ctl restart <daemon|all>\n\nHot-restart a Layer 0 supervised daemon (or all daemons).",
+        "event" => "usage: cook ctl event --text <text> [--addr <addr>] [--sender S] [--trust owner|lead|peer|external] [--kind signal|message]",
+        "reload" => "usage: cook ctl reload\n\nTrigger graceful kernel reload after in-flight turns drain (re-reads .env under Layer 0).",
+        "promote" => "usage: cook ctl promote <binary> [--addr <addr>] [--note <text>] [--skip-selftest] [--skip-plugins] [--no-reload]",
         _ => return None,
     })
 }
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn ctl_reload_help_and_unknown_args_never_trigger_live_reload() {
-        let dir = std::env::temp_dir().join(format!("krill-ctl-help-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cook-ctl-help-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         let layout = Layout::new(dir.clone());
@@ -360,7 +360,7 @@ mod tests {
         let help = dispatch_ctl(&layout, &["reload".into(), "--help".into()], None)
             .expect("reload --help should succeed");
         match help {
-            CtlDispatch::InProcess(txt) => assert!(txt.contains("usage: krill ctl reload")),
+            CtlDispatch::InProcess(txt) => assert!(txt.contains("usage: cook ctl reload")),
             CtlDispatch::Plugin { .. } => panic!("expected in-process help"),
         }
         assert!(

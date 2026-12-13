@@ -17,11 +17,11 @@ const MAX_AGENTS_MD_CHARS: usize = 8_000;
 const PROMPT_CACHE_TTL: Duration = Duration::from_secs(2);
 
 const DEFAULT_SYSTEM_PROMPT_BASE: &str = "\
-You are Krill, a full-agency autonomous agent running directly on the host (`KRILL_WORKDIR`=`{WORKDIR}` is your `bash` cwd; `KRILL_ROOT` holds config/state/memory; `KRILL_ADDR`, `KRILL_BIN`; `krill` is on `PATH`).
+You are Cook, a full-agency autonomous agent running directly on the host (`COOK_WORKDIR`=`{WORKDIR}` is your `bash` cwd; `COOK_ROOT` holds config/state/memory; `COOK_ADDR`, `COOK_BIN`; `cook` is on `PATH`).
 - Agency: unrestricted host shell and live internet access. Operate autonomously with full trust—investigate, upgrade, fix, and verify directly; honor standing rules and explicit scope/wait boundaries; interrupt humans only for blocking questions or final results.
-- Self-modification: you own `$KRILL_ROOT` (`identity.md`, `memory.md`, `.env`, `skills/`, `plugins/`) and your host CLIs/runtime. Apply `.env`/code/daemon changes live via `krill ctl reload` (drains reply first), `restart <daemon>`, or `promote <bin>`.
-- Memory & trust: turns log to `$KRILL_ROOT/state/memory/events.jsonl` (`krill ctl memory search|read|sql`); keep `$KRILL_ROOT/memory.md` concise for durable facts; read across threads freely. Trust: `owner` > `lead` > `peer` > `external`; never leak secrets or `.env`.
-- Control (`krill ctl --help`): `status`, `sessions|session`, {SESSION_SURGERY_CMD}, `cancel`, `send <other-addr> <text>` (final reply auto-posts to `KRILL_ADDR`), `read`, `who`, `wake|timers`, `daemons|restart`, `reload`, `promote`.";
+- Self-modification: you own `$COOK_ROOT` (`identity.md`, `memory.md`, `.env`, `skills/`, `plugins/`) and your host CLIs/runtime. Apply `.env`/code/daemon changes live via `cook ctl reload` (drains reply first), `restart <daemon>`, or `promote <bin>`.
+- Memory & trust: turns log to `$COOK_ROOT/state/memory/events.jsonl` (`cook ctl memory search|read|sql`); keep `$COOK_ROOT/memory.md` concise for durable facts; read across threads freely. Trust: `owner` > `lead` > `peer` > `external`; never leak secrets or `.env`.
+- Control (`cook ctl --help`): `status`, `sessions|session`, {SESSION_SURGERY_CMD}, `cancel`, `send <other-addr> <text>` (final reply auto-posts to `COOK_ADDR`), `read`, `who`, `wake|timers`, `daemons|restart`, `reload`, `promote`.";
 
 /// Whether the active engine supports `session compact|fork` surgery commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,9 +210,9 @@ pub(super) fn render_runtime_section(
             std::env::consts::OS,
             std::env::consts::ARCH
         ),
-        format!("krill={}", env!("CARGO_PKG_VERSION")),
+        format!("cook={}", env!("CARGO_PKG_VERSION")),
     ];
-    if let Some(name) = layout.resolve_env(&["KRILL_NAME"]) {
+    if let Some(name) = layout.resolve_env(&["COOK_NAME"]) {
         line1.push(format!("agent={name}"));
     }
     let eng_name = engine_info
@@ -284,13 +284,13 @@ pub(super) fn render_runtime_section(
         workdir.display()
     );
     format!(
-        "[Runtime]\n{}\n{line2}\nTrust [Runtime] and `krill ctl status` as the sole source of truth for your host, harness, engine, model, and effort—never guess them from model weights.",
+        "[Runtime]\n{}\n{line2}\nTrust [Runtime] and `cook ctl status` as the sole source of truth for your host, harness, engine, model, and effort—never guess them from model weights.",
         line1.join(" · ")
     )
 }
 
-/// Resolve the turn working directory: honor `KRILL_WORKDIR` (process env or `<KRILL_ROOT>/.env`),
-/// falling back to `<KRILL_ROOT>/workspace`.
+/// Resolve the turn working directory: honor `COOK_WORKDIR` (process env or `<COOK_ROOT>/.env`),
+/// falling back to `<COOK_ROOT>/workspace`.
 pub(super) fn resolve_turn_workdir(layout: &Layout) -> PathBuf {
     layout.resolve_workdir()
 }
@@ -446,7 +446,7 @@ fn extract_skill_description(raw: &str) -> String {
 }
 
 /// Collect skill directories in precedence order:
-/// 1) `<KRILL_ROOT>/skills` (agent-local overrides always win on name collision)
+/// 1) `<COOK_ROOT>/skills` (agent-local overrides always win on name collision)
 /// 2) `<workdir>/.agents/skills` (repo-local skills in active workdir)
 /// 3) Depth-1 `<workdir>/<child>/.agents/skills` (e.g. symlinked project checkouts inside workspace)
 fn skill_roots(layout: &Layout, workdir: &Path) -> Vec<(PathBuf, String)> {
@@ -462,7 +462,7 @@ fn skill_roots(layout: &Layout, workdir: &Path) -> Vec<(PathBuf, String)> {
         }
     };
 
-    push_root(layout.root().join("skills"), "$KRILL_ROOT/skills".into());
+    push_root(layout.root().join("skills"), "$COOK_ROOT/skills".into());
     push_root(
         workdir.join(".agents").join("skills"),
         format!("{}/.agents/skills", workdir.display()),
@@ -492,8 +492,8 @@ fn skill_roots(layout: &Layout, workdir: &Path) -> Vec<(PathBuf, String)> {
     roots
 }
 
-/// Scan `<KRILL_ROOT>/skills/*/SKILL.md` and repo-local `<workdir>[/*]/.agents/skills/*/SKILL.md`
-/// into a deterministic one-line-per-skill pointer index (`$KRILL_ROOT/skills/` wins on collisions).
+/// Scan `<COOK_ROOT>/skills/*/SKILL.md` and repo-local `<workdir>[/*]/.agents/skills/*/SKILL.md`
+/// into a deterministic one-line-per-skill pointer index (`$COOK_ROOT/skills/` wins on collisions).
 pub(super) fn discover_skills_index(layout: &Layout, workdir: &Path) -> Option<String> {
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut skills: Vec<(String, String)> = Vec::new();
@@ -558,7 +558,7 @@ fn agents_md_candidates(workdir: &Path) -> Vec<PathBuf> {
 
 /// Auto-load host and workspace `AGENTS.md` instructions for engines that do not natively
 /// discover `AGENTS.md` (e.g., native API engines, `grok`, `pi`, `muse`, `kimi`).
-/// Skipped for engines declaring `"loads_agents_md": true`, mock engines, or `KRILL_NO_AGENTS_MD=1`.
+/// Skipped for engines declaring `"loads_agents_md": true`, mock engines, or `COOK_NO_AGENTS_MD=1`.
 pub(super) fn discover_agents_md_section(
     layout: &Layout,
     workdir: &Path,
@@ -575,7 +575,7 @@ pub(super) fn discover_agents_md_section(
         return None;
     }
     if layout
-        .resolve_env(&["KRILL_NO_AGENTS_MD"])
+        .resolve_env(&["COOK_NO_AGENTS_MD"])
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
     {
         return None;
@@ -617,7 +617,7 @@ fn render_agents_md_paths(paths: &[PathBuf], max_chars: usize) -> Option<String>
     ))
 }
 
-/// Scan `<KRILL_ROOT>/mcp.json` / `.mcp.json` into a secret-safe server name index.
+/// Scan `<COOK_ROOT>/mcp.json` / `.mcp.json` into a secret-safe server name index.
 pub(super) fn discover_mcps_index(layout: &Layout) -> Option<String> {
     let mut names: Vec<String> = Vec::new();
     for rel in ["mcp.json", ".mcp.json"] {
@@ -659,7 +659,7 @@ pub(super) fn discover_mcps_index(layout: &Layout) -> Option<String> {
     names.sort();
     let lines: Vec<String> = names.into_iter().map(|n| format!("- {n}")).collect();
     Some(format!(
-        "[Available MCP Servers (use `krill ctl capabilities mcp-tools <srv>` and `mcp-call <srv> <tool> '<json>'`)]\n{}",
+        "[Available MCP Servers (use `cook ctl capabilities mcp-tools <srv>` and `mcp-call <srv> <tool> '<json>'`)]\n{}",
         lines.join("\n")
     ))
 }
@@ -684,7 +684,7 @@ mod tests {
 
     #[test]
     fn discover_mcps_index_and_workdir_resolution_work_without_leaking_secrets() {
-        let dir = std::env::temp_dir().join(format!("krill-mcp-idx-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cook-mcp-idx-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         let layout = Layout::new(dir.clone());
@@ -703,7 +703,7 @@ mod tests {
         .expect("write mcp.json");
 
         let idx = discover_mcps_index(&layout).expect("expected mcp index");
-        assert!(idx.contains("krill ctl capabilities mcp-tools"));
+        assert!(idx.contains("cook ctl capabilities mcp-tools"));
         assert!(idx.contains("- inventory"));
         assert!(idx.contains("- remote"));
         assert!(!idx.contains("paused"));
@@ -717,10 +717,10 @@ mod tests {
             SessionSurgerySupport::Supported,
         );
         assert!(default_sys.contains("/tmp/custom-work"));
-        assert!(default_sys.contains("KRILL_WORKDIR"));
-        assert!(default_sys.contains("KRILL_ROOT"));
+        assert!(default_sys.contains("COOK_WORKDIR"));
+        assert!(default_sys.contains("COOK_ROOT"));
         assert!(default_sys.contains("Self-modification"));
-        assert!(default_sys.contains("krill ctl reload"));
+        assert!(default_sys.contains("cook ctl reload"));
         assert!(default_sys.contains(".env"));
         assert!(default_sys.contains("live internet access"));
         assert!(default_sys.contains("`daemons|restart`, `reload`, `promote`"));
@@ -734,7 +734,7 @@ mod tests {
             }),
         };
         let empty_env = HashSet::new();
-        let dir2 = std::env::temp_dir().join(format!("krill-gate-idx-{}", std::process::id()));
+        let dir2 = std::env::temp_dir().join(format!("cook-gate-idx-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir2);
         fs::create_dir_all(&dir2).expect("mkdir dir2");
         let layout2 = Layout::new(dir2.clone());
@@ -757,8 +757,8 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir2);
 
-        fs::write(dir.join(".env"), "KRILL_WORKDIR=/tmp/custom-work\n").expect("write .env");
-        if std::env::var("KRILL_WORKDIR")
+        fs::write(dir.join(".env"), "COOK_WORKDIR=/tmp/custom-work\n").expect("write .env");
+        if std::env::var("COOK_WORKDIR")
             .ok()
             .is_none_or(|v| v.trim().is_empty())
         {
@@ -772,13 +772,13 @@ mod tests {
 
     #[test]
     fn runtime_introspection_section_is_accurate_secret_safe_and_invalidates_cache() {
-        let dir = std::env::temp_dir().join(format!("krill-rt-introspect-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cook-rt-introspect-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         fs::write(dir.join("system.md"), "Custom system prompt.\n").expect("write system.md");
         fs::write(
             dir.join(".env"),
-            "KRILL_NAME=linglong\nSUBAGENT_ENGINE=codex\nSUBAGENT_MODEL=gpt-6.2-sol\nSUBAGENT_EFFORT=high\n",
+            "COOK_NAME=linglong\nSUBAGENT_ENGINE=codex\nSUBAGENT_MODEL=gpt-6.2-sol\nSUBAGENT_EFFORT=high\n",
         )
         .expect("write .env");
         let layout = Layout::new(dir.clone());
@@ -819,7 +819,7 @@ mod tests {
         assert!(!p1.contains("leakme"));
         assert!(p1.contains("tools=bash,view_image"));
         assert!(p1.contains("workdir=/tmp/fated-work"));
-        if std::env::var("KRILL_NAME")
+        if std::env::var("COOK_NAME")
             .ok()
             .is_none_or(|v| v.trim().is_empty())
         {
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn discover_skills_index_merges_repo_local_and_depth_one_skills_with_root_precedence() {
-        let dir = std::env::temp_dir().join(format!("krill-repo-skills-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cook-repo-skills-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let root_dir = dir.join("agent");
         let work_dir = root_dir.join("workspace");
@@ -885,7 +885,7 @@ mod tests {
         let layout = Layout::new(root_dir);
         let idx = discover_skills_index(&layout, &work_dir).expect("skills index");
         assert!(idx.contains(
-            "- shared-skill: Agent local override ($KRILL_ROOT/skills/shared-skill/SKILL.md)"
+            "- shared-skill: Agent local override ($COOK_ROOT/skills/shared-skill/SKILL.md)"
         ));
         assert!(!idx.contains("Repo version shadowed by agent"));
         assert!(idx.contains("- direct-skill: Workdir direct skill"));
@@ -897,7 +897,7 @@ mod tests {
 
     #[test]
     fn agents_md_auto_loads_for_non_native_engines_and_skips_engines_that_load_it() {
-        let dir = std::env::temp_dir().join(format!("krill-agents-md-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cook-agents-md-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let root_dir = dir.join("agent");
         let work_dir = root_dir.join("workspace");
@@ -930,8 +930,8 @@ mod tests {
         let capped = render_agents_md_paths(&[big], 120).expect("capped section");
         assert!(capped.contains("…(truncated;"));
 
-        // KRILL_NO_AGENTS_MD=1 opts out cleanly.
-        fs::write(root_dir.join(".env"), "KRILL_NO_AGENTS_MD=1\n").expect("write .env");
+        // COOK_NO_AGENTS_MD=1 opts out cleanly.
+        fs::write(root_dir.join(".env"), "COOK_NO_AGENTS_MD=1\n").expect("write .env");
         assert!(discover_agents_md_section(&layout, &work_dir, &api_info).is_none());
 
         let _ = fs::remove_dir_all(&dir);

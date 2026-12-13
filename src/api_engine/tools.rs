@@ -1,12 +1,12 @@
 //! Minimalist `bash` and `view_image` tool execution with bounded parallel waves, separate
 //! true-tail UTF-8 output spooling, cancel-aware POSIX process-group management, and zero-fork
-//! in-process `krill ctl` fast-path.
+//! in-process `cook ctl` fast-path.
 //!
 //! - Commands run in their own POSIX process group (`CommandExt::process_group(0)`), poll for
 //!   mid-turn cancellation and turn deadlines, send `SIGTERM` -> 250 ms grace -> `SIGKILL` to the
 //!   process group via `libc::kill` (zero subprocess forks), and spool stdout/stderr separately to
 //!   private `0600` files up to 32 MiB so long logs never interleave or lose their real tail.
-//! - Pure single `krill ctl <args...>` invocations dispatch directly in-process (~0.05 ms, 0 forks)
+//! - Pure single `cook ctl <args...>` invocations dispatch directly in-process (~0.05 ms, 0 forks)
 //!   with output spooling for large responses, or directly to plugin entrypoints without a shell.
 //! - Multiple tool calls emitted in one model step execute concurrently up to `MAX_CONCURRENT_TOOLS`
 //!   while preserving exact result ordering.
@@ -335,7 +335,7 @@ fn try_downscale_image(
     } else {
         std::env::temp_dir()
     };
-    let tmp_path = tmp_dir.join(format!("krill-img-{}.jpg", next_id("v")));
+    let tmp_path = tmp_dir.join(format!("cook-img-{}.jpg", next_id("v")));
     let _cleanup = RemoveOnDrop(tmp_path.clone());
     let tmp_str = tmp_path.to_string_lossy().into_owned();
     let src_str = path.to_string_lossy().into_owned();
@@ -588,12 +588,12 @@ fn execute_bash(
     };
     let timeout = Duration::from_secs(timeout_secs);
 
-    // Fast-path: pure single `krill ctl <args...>` command without shell metacharacters.
+    // Fast-path: pure single `cook ctl <args...>` command without shell metacharacters.
     if let Some(ctl_args) = try_parse_pure_ctl_command(command) {
         let agent_addr = req
             .env
             .iter()
-            .find(|(k, _)| k == "KRILL_ADDR")
+            .find(|(k, _)| k == "COOK_ADDR")
             .map(|(_, v)| v.as_str());
         match dispatch_ctl(layout, &ctl_args, agent_addr) {
             Ok(CtlDispatch::InProcess(out)) => {
@@ -619,7 +619,7 @@ fn execute_bash(
                 );
             }
             Err(err) => {
-                return ToolOutput::error(format!("exit_code: 1\nstderr:\nkrill: {err}\n"));
+                return ToolOutput::error(format!("exit_code: 1\nstderr:\ncook: {err}\n"));
             }
         }
     }
@@ -636,7 +636,7 @@ fn execute_bash(
     )
 }
 
-/// If `cmd` is a single simple `krill ctl ...` invocation with zero shell metacharacters
+/// If `cmd` is a single simple `cook ctl ...` invocation with zero shell metacharacters
 /// (`|`, `&`, `;`, `<`, `>`, `(`, `)`, `{`, `}`, `` ` ``, `$`, `#`, `!`, `\n`, `\r`, globs, `~`),
 /// return the parsed `ctl` arguments.
 pub(super) fn try_parse_pure_ctl_command(cmd: &str) -> Option<Vec<String>> {
@@ -649,7 +649,7 @@ pub(super) fn try_parse_pure_ctl_command(cmd: &str) -> Option<Vec<String>> {
         return None;
     }
     let bin = tokens[0].as_str();
-    let is_self_bin = bin == "krill"
+    let is_self_bin = bin == "cook"
         || std::env::current_exe()
             .ok()
             .is_some_and(|exe| Path::new(bin) == exe);
@@ -1213,9 +1213,9 @@ mod tests {
     fn split_simple_shell_words_respects_posix_double_quotes_and_rejects_shell_syntax() {
         // Inside double quotes, `\n` is literal backslash + n (not `n`)
         assert_eq!(
-            split_simple_shell_words(r#"krill ctl wake 5 "line1\nline2""#),
+            split_simple_shell_words(r#"cook ctl wake 5 "line1\nline2""#),
             Some(vec![
-                "krill".into(),
+                "cook".into(),
                 "ctl".into(),
                 "wake".into(),
                 "5".into(),
@@ -1224,9 +1224,9 @@ mod tests {
         );
         // Inside double quotes, `\"` and `\\` unescape cleanly
         assert_eq!(
-            split_simple_shell_words(r#"krill ctl wake 5 "a\"b\\c""#),
+            split_simple_shell_words(r#"cook ctl wake 5 "a\"b\\c""#),
             Some(vec![
-                "krill".into(),
+                "cook".into(),
                 "ctl".into(),
                 "wake".into(),
                 "5".into(),
@@ -1235,9 +1235,9 @@ mod tests {
         );
         // Unquoted shell syntax must be rejected so bash executes it properly
         for bad in [
-            "krill ctl status # comment",
-            "krill ctl wake {1,2} hi",
-            "krill ctl wake 5 !foo",
+            "cook ctl status # comment",
+            "cook ctl wake {1,2} hi",
+            "cook ctl wake 5 !foo",
         ] {
             assert!(
                 try_parse_pure_ctl_command(bad).is_none(),

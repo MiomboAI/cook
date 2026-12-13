@@ -1,0 +1,208 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="sq_ip"><path d="M 144 36 L 368 36 C 420 36, 444 36, 460 52 C 476 68, 476 92, 476 144 L 476 368 C 476 420, 476 444, 460 460 C 444 476, 420 476, 368 476 L 144 476 C 92 476, 68 476, 52 460 C 36 444, 36 420, 36 368 L 36 144 C 36 92, 36 68, 52 52 C 68 36, 92 36, 144 36 Z"/></clipPath>
+    <filter id="card_ip" x="-15%" y="-12%" width="130%" height="132%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#112223" flood-opacity="0.34"/>
+    </filter>
+    <filter id="hero_ip" x="-16%" y="-16%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#0A1819" flood-opacity="0.46"/>
+    </filter>
+    <linearGradient id="bg_ip" x1="8%" y1="94%" x2="92%" y2="6%">
+      <stop offset="0%" stop-color="#132526"/>
+      <stop offset="48%" stop-color="#233E3F"/>
+      <stop offset="100%" stop-color="#1E5F61"/>
+    </linearGradient>
+    <radialGradient id="tr_ip" cx="78%" cy="22%" r="64%">
+      <stop offset="0%" stop-color="#F27A58" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#1AB4AA" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#132526" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim_ip" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#5CF2D6" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#E6D1AD" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#1AB4AA" stop-opacity="0.22"/>
+    </linearGradient>
+    <filter id="hatShadow_ip" x="-18%" y="-18%" width="136%" height="136%">
+      <feDropShadow dx="0" dy="7" stdDeviation="6.5" flood-color="#1A2E30" flood-opacity="0.22"/>
+    </filter>
+    <filter id="cuffShadow_ip" x="-18%" y="-18%" width="136%" height="136%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#112223" flood-opacity="0.24"/>
+    </filter>
+
+    <!-- Sculpted Champagne-Cream Toque Crown (reads as crisp iconic chef's hat on BOTH white & dark) -->
+    <linearGradient id="toqueMain_ip" x1="28%" y1="6%" x2="74%" y2="96%">
+      <stop offset="0%" stop-color="#FFFDF8"/>
+      <stop offset="34%" stop-color="#F7EBD5"/>
+      <stop offset="72%" stop-color="#E7CCA0"/>
+      <stop offset="100%" stop-color="#D4AC78"/>
+    </linearGradient>
+
+    <!-- Soft warm sunlit highlight on upper crown lobes -->
+    <linearGradient id="toqueGlow_ip" x1="20%" y1="4%" x2="72%" y2="76%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="55%" stop-color="#FFF6E5" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#E6C792" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Warm terracotta-bronze depth shading at lower pleats & waist -->
+    <linearGradient id="toqueShade_ip" x1="50%" y1="10%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#C88B5A" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#B8764C" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#8C4E3A" stop-opacity="0.46"/>
+    </linearGradient>
+
+    <!-- Refined crisp outline stroke so cream crown pops cleanly against pure white #FFFFFF -->
+    <linearGradient id="toqueRim_ip" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#D8BA8A"/>
+      <stop offset="55%" stop-color="#C39A68"/>
+      <stop offset="100%" stop-color="#9A724C"/>
+    </linearGradient>
+
+    <!-- Pleat crease gradients -->
+    <linearGradient id="pleatLine_ip" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#9C6A44" stop-opacity="0.06"/>
+      <stop offset="40%" stop-color="#9C6A44" stop-opacity="0.44"/>
+      <stop offset="100%" stop-color="#6B3E2B" stop-opacity="0.62"/>
+    </linearGradient>
+
+    <!-- Architectural Chef's Toque Headband (Miombo Deep Forest Pine-Teal) -->
+    <linearGradient id="bandMain_ip" x1="8%" y1="10%" x2="92%" y2="90%">
+      <stop offset="0%" stop-color="#1E5254"/>
+      <stop offset="48%" stop-color="#233E3F"/>
+      <stop offset="100%" stop-color="#173032"/>
+    </linearGradient>
+
+    <!-- Vibrant Miombo Warm Coral-to-Gold signature culinary ribbon stripe -->
+    <linearGradient id="ribbonWarm_ip" x1="6%" y1="50%" x2="94%" y2="50%">
+      <stop offset="0%" stop-color="#C83C5A"/>
+      <stop offset="28%" stop-color="#EA6754"/>
+      <stop offset="52%" stop-color="#F5A664"/>
+      <stop offset="76%" stop-color="#EA6754"/>
+      <stop offset="100%" stop-color="#B83254"/>
+    </linearGradient>
+
+    <!-- Crisp luminous lagoon-turquoise accent piping along top of headband -->
+    <linearGradient id="pipingTeal_ip" x1="8%" y1="50%" x2="92%" y2="50%">
+      <stop offset="0%" stop-color="#1C7C7A"/>
+      <stop offset="30%" stop-color="#22C4B7"/>
+      <stop offset="50%" stop-color="#64F6DC"/>
+      <stop offset="70%" stop-color="#22C4B7"/>
+      <stop offset="100%" stop-color="#1C7C7A"/>
+    </linearGradient>
+
+  </defs>
+  <g filter="url(#card_ip)">
+    <path d="M 144 36 L 368 36 C 420 36, 444 36, 460 52 C 476 68, 476 92, 476 144 L 476 368 C 476 420, 476 444, 460 460 C 444 476, 420 476, 368 476 L 144 476 C 92 476, 68 476, 52 460 C 36 444, 36 420, 36 368 L 36 144 C 36 92, 36 68, 52 52 C 68 36, 92 36, 144 36 Z" fill="url(#bg_ip)"/>
+    <g clip-path="url(#sq_ip)">
+      <rect x="36" y="36" width="440" height="440" fill="url(#tr_ip)"/>
+    </g>
+    <g filter="url(#hero_ip)" transform="translate(256, 258) scale(0.79) translate(-256, -256)">
+      <!-- Unified billowing Chef's Toque Crown (single sculptural silhouette — crisp at every size) -->
+      <path d="M 152 318
+               C 146 284, 134 274, 114 264
+               C 84 248, 72 216, 78 182
+               C 84 146, 116 122, 152 124
+               C 162 125, 172 128, 180 133
+               C 188 96, 218 72, 256 72
+               C 294 72, 324 96, 332 133
+               C 340 128, 350 125, 360 124
+               C 396 122, 428 146, 434 182
+               C 440 216, 428 248, 398 264
+               C 378 274, 366 284, 360 318 L 152 318 Z"
+            fill="url(#toqueMain_ip)"
+            stroke="url(#toqueRim_ip)"
+            stroke-width="3.2"
+            stroke-linejoin="round"
+            filter="url(#hatShadow_ip)"/>
+
+      <!-- Soft warm lower crown shadow gathering into the headband -->
+      <path d="M 153 316
+               C 148 282, 135 272, 116 262
+               C 96 252, 84 234, 80 212
+               C 104 242, 144 260, 256 260
+               C 368 260, 408 242, 432 212
+               C 428 234, 416 252, 396 262
+               C 377 272, 364 282, 359 316 Z"
+            fill="url(#toqueShade_ip)"/>
+
+      <!-- Upper sculptural sunlit specular highlight on left + center lobes -->
+      <path d="M 256 78
+               C 222 78, 195 98, 187 132
+               C 185 140, 176 142, 169 138
+               C 161 133, 154 131, 147 131
+               C 116 131, 92 152, 86 184
+               C 84 196, 85 208, 90 219
+               C 94 186, 116 158, 150 152
+               C 166 149, 180 154, 190 164
+               C 202 126, 226 100, 262 94
+               C 288 90, 310 100, 324 120
+               C 314 94, 288 78, 256 78 Z"
+            fill="url(#toqueGlow_ip)"/>
+
+      <!-- Three refined sculptural toque pleats radiating gently down into the band -->
+      <!-- Left pleat -->
+      <path d="M 178 164
+               C 182 210, 188 256, 194 310
+               C 199 310, 203 310, 207 310
+               C 199 256, 191 210, 185 164
+               C 183 159, 177 159, 178 164 Z"
+            fill="url(#pleatLine_ip)"/>
+      <!-- Center pleat -->
+      <path d="M 251 150
+               C 251 200, 251 250, 251 312
+               L 261 312
+               C 261 250, 261 200, 261 150
+               C 261 144, 251 144, 251 150 Z"
+            fill="url(#pleatLine_ip)"/>
+      <!-- Right pleat -->
+      <path d="M 334 164
+               C 330 210, 324 256, 318 310
+               C 313 310, 309 310, 305 310
+               C 313 256, 321 210, 327 164
+               C 329 159, 335 159, 334 164 Z"
+            fill="url(#pleatLine_ip)"/>
+
+      <!-- Architectural Chef's Toque Headband (coherent 3D cylindrical cuff) -->
+      <path d="M 150 296
+               C 185 306, 220 311, 256 311
+               C 292 311, 327 306, 362 296
+               C 368 294, 372 299, 372 306
+               L 368 410
+               C 368 419, 361 426, 353 428
+               C 321 437, 289 441, 256 441
+               C 223 441, 191 437, 159 428
+               C 151 426, 144 419, 144 410
+               L 140 306
+               C 140 299, 144 294, 150 296 Z"
+            fill="url(#bandMain_ip)" filter="url(#cuffShadow_ip)"/>
+
+      <!-- Crisp luminous lagoon-turquoise top seam piping following cylinder curve -->
+      <path d="M 144 305
+               C 181 315, 218 320, 256 320
+               C 294 320, 331 315, 368 305
+               L 368 314
+               C 331 324, 294 329, 256 329
+               C 218 329, 181 324, 144 314 Z"
+            fill="url(#pipingTeal_ip)"/>
+
+      <!-- Vibrant Miombo Warm Ember-Coral chef's ribbon band across the cuff -->
+      <path d="M 143 364
+               C 180 374, 218 379, 256 379
+               C 294 379, 332 374, 369 364
+               L 368 392
+               C 331 402, 293 407, 256 407
+               C 219 407, 181 402, 144 392 Z"
+            fill="url(#ribbonWarm_ip)"/>
+
+      <!-- Subtle specular sheen along upper edge of the coral ribbon -->
+      <path d="M 164 370
+               C 194 377, 225 381, 256 381
+               C 287 381, 318 377, 348 370
+               C 318 379, 287 384, 256 384
+               C 225 384, 194 379, 164 370 Z"
+            fill="#FFF7E6" opacity="0.46"/>
+
+    </g>
+    <path d="M 144 36 L 368 36 C 420 36, 444 36, 460 52 C 476 68, 476 92, 476 144 L 476 368 C 476 420, 476 444, 460 460 C 444 476, 420 476, 368 476 L 144 476 C 92 476, 68 476, 52 460 C 36 444, 36 420, 36 368 L 36 144 C 36 92, 36 68, 52 52 C 68 36, 92 36, 144 36 Z" fill="none" stroke="url(#rim_ip)" stroke-width="3"/>
+  </g>
+</svg>

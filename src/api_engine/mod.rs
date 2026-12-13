@@ -38,7 +38,7 @@ pub(super) const FALLBACK_ANTHROPIC_MAX_TOKENS: u32 = 16_384;
 const DEFAULT_MAX_TOOL_STEPS: usize = 120;
 /// Default stored session history character budget (~100k tokens at ~4 chars/token).
 const DEFAULT_MAX_HISTORY_CHARS: usize = 400_000;
-/// Minimum allowed `KRILL_MAX_HISTORY_CHARS` floor so multi-turn context stays coherent.
+/// Minimum allowed `COOK_MAX_HISTORY_CHARS` floor so multi-turn context stays coherent.
 pub(super) const MIN_MAX_HISTORY_CHARS: usize = 4_000;
 const DEFAULT_HTTP_TIMEOUT_MS: u64 = 120_000;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 900;
@@ -78,7 +78,7 @@ pub struct ApiConfig {
     pub http_timeout: Duration,
     /// Wall-clock deadline for one complete user turn (also bounds `bash` `timeout_secs`).
     pub turn_timeout: Duration,
-    /// Instance layout (used for `state/sessions/` and the in-process `krill ctl` fast-path).
+    /// Instance layout (used for `state/sessions/` and the in-process `cook ctl` fast-path).
     pub layout: Layout,
 }
 
@@ -136,7 +136,7 @@ impl ApiConfig {
         Self::from_env_with_scope(layout, protocol, false)
     }
 
-    /// Load optional 1-hop fallback configuration for `protocol` using `KRILL_FALLBACK_*` keys
+    /// Load optional 1-hop fallback configuration for `protocol` using `COOK_FALLBACK_*` keys
     /// (falling back to provider-standard `OPENAI_*` / `ANTHROPIC_*` env vars when unset).
     ///
     /// # Errors
@@ -149,66 +149,66 @@ impl ApiConfig {
     fn from_env_with_scope(layout: &Layout, protocol: ApiProtocol, fallback: bool) -> Result<Self> {
         let (base_url, api_key, model) = match (protocol, fallback) {
             (ApiProtocol::OpenAi, false) => {
-                let base = env_first(&["KRILL_API_URL", "OPENAI_BASE_URL"])
+                let base = env_first(&["COOK_API_URL", "OPENAI_BASE_URL"])
                     .unwrap_or_else(|| DEFAULT_OPENAI_BASE.to_string());
-                let key = env_first(&["KRILL_API_KEY", "OPENAI_API_KEY"]).ok_or_else(|| {
-                    Error::msg("KRILL_ENGINE=openai requires KRILL_API_KEY or OPENAI_API_KEY")
+                let key = env_first(&["COOK_API_KEY", "OPENAI_API_KEY"]).ok_or_else(|| {
+                    Error::msg("COOK_ENGINE=openai requires COOK_API_KEY or OPENAI_API_KEY")
                 })?;
-                let model = env_first(&["KRILL_MODEL", "OPENAI_MODEL"]).ok_or_else(|| {
-                    Error::msg("KRILL_ENGINE=openai requires KRILL_MODEL or OPENAI_MODEL")
+                let model = env_first(&["COOK_MODEL", "OPENAI_MODEL"]).ok_or_else(|| {
+                    Error::msg("COOK_ENGINE=openai requires COOK_MODEL or OPENAI_MODEL")
                 })?;
                 (base, key, model)
             }
             (ApiProtocol::Anthropic, false) => {
-                let base = env_first(&["KRILL_API_URL", "ANTHROPIC_BASE_URL"])
+                let base = env_first(&["COOK_API_URL", "ANTHROPIC_BASE_URL"])
                     .unwrap_or_else(|| DEFAULT_ANTHROPIC_BASE.to_string());
-                let key = env_first(&["KRILL_API_KEY", "ANTHROPIC_API_KEY"]).ok_or_else(|| {
-                    Error::msg("KRILL_ENGINE=anthropic requires KRILL_API_KEY or ANTHROPIC_API_KEY")
+                let key = env_first(&["COOK_API_KEY", "ANTHROPIC_API_KEY"]).ok_or_else(|| {
+                    Error::msg("COOK_ENGINE=anthropic requires COOK_API_KEY or ANTHROPIC_API_KEY")
                 })?;
-                let model = env_first(&["KRILL_MODEL", "ANTHROPIC_MODEL"])
+                let model = env_first(&["COOK_MODEL", "ANTHROPIC_MODEL"])
                     .unwrap_or_else(|| DEFAULT_ANTHROPIC_MODEL.to_string());
                 (base, key, model)
             }
             (ApiProtocol::OpenAi, true) => {
-                let base = env_first(&["KRILL_FALLBACK_API_URL", "OPENAI_BASE_URL"])
+                let base = env_first(&["COOK_FALLBACK_API_URL", "OPENAI_BASE_URL"])
                     .unwrap_or_else(|| DEFAULT_OPENAI_BASE.to_string());
-                let key = env_first(&["KRILL_FALLBACK_API_KEY", "OPENAI_API_KEY"]).ok_or_else(
+                let key = env_first(&["COOK_FALLBACK_API_KEY", "OPENAI_API_KEY"]).ok_or_else(
                     || {
                         Error::msg(
-                            "KRILL_FALLBACK_ENGINE=openai requires KRILL_FALLBACK_API_KEY or OPENAI_API_KEY",
+                            "COOK_FALLBACK_ENGINE=openai requires COOK_FALLBACK_API_KEY or OPENAI_API_KEY",
                         )
                     },
                 )?;
                 let model =
-                    env_first(&["KRILL_FALLBACK_MODEL", "OPENAI_MODEL"]).ok_or_else(|| {
+                    env_first(&["COOK_FALLBACK_MODEL", "OPENAI_MODEL"]).ok_or_else(|| {
                         Error::msg(
-                            "KRILL_FALLBACK_ENGINE=openai requires KRILL_FALLBACK_MODEL or OPENAI_MODEL",
+                            "COOK_FALLBACK_ENGINE=openai requires COOK_FALLBACK_MODEL or OPENAI_MODEL",
                         )
                     })?;
                 (base, key, model)
             }
             (ApiProtocol::Anthropic, true) => {
-                let base = env_first(&["KRILL_FALLBACK_API_URL", "ANTHROPIC_BASE_URL"])
+                let base = env_first(&["COOK_FALLBACK_API_URL", "ANTHROPIC_BASE_URL"])
                     .unwrap_or_else(|| DEFAULT_ANTHROPIC_BASE.to_string());
-                let key = env_first(&["KRILL_FALLBACK_API_KEY", "ANTHROPIC_API_KEY"]).ok_or_else(
+                let key = env_first(&["COOK_FALLBACK_API_KEY", "ANTHROPIC_API_KEY"]).ok_or_else(
                     || {
                         Error::msg(
-                            "KRILL_FALLBACK_ENGINE=anthropic requires KRILL_FALLBACK_API_KEY or ANTHROPIC_API_KEY",
+                            "COOK_FALLBACK_ENGINE=anthropic requires COOK_FALLBACK_API_KEY or ANTHROPIC_API_KEY",
                         )
                     },
                 )?;
-                let model = env_first(&["KRILL_FALLBACK_MODEL", "ANTHROPIC_MODEL"])
+                let model = env_first(&["COOK_FALLBACK_MODEL", "ANTHROPIC_MODEL"])
                     .unwrap_or_else(|| DEFAULT_ANTHROPIC_MODEL.to_string());
                 (base, key, model)
             }
         };
 
         let effort = if fallback {
-            env_first(&["KRILL_FALLBACK_EFFORT"])
+            env_first(&["COOK_FALLBACK_EFFORT"])
         } else {
-            env_first(&["KRILL_EFFORT", "KRILL_REASONING_EFFORT"])
+            env_first(&["COOK_EFFORT", "COOK_REASONING_EFFORT"])
         };
-        let max_tokens = match env_first(&["KRILL_MAX_TOKENS"]).as_deref() {
+        let max_tokens = match env_first(&["COOK_MAX_TOKENS"]).as_deref() {
             Some(v)
                 if v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("none") || v == "0" =>
             {
@@ -226,23 +226,23 @@ impl ApiConfig {
                 ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
             },
         };
-        let max_tool_steps = env_first(&["KRILL_MAX_TOOL_STEPS"])
+        let max_tool_steps = env_first(&["COOK_MAX_TOOL_STEPS"])
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_MAX_TOOL_STEPS);
-        let max_history_chars = env_first(&["KRILL_MAX_HISTORY_CHARS"])
+        let max_history_chars = env_first(&["COOK_MAX_HISTORY_CHARS"])
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&v| v >= MIN_MAX_HISTORY_CHARS)
             .unwrap_or(DEFAULT_MAX_HISTORY_CHARS);
-        let http_timeout_ms = env_first(&["KRILL_HTTP_TIMEOUT_MS"])
+        let http_timeout_ms = env_first(&["COOK_HTTP_TIMEOUT_MS"])
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_HTTP_TIMEOUT_MS);
-        let turn_timeout_secs = env_first(&["KRILL_TURN_TIMEOUT_SECS"])
+        let turn_timeout_secs = env_first(&["COOK_TURN_TIMEOUT_SECS"])
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v > 0)
             .or_else(|| {
-                env_first(&["KRILL_TIMEOUT_MS"])
+                env_first(&["COOK_TIMEOUT_MS"])
                     .and_then(|v| v.parse::<u64>().ok())
                     .filter(|&ms| ms >= 1_000)
                     .map(|ms| ms / 1_000)
@@ -357,7 +357,7 @@ impl ApiEngine {
         Ok(Self::new(ApiConfig::from_env(layout, protocol)?))
     }
 
-    /// Construct a 1-hop fallback direct-API engine from `KRILL_FALLBACK_*` environment variables.
+    /// Construct a 1-hop fallback direct-API engine from `COOK_FALLBACK_*` environment variables.
     ///
     /// # Errors
     ///
@@ -377,10 +377,10 @@ fn turn_env_override<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a s
 impl Engine for ApiEngine {
     fn run_turn(&self, req: &TurnRequest<'_>) -> Result<TurnResult> {
         self.store.prune_stale_spools();
-        let ephemeral = turn_env_override(req.env, "KRILL_EPHEMERAL_SESSION")
+        let ephemeral = turn_env_override(req.env, "COOK_EPHEMERAL_SESSION")
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-        let model_override = turn_env_override(req.env, "KRILL_MODEL").filter(|v| !v.is_empty());
-        let effort_override = turn_env_override(req.env, "KRILL_EFFORT");
+        let model_override = turn_env_override(req.env, "COOK_MODEL").filter(|v| !v.is_empty());
+        let effort_override = turn_env_override(req.env, "COOK_EFFORT");
         let effective_cfg = if model_override.is_some() || effort_override.is_some() {
             let mut cfg = self.cfg.clone();
             if let Some(m) = model_override {
@@ -519,11 +519,11 @@ mod tests {
     #[test]
     fn pure_ctl_command_parser_accepts_clean_invocations_and_rejects_shell_ops() {
         assert_eq!(
-            try_parse_pure_ctl_command("krill ctl status"),
+            try_parse_pure_ctl_command("cook ctl status"),
             Some(vec!["status".into()])
         );
         assert_eq!(
-            try_parse_pure_ctl_command(r#"krill ctl wake 5 "hello world" --addr sim:dm:D1"#),
+            try_parse_pure_ctl_command(r#"cook ctl wake 5 "hello world" --addr sim:dm:D1"#),
             Some(vec![
                 "wake".into(),
                 "5".into(),
@@ -533,7 +533,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            try_parse_pure_ctl_command("krill ctl capabilities mcp-call srv tool '{\"qty\":7}'"),
+            try_parse_pure_ctl_command("cook ctl capabilities mcp-call srv tool '{\"qty\":7}'"),
             Some(vec![
                 "capabilities".into(),
                 "mcp-call".into(),
@@ -543,10 +543,10 @@ mod tests {
             ])
         );
         for unsafe_cmd in [
-            "krill ctl status | jq .pid",
-            "krill ctl status && echo ok",
-            "krill ctl wake 5 $FOO",
-            "krill ctl status; ls",
+            "cook ctl status | jq .pid",
+            "cook ctl status && echo ok",
+            "cook ctl wake 5 $FOO",
+            "cook ctl status; ls",
             "uname -s",
             "agent status",
         ] {

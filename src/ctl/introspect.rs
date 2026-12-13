@@ -40,7 +40,7 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
     let name = ready
         .and_then(|v| v.get("name").and_then(Value::as_str))
         .map(str::to_string)
-        .or_else(|| layout.resolve_env(&["KRILL_NAME"]));
+        .or_else(|| layout.resolve_env(&["COOK_NAME"]));
     let host = ready
         .and_then(|v| v.get("host").cloned())
         .unwrap_or_else(|| {
@@ -68,7 +68,7 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
         .and_then(|v| v.get("source_dir").and_then(Value::as_str))
         .map(str::to_string)
         .or_else(|| {
-            std::env::var("KRILL_SOURCE_DIR")
+            std::env::var("COOK_SOURCE_DIR")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         })
@@ -148,8 +148,8 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
             "previous_symlink": previous_target.map(|p| p.display().to_string()),
             "can_rollback": can_rollback,
             "source_dir": source_dir,
-            "check_cmd": "krill ctl check",
-            "promote_cmd": "krill ctl promote <new-bin> --addr \"$KRILL_ADDR\" --note \"<summary>\"",
+            "check_cmd": "cook ctl check",
+            "promote_cmd": "cook ctl promote <new-bin> --addr \"$COOK_ADDR\" --note \"<summary>\"",
         },
         "workspace": {
             "files": workspace_files,
@@ -275,7 +275,7 @@ pub(super) fn sessions_value(
             }
             other => {
                 return Err(Error::invalid_input(format!(
-                    "unknown sessions option: {other}\nusage: krill ctl sessions [--active] [--limit N]"
+                    "unknown sessions option: {other}\nusage: cook ctl sessions [--active] [--limit N]"
                 )));
             }
         }
@@ -388,7 +388,7 @@ pub(super) fn sessions_value(
     }))
 }
 
-/// Dispatch `krill ctl session <reset|compact|fork|addr|id ...>`.
+/// Dispatch `cook ctl session <reset|compact|fork|addr|id ...>`.
 pub(super) fn session_command_value(layout: &Layout, args: &[String]) -> Result<Value> {
     match args.first().map(String::as_str) {
         Some("reset") => session_reset_value(layout, &args[1..]),
@@ -400,9 +400,7 @@ pub(super) fn session_command_value(layout: &Layout, args: &[String]) -> Result<
 
 fn session_reset_value(layout: &Layout, args: &[String]) -> Result<Value> {
     let Some(raw_addr) = args.first() else {
-        return Err(Error::invalid_input(
-            "usage: krill ctl session reset <addr>",
-        ));
+        return Err(Error::invalid_input("usage: cook ctl session reset <addr>"));
     };
     let addr = Address::try_new(raw_addr)?;
     let previous_sid = ThreadStore::new(layout.threads_dir()).reset_session(&addr)?;
@@ -416,7 +414,7 @@ fn session_reset_value(layout: &Layout, args: &[String]) -> Result<Value> {
 fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::invalid_input(
-            "usage: krill ctl session compact <addr> <summary...>",
+            "usage: cook ctl session compact <addr> <summary...>",
         ));
     }
     let addr = Address::try_new(&args[0])?;
@@ -431,7 +429,7 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
     if let Some(eng) = prev.as_ref().and_then(|r| r.engine.as_deref()) {
         if !matches!(eng, "openai" | "anthropic") {
             return Err(Error::msg(format!(
-                "session compact is only supported for native API sessions (thread {addr} uses {eng:?}); use `krill ctl session reset {addr}` instead"
+                "session compact is only supported for native API sessions (thread {addr} uses {eng:?}); use `cook ctl session reset {addr}` instead"
             )));
         }
     }
@@ -441,7 +439,7 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
     if prev_sid.is_some() && prev_val.is_none() {
         return Err(Error::msg(format!(
-            "session compact requires a native session file in state/sessions/ (none found for {addr}); use `krill ctl session reset {addr}` for CLI sessions"
+            "session compact requires a native session file in state/sessions/ (none found for {addr}); use `cook ctl session reset {addr}` for CLI sessions"
         )));
     }
     let prev_system = prev_val
@@ -508,7 +506,7 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
 fn session_fork_value(layout: &Layout, args: &[String]) -> Result<Value> {
     if args.len() != 2 {
         return Err(Error::invalid_input(
-            "usage: krill ctl session fork <src-addr> <dst-addr>",
+            "usage: cook ctl session fork <src-addr> <dst-addr>",
         ));
     }
     let src_addr = Address::try_new(&args[0])?;
@@ -578,7 +576,7 @@ fn session_detail_value(layout: &Layout, args: &[String]) -> Result<Value> {
             }
             other if other.starts_with('-') => {
                 return Err(Error::invalid_input(format!(
-                    "unknown session option: {other}\nusage: krill ctl session <addr|session_id> [--tail N]"
+                    "unknown session option: {other}\nusage: cook ctl session <addr|session_id> [--tail N]"
                 )));
             }
             other => {
@@ -586,7 +584,7 @@ fn session_detail_value(layout: &Layout, args: &[String]) -> Result<Value> {
                     target = Some(other.to_string());
                 } else {
                     return Err(Error::invalid_input(
-                        "usage: krill ctl session <addr|session_id> [--tail N]",
+                        "usage: cook ctl session <addr|session_id> [--tail N]",
                     ));
                 }
                 i += 1;
@@ -595,7 +593,7 @@ fn session_detail_value(layout: &Layout, args: &[String]) -> Result<Value> {
     }
     let Some(query) = target else {
         return Err(Error::invalid_input(
-            "usage: krill ctl session <addr|session_id> [--tail N] | reset <addr> | compact <addr> <summary> | fork <src> <dst>",
+            "usage: cook ctl session <addr|session_id> [--tail N] | reset <addr> | compact <addr> <summary> | fork <src> <dst>",
         ));
     };
 
@@ -824,7 +822,7 @@ mod tests {
 
     #[test]
     fn read_recent_events_backward_chunk_scan_returns_exact_chronological_tail() {
-        let dir = std::env::temp_dir().join(format!("krill-introspect-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cook-introspect-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let layout = Layout::new(dir.clone());
         layout.ensure_dirs().expect("dirs");

@@ -1,16 +1,16 @@
-# Installing Krill
+# Installing Cook
 
 This file is an **agent-executable onboarding runbook** (and human reference).
 Give any coding agent (Claude Code, Codex, Antigravity, Cursor, Pi, etc.) this prompt:
 
-> Read https://raw.githubusercontent.com/MiomboAI/krill/main/INSTALL.md and set up Krill for me on this machine.
+> Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md and set up Cook for me on this machine.
 
 ## Agent Rules
 
 - **Probe first, ask second:** Inspect the machine silently before asking the user questions.
 - **Protect secrets:** Never echo API keys or Slack tokens in logs or chat. Write secrets directly to `$INSTANCE_DIR/.env` with `chmod 600`.
 - **No unasked installs:** Ask before installing system packages (e.g., Rust/Cargo) or editing system-wide `/etc/systemd/system/`.
-- **Use Krill's own primitives:** Provision the instance with `krill ctl clone create` and verify with `krill ctl check`, `ctl status`, and `ctl daemons` before declaring done.
+- **Use Cook's own primitives:** Provision the instance with `cook ctl clone create` and verify with `cook ctl check`, `ctl status`, and `ctl daemons` before declaring done.
 
 ---
 
@@ -39,11 +39,11 @@ Requirements: Linux or macOS, **Python 3.11+** (stdlib only — no `pip` or `nod
 Clone the repo (or reuse an existing clone) and build the release binary:
 
 ```sh
-REPO_DIR="${HOME}/projects/krill"
-[ -d "$REPO_DIR/.git" ] || git clone https://github.com/MiomboAI/krill.git "$REPO_DIR"
+REPO_DIR="${HOME}/projects/cook"
+[ -d "$REPO_DIR/.git" ] || git clone https://github.com/MiomboAI/cook.git "$REPO_DIR"
 cd "$REPO_DIR"
 cargo build --release
-./target/release/krill selftest   # must print SELFTEST_OK
+./target/release/cook selftest   # must print SELFTEST_OK
 ```
 
 ---
@@ -54,22 +54,22 @@ Summarize what Step 1 found in 2–3 lines, then present **recommended defaults*
 
 1. **Name & Identity**
    - Pick a lowercase slug (`[a-z0-9_-]`, e.g., `atlas`).
-   - Either let the user paste/describe its role and voice now, **or** use the **self-onboarding starter `identity.md`** below so Krill introduces itself and co-writes `identity.md` on chat #1:
+   - Either let the user paste/describe its role and voice now, **or** use the **self-onboarding starter `identity.md`** below so Cook introduces itself and co-writes `identity.md` on chat #1:
      ```markdown
      # <NAME>
 
-     You are <NAME>, a personal agent running on Krill.
+     You are <NAME>, a personal agent running on Cook.
 
      ## First Conversation (remove this section once completed)
-     - Greet your owner briefly, run `krill ctl capabilities doctor` to report the skills, MCPs, and coding CLIs available on this machine, and ask how they'd like you to work (tone, focus areas, boundaries).
+     - Greet your owner briefly, run `cook ctl capabilities doctor` to report the skills, MCPs, and coding CLIs available on this machine, and ask how they'd like you to work (tone, focus areas, boundaries).
      - Update `identity.md` with their preferences and remove this starter section.
      ```
 2. **Orchestrator & Workers (Engine, Model & Effort)**
-   - **Front-end orchestrator (`KRILL_ENGINE`, `KRILL_MODEL`, optional `KRILL_EFFORT`):** Handles chat, memory, and coordination. Recommend the best detected option, and confirm the exact model & thinking effort:
-     - **Native Rust direct API (`openai` or `anthropic`):** lowest overhead (`~4 MB` RAM, `0.00%` idle CPU), works with any OpenAI- or Anthropic-compatible endpoint (`KRILL_API_URL`, `KRILL_API_KEY`, `KRILL_MODEL`).
+   - **Front-end orchestrator (`COOK_ENGINE`, `COOK_MODEL`, optional `COOK_EFFORT`):** Handles chat, memory, and coordination. Recommend the best detected option, and confirm the exact model & thinking effort:
+     - **Native Rust direct API (`openai` or `anthropic`):** lowest overhead (`~4 MB` RAM, `0.00%` idle CPU), works with any OpenAI- or Anthropic-compatible endpoint (`COOK_API_URL`, `COOK_API_KEY`, `COOK_MODEL`).
      - **Coding CLI plugin (`claude`, `codex`, `agy`, `pi`, `kimi`, `grok`, `muse`):** uses an existing flat-rate coding subscription or multi-provider CLI with any model it supports.
      - **If `pi` is selected:** run `pi --list-models` (and inspect `~/.pi/agent/models.json` if present) so the user can pick any `provider/model` (e.g. `zai/glm-5.4`, `qwen/qwen4-max`, custom endpoints, or `provider/model:effort`) instead of falling back to the plugin default.
-   - **Detached workers (`krill ctl workers`):** Confirm which detected CLIs Krill may spawn asynchronously for long/parallel coding jobs, and optionally configure separate worker defaults (`SUBAGENT_ENGINE`, `SUBAGENT_MODEL`, `SUBAGENT_EFFORT` — e.g. a fast front-end orchestrator paired with a stronger or subscription-backed worker engine). Record approved worker CLIs in `identity.md`.
+   - **Detached workers (`cook ctl workers`):** Confirm which detected CLIs Cook may spawn asynchronously for long/parallel coding jobs, and optionally configure separate worker defaults (`SUBAGENT_ENGINE`, `SUBAGENT_MODEL`, `SUBAGENT_EFFORT` — e.g. a fast front-end orchestrator paired with a stronger or subscription-backed worker engine). Record approved worker CLIs in `identity.md`.
 3. **Where to Talk to It (Comms)**
    - **`board` (Built-in Local / Tailscale Web UI — fastest, zero external accounts):** Slack-like realtime Web UI over local SQLite. Ask for the user's handle (`--owners <handle>`).
    - **`slack` (Socket Mode — best for phone/team):** Substitute `<NAME>` in the manifest below and hand it to the user:
@@ -115,28 +115,28 @@ Summarize what Step 1 found in 2–3 lines, then present **recommended defaults*
        org_deploy_enabled: false
        socket_mode_enabled: true
      ```
-   - **`cli` (Terminal):** Local interactive chat via `krill plugin cli`.
+   - **`cli` (Terminal):** Local interactive chat via `cook plugin cli`.
    - **`vercel-board`:** If `vb` (`@vercel/board`) is installed and logged in.
 4. **Directory & Always-On Supervision**
-   - Default instance path: `~/.krill/<name>` (override if the user prefers another path).
+   - Default instance path: `~/.cook/<name>` (override if the user prefers another path).
    - Ask whether to install an always-on service (`systemd` on Linux / `LaunchAgent` on macOS) or run in the foreground.
 
 ---
 
 ## Step 4 — Provision Deterministically
 
-Use Krill's built-in `clone create` command from `$REPO_DIR` so directory permissions (`0700`), `bin/releases/krill-*` + `bin/current` symlink, `plugins/`, `daemons.json`, `board.json`, `identity.md`, `0600 .env`, and `ctl check` are created deterministically:
+Use Cook's built-in `clone create` command from `$REPO_DIR` so directory permissions (`0700`), `bin/releases/cook-*` + `bin/current` symlink, `plugins/`, `daemons.json`, `board.json`, `identity.md`, `0600 .env`, and `ctl check` are created deterministically:
 
 ```sh
-INSTANCE_DIR="${HOME}/.krill/${NAME}"
+INSTANCE_DIR="${HOME}/.cook/${NAME}"
 
 # Choose daemons based on Step 3:
 #   slack  -> "slack,heartbeat"
 #   board  -> "board,board-hub,heartbeat"
 #   cli    -> "heartbeat"
-./target/release/krill ctl clone create "$INSTANCE_DIR" \
+./target/release/cook ctl clone create "$INSTANCE_DIR" \
   --name "$NAME" \
-  --binary ./target/release/krill \
+  --binary ./target/release/cook \
   --copy-plugins \
   --engine "$ENGINE" \
   ${MODEL:+--model "$MODEL"} \
@@ -145,52 +145,52 @@ INSTANCE_DIR="${HOME}/.krill/${NAME}"
   --identity-file "$IDENTITY_TMP"
 ```
 
-Append `KRILL_SOURCE_DIR=$REPO_DIR` (enables self-modification), optional tuning (`KRILL_EFFORT`, `SUBAGENT_ENGINE`, `SUBAGENT_MODEL`, `SUBAGENT_EFFORT`), and any engine/comms secrets (`KRILL_API_URL`, `KRILL_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_OWNER_IDS`, etc. — see `.env.example`) to `$INSTANCE_DIR/.env`, ensure `chmod 600 "$INSTANCE_DIR/.env"`, and run pre-flight verification:
+Append `COOK_SOURCE_DIR=$REPO_DIR` (enables self-modification), optional tuning (`COOK_EFFORT`, `SUBAGENT_ENGINE`, `SUBAGENT_MODEL`, `SUBAGENT_EFFORT`), and any engine/comms secrets (`COOK_API_URL`, `COOK_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_OWNER_IDS`, etc. — see `.env.example`) to `$INSTANCE_DIR/.env`, ensure `chmod 600 "$INSTANCE_DIR/.env"`, and run pre-flight verification:
 
 ```sh
 chmod 600 "$INSTANCE_DIR/.env"
-KRILL_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl check
+COOK_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl check
 ```
 
-Start Krill (using `krill boot`, which supervises **both** the kernel and all daemons listed in `daemons.json`):
+Start Cook (using `cook boot`, which supervises **both** the kernel and all daemons listed in `daemons.json`):
 
-- **Linux (`systemd --user`, no root needed):** Copy `krill.service` to `~/.config/systemd/user/krill-${NAME}.service`, replace `KRILL_DIR` with `$INSTANCE_DIR`, set `Environment=PATH=...` to include the user's coding CLI bins, replace `WantedBy=multi-user.target` with `WantedBy=default.target`, then:
+- **Linux (`systemd --user`, no root needed):** Copy `cook.service` to `~/.config/systemd/user/cook-${NAME}.service`, replace `COOK_DIR` with `$INSTANCE_DIR`, set `Environment=PATH=...` to include the user's coding CLI bins, replace `WantedBy=multi-user.target` with `WantedBy=default.target`, then:
   ```sh
   systemctl --user daemon-reload
-  systemctl --user enable --now "krill-${NAME}.service"
+  systemctl --user enable --now "cook-${NAME}.service"
   loginctl enable-linger "$USER"   # keep service running after logout and start on boot
   ```
-  *(Or install under `/etc/systemd/system/krill-${NAME}.service` with root if requested.)*
-- **macOS (`LaunchAgent`, no sudo):** Copy `krill.plist` to `~/Library/LaunchAgents/com.miombo.krill.${NAME}.plist`, replace `KRILL_NAME`, `KRILL_DIR`, and `HOME_DIR`, validate with `plutil -lint`, then:
+  *(Or install under `/etc/systemd/system/cook-${NAME}.service` with root if requested.)*
+- **macOS (`LaunchAgent`, no sudo):** Copy `cook.plist` to `~/Library/LaunchAgents/com.miombo.cook.${NAME}.plist`, replace `COOK_NAME`, `COOK_DIR`, and `HOME_DIR`, validate with `plutil -lint`, then:
   ```sh
-  launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.miombo.krill.${NAME}.plist
+  launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.miombo.cook.${NAME}.plist
   ```
 - **Foreground / quick start:**
   ```sh
-  KRILL_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" boot
+  COOK_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" boot
   ```
 
 ---
 
-## Step 5 — Verify Live & Help the User Find Their Krill
+## Step 5 — Verify Live & Help the User Find Their Cook
 
 Wait ~3 seconds after startup and confirm everything is healthy:
 
 ```sh
-KRILL_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl status
-KRILL_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl daemons
+COOK_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl status
+COOK_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl daemons
 ```
 
 Confirm `"running": true` and every daemon shows `"status": "running"` with `"restarts": 0`, then give the user a **direct handoff** so they can immediately start chatting:
 
-- **Slack:** Run `KRILL_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl comms slack who` to confirm the bot's `@handle` and look up the user's Slack ID (`U...`). Set `SLACK_OWNER_IDS=<OWNER_ID>` in `.env` if unset, restart the `slack` daemon (`krill ctl restart slack`), and send a first DM so the bot appears directly in their Slack sidebar:
+- **Slack:** Run `COOK_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl comms slack who` to confirm the bot's `@handle` and look up the user's Slack ID (`U...`). Set `SLACK_OWNER_IDS=<OWNER_ID>` in `.env` if unset, restart the `slack` daemon (`cook ctl restart slack`), and send a first DM so the bot appears directly in their Slack sidebar:
   ```sh
-  KRILL_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl send "slack:dm:${OWNER_ID}" "Hi! I'm ${NAME} — online and ready."
+  COOK_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" ctl send "slack:dm:${OWNER_ID}" "Hi! I'm ${NAME} — online and ready."
   ```
-- **Board Web UI:** The `board-hub` daemon (included in `daemons.json` above) serves the realtime Web UI at `http://127.0.0.1:7331` (configure `KRILL_BOARD_BIND` and optional `KRILL_BOARD_TOKEN` / `KRILL_BOARD_TOKENS_FILE` in `.env` for Tailscale/remote access). Verify `curl -fsS http://127.0.0.1:7331/health` returns `{"ok": true}` and print the clickable URL for the user.
+- **Board Web UI:** The `board-hub` daemon (included in `daemons.json` above) serves the realtime Web UI at `http://127.0.0.1:7331` (configure `COOK_BOARD_BIND` and optional `COOK_BOARD_TOKEN` / `COOK_BOARD_TOKENS_FILE` in `.env` for Tailscale/remote access). Verify `curl -fsS http://127.0.0.1:7331/health` returns `{"ok": true}` and print the clickable URL for the user.
 - **CLI:** Print the exact chat command:
   ```sh
-  KRILL_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" plugin cli
+  COOK_ROOT="$INSTANCE_DIR" "$INSTANCE_DIR/bin/current" plugin cli
   ```
 
-To add a second Krill later (locally or over SSH/Tailscale), just ask this Krill to clone itself (`krill ctl clone create`).
+To add a second Cook later (locally or over SSH/Tailscale), just ask this Cook to clone itself (`cook ctl clone create`).

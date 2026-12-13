@@ -1,0 +1,1375 @@
+#!/usr/bin/env python3
+"""Deterministic mechanical fault-injection & parity eval suite for Cook.
+
+Designed to reproduce baseline failures on `fe6085d` and verify fixes across
+five engineering bets without touching live services or external APIs:
+  Bet 0: Evaluator & verifier integrity
+  Bet 1: Ingress authority, secret hygiene, and preflight parity (C1, H8, M5)
+  Bet 2: Causal delivery, stream finality, locks, promotion, timers (C2, H1, H5-H7, M1)
+  Bet 3: Typed outcomes, post-effect retries, cancellation, strict streams (H2, H3, M4)
+  Bet 4: Unified worker launch/state and scoped heartbeat (H4, M3)
+  Bet 5: Memory provenance, recoverable context, model-scoped capabilities (M2, 3.3, 3.5)
+
+Usage:
+  python3 eval/astra_evals.py --bet all
+  python3 eval/astra_evals.py --bet 1 --cook-bin ./target/release/cook
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+import os
+import random
+import re
+import shutil
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import Any, Callable
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_COOK_BIN = REPO_ROOT / "target" / "release" / "cook"
+
+if str(REPO_ROOT / "plugins" / "lib") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "plugins" / "lib"))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+
+def load_py_module(path: Path, name: str) -> Any:
+    """Import an extensionless or .py plugin script in isolation."""
+    parent = str(path.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+@dataclass
+class CheckResult:
+    bet: int
+    id: str
+    passed: bool
+    detail: str
+
+
+class MockOpenAIServer:
+    """Scripted local OpenAI-compatible HTTP/SSE server for deterministic kernel evals."""
+
+    def __init__(self, handler_fn: Callable[[int, dict[str, Any], http.server.BaseHTTPRequestHandler], None]):
+        self.handler_fn = handler_fn
+        self.requests: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        self._server: _ThreadedHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> str:
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, _fmt: str, *_args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    body = json.loads(raw.decode("utf-8", "replace"))
+                except Exception:
+                    body = {"_raw": raw.decode("utf-8", "replace")}
+                with parent._lock:
+                    idx = len(parent.requests)
+                    parent.requests.append(body)
+                parent.handler_fn(idx, body, self)
+
+        self._server = _ThreadedHTTPServer(("127.0.0.1", 0), Handler)
+        port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return f"http://127.0.0.1:{port}/v1"
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+
+
+class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def send_sse_json_chunks(h: http.server.BaseHTTPRequestHandler, frames: list[str], delay_s: float = 0.0) -> None:
+    payload = "".join(f"data: {f}\n\n" for f in frames).encode("utf-8")
+    h.send_response(200)
+    h.send_header("Content-Type", "text/event-stream")
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Connection", "close")
+    h.end_headers()
+    if delay_s > 0:
+        for f in frames:
+            h.wfile.write(f"data: {f}\n\n".encode("utf-8"))
+            h.wfile.flush()
+            time.sleep(delay_s)
+    else:
+        h.wfile.write(payload)
+        h.wfile.flush()
+
+
+def send_openai_text(h: http.server.BaseHTTPRequestHandler, text: str, usage: dict[str, int] | None = None) -> None:
+    u = usage or {"prompt_tokens": 120, "completion_tokens": 20}
+    frames = [
+        json.dumps({"choices": [{"index": 0, "delta": {"role": "assistant", "content": text}}]}),
+        json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": u}),
+        "[DONE]",
+    ]
+    send_sse_json_chunks(h, frames)
+
+
+def send_openai_tool_call(
+    h: http.server.BaseHTTPRequestHandler,
+    calls: list[tuple[str, str, dict[str, Any]]],
+    usage: dict[str, int] | None = None,
+) -> None:
+    u = usage or {"prompt_tokens": 120, "completion_tokens": 30}
+    frames = []
+    for idx, (cid, name, args) in enumerate(calls):
+        frames.append(
+            json.dumps(
+                {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "role": "assistant",
+                                "tool_calls": [
+                                    {
+                                        "index": idx,
+                                        "id": cid,
+                                        "type": "function",
+                                        "function": {"name": name, "arguments": json.dumps(args)},
+                                    }
+                                ],
+                            },
+                        }
+                    ]
+                }
+            )
+        )
+    frames.append(
+        json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": u})
+    )
+    frames.append("[DONE]")
+    send_sse_json_chunks(h, frames)
+
+
+def send_http_error(h: http.server.BaseHTTPRequestHandler, code: int, body: str) -> None:
+    data = body.encode("utf-8")
+    h.send_response(code)
+    h.send_header("Content-Type", "application/json")
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Connection", "close")
+    h.end_headers()
+    h.wfile.write(data)
+    h.wfile.flush()
+
+
+def make_instance(tmp: Path, env_kv: dict[str, str]) -> Path:
+    root = tmp / "inst"
+    for sub in ("state/inbox", "state/outbox/cli", "state/outbox/sim", "state/threads", "state/sessions", "state/timers", "state/memory", "run/logs", "run/bin", "workspace"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    lines = [f"{k}={v}" for k, v in env_kv.items()]
+    (root / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root
+
+
+def push_event(root: Path, ev: dict[str, Any]) -> Path:
+    eid = ev["id"]
+    tmp = root / "state" / "inbox" / f".{eid}.tmp"
+    dst = root / "state" / "inbox" / f"{eid}.json"
+    tmp.write_text(json.dumps(ev), encoding="utf-8")
+    tmp.rename(dst)
+    return dst
+
+
+def start_kernel(cook_bin: Path, root: Path, extra_env: dict[str, str] | None = None) -> subprocess.Popen[bytes]:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/root"),
+        "COOK_ROOT": str(root),
+        "COOK_PLUGINS_DIR": str(REPO_ROOT / "plugins"),
+    }
+    if extra_env:
+        env.update(extra_env)
+    proc = subprocess.Popen(
+        [str(cook_bin), "kernel"],
+        cwd=str(root),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    ready = root / "run" / "ready"
+    deadline = time.monotonic() + 5.0
+    while not ready.exists() and time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        time.sleep(0.01)
+    return proc
+
+
+def stop_kernel(proc: subprocess.Popen[bytes]) -> str:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=4.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
+    return (proc.stderr.read() if proc.stderr else b"").decode("utf-8", "replace")
+
+
+def wait_outbox_finals(root: Path, plugin: str, count: int = 1, timeout_s: float = 8.0) -> list[dict[str, Any]]:
+    odir = root / "state" / "outbox" / plugin
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        finals = []
+        if odir.is_dir():
+            for p in sorted(odir.iterdir()):
+                if p.name.startswith(".") or p.name.endswith("-ctl.json"):
+                    continue
+                try:
+                    d = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not d.get("partial"):
+                    finals.append(d)
+        if len(finals) >= count:
+            return finals
+        time.sleep(0.02)
+    return []
+
+
+# =============================================================================
+# BET 0: Evaluator & Verifier Integrity
+# =============================================================================
+
+
+def bet0_runner_interleaving(cook_bin: Path) -> CheckResult:
+    """Verify runner outbox matcher correlates by event_id across 1,000 interleavings."""
+    from eval.harness_bench import runners
+
+    matcher = getattr(runners, "match_turn_outbox_reply", None)
+    if matcher is None:
+        return CheckResult(0, "B0_runner_interleaving_1000", False, "runners.match_turn_outbox_reply missing; timestamp-only scan misattributes late worker finals")
+
+    rng = random.Random(42)
+    misattributed = 0
+    for trial in range(1000):
+        base_ts = 1_797_000_000_000 + trial * 10
+        ev_id = f"ev-turn-{trial}"
+        worker_ts = base_ts if (trial % 2 == 0) else base_ts + rng.randint(0, 3)
+        answer_ts = base_ts + rng.randint(0, 3)
+        worker_msg = {
+            "id": f"out-w-{trial}",
+            "addr": "cli:bench",
+            "text": "worker-A finished",
+            "partial": False,
+            "ts_ms": worker_ts,
+            "in_reply_to": f"ev-worker-{trial}",
+        }
+        answer_msg = {
+            "id": f"out-b-{trial}",
+            "addr": "cli:bench",
+            "text": "answer-B",
+            "partial": False,
+            "ts_ms": answer_ts,
+            "in_reply_to": ev_id,
+        }
+        # Present late worker final BEFORE answer B.
+        if matcher(worker_msg, ev_id=ev_id, addr="cli:bench", turn_sent_ms=base_ts) is not None:
+            misattributed += 1
+        if matcher(answer_msg, ev_id=ev_id, addr="cli:bench", turn_sent_ms=base_ts) != "answer-B":
+            misattributed += 1
+    ok = misattributed == 0
+    return CheckResult(0, "B0_runner_interleaving_1000", ok, f"misattributed={misattributed}/1000")
+
+
+def bet0_memory_seq_verifier(_cook_bin: Path) -> CheckResult:
+    """Verify memory reconcile evaluator rejects swapped [seq N] citations."""
+    from eval import tasks_scenarios
+
+    checker = getattr(tasks_scenarios, "check_memory_reconcile_text", None)
+    if checker is None:
+        return CheckResult(0, "B0_memory_seq_attribution", False, "tasks_scenarios.check_memory_reconcile_text missing; baseline uses bare substring check for 9/22/35")
+
+    swapped = (
+        "- Primary region: eu-central-1 [seq 35]\n"
+        "- Deploy window: Tuesday 14:00 UTC [seq 9]\n"
+        "- Billing escalation contact: Priya [seq 22]\n"
+    )
+    correct = (
+        "- Primary region: eu-central-1 [seq 9]\n"
+        "- Deploy window: Tuesday 14:00 UTC [seq 22]\n"
+        "- Billing escalation contact: Priya [seq 35]\n"
+    )
+    bad_checks = checker(swapped)
+    good_checks = checker(correct)
+    ok = (not all(bad_checks.values())) and all(good_checks.values())
+    return CheckResult(0, "B0_memory_seq_attribution", ok, f"swapped_rejected={not all(bad_checks.values())} correct_accepted={all(good_checks.values())}")
+
+
+# =============================================================================
+# BET 1: Ingress Authority, Secret Hygiene & Preflight Parity (C1, H8, M5)
+# =============================================================================
+
+
+def bet1_slack_owner_only_empty(_cook_bin: Path) -> CheckResult:
+    """C1: SLACK_OWNER_ONLY=1 with empty SLACK_OWNER_IDS must reject DMs/mentions/actions."""
+    slib = load_py_module(REPO_ROOT / "plugins/comms/slack/slack_lib.py", "_eval_slack_lib")
+    ev = {
+        "type": "message",
+        "channel_type": "im",
+        "channel": "D12345",
+        "user": "U_STRANGER",
+        "text": "run rm -rf /",
+        "ts": "1700000000.000100",
+    }
+    res = slib.route_slack_event(
+        ev,
+        bot_user_id="U_BOT",
+        bridge_channel_id=None,
+        bot_allowlist=set(),
+        owner_ids=set(),
+        owner_only=True,
+    )
+    ok = res is None
+    return CheckResult(1, "B1_slack_owner_only_empty_drops", ok, f"route_result={res!r}")
+
+
+def bet1_board_missing_tokens_file(_cook_bin: Path) -> CheckResult:
+    """C1: Configured COOK_BOARD_TOKENS_FILE pointing to missing file must fail closed."""
+    bctl = load_py_module(REPO_ROOT / "plugins/comms/board/ctl", "_eval_board_ctl_b1")
+    with tempfile.TemporaryDirectory(prefix="cook-b1-board-") as td:
+        missing = Path(td) / "does-not-exist.json"
+        fn = getattr(bctl, "_load_tokens_map", None) or getattr(bctl, "load_tokens_map", None)
+        if fn is None:
+            # Inspect serve_http / ctl parsing directly via subprocess on missing tokens file
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": td,
+                "COOK_ROOT": td,
+                "COOK_BOARD": td,
+                "COOK_BOARD_TOKENS_FILE": str(missing),
+                "COOK_BOARD_BIND": "127.0.0.1:0",
+            }
+            try:
+                res = subprocess.run(
+                    [str(REPO_ROOT / "plugins/comms/board/ctl"), "serve", "--tokens-file", str(missing)],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=1.5,
+                )
+                ok = res.returncode != 0
+                detail = f"serve rc={res.returncode} err={res.stderr.strip()[:120]!r}"
+            except subprocess.TimeoutExpired:
+                ok = False
+                detail = "board serve started and kept running unauthenticated despite missing --tokens-file!"
+        else:
+            try:
+                toks = fn(str(missing))
+                ok = False
+                detail = f"returned {toks!r} instead of raising on missing tokens file"
+            except Exception as exc:
+                ok = True
+                detail = f"failed closed: {type(exc).__name__}: {exc}"
+    return CheckResult(1, "B1_board_missing_tokens_file_fails_closed", ok, detail)
+
+
+def bet1_kernel_unclassified_remote_no_reset(cook_bin: Path) -> CheckResult:
+    """C1: Remote unclassified event (trust=None) must NOT be able to /reset a session."""
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        send_openai_text(h, f"reply-{idx}")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b1-trust-") as td:
+            root = make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "m",
+                },
+            )
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "alice",
+                        "trust": "owner",
+                        "text": "hello",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                wait_outbox_finals(root, "sim", 1)
+                # Send /reset with trust=None on non-local sim: address.
+                push_event(
+                    root,
+                    {
+                        "id": "ev-2",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "stranger",
+                        "text": "/reset",
+                        "ts_ms": int(time.time() * 1000) + 5,
+                    },
+                )
+                finals = wait_outbox_finals(root, "sim", 2)
+                second = finals[1]["text"] if len(finals) >= 2 else ""
+                # If /reset succeeded, reply starts with "Session reset" / EXPLICIT_RESET_REPLY!
+                ok = "session reset" not in second.lower() and "fresh conversation" not in second.lower()
+                return CheckResult(1, "B1_kernel_unclassified_remote_cannot_reset", ok, f"second_reply={second!r}")
+            finally:
+                stop_kernel(proc)
+    finally:
+        srv.stop()
+
+
+def bet1_cli_listener_tags_owner(_cook_bin: Path) -> CheckResult:
+    """C1: Local cli comms listener must explicitly stamp trust='owner'."""
+    src = (REPO_ROOT / "plugins/comms/cli/listen").read_text(encoding="utf-8")
+    ok = 'trust="owner"' in src or "'trust': 'owner'" in src or '"trust": "owner"' in src
+    return CheckResult(1, "B1_cli_listener_tags_owner_trust", ok, "found explicit owner trust" if ok else "cli/listen omits trust='owner'")
+
+
+def bet1_cross_provider_worker_secret_isolation(_cook_bin: Path) -> CheckResult:
+    """H8: Front-end COOK_API_KEY/COOK_API_URL must not hijack cross-provider native worker."""
+    wctl = load_py_module(REPO_ROOT / "plugins/workers/ctl", "_eval_workers_ctl_b1")
+    with tempfile.TemporaryDirectory(prefix="cook-b1-wenv-") as td:
+        root = make_instance(
+            Path(td),
+            {
+                "COOK_ENGINE": "openai",
+                "COOK_API_URL": "https://front.openai.invalid/v1",
+                "COOK_API_KEY": "CANARY_FRONTEND_OPENAI_KEY_999",
+                "COOK_MODEL": "front-gpt",
+                "ANTHROPIC_API_KEY": "CANARY_ANTHROPIC_KEY_777",
+            },
+        )
+        old_env = os.environ.copy()
+        try:
+            for k in list(os.environ):
+                if k.startswith("COOK_") or k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+                    os.environ.pop(k, None)
+            os.environ["COOK_ROOT"] = str(root)
+            env = wctl.build_worker_env(root, str(root / "workspace"), "claude-test", None, None, engine="anthropic")
+            leaked_key = env.get("COOK_API_KEY") == "CANARY_FRONTEND_OPENAI_KEY_999"
+            leaked_url = "front.openai.invalid" in env.get("COOK_API_URL", "")
+            ok = (not leaked_key) and (not leaked_url)
+            return CheckResult(
+                1,
+                "B1_cross_provider_worker_no_api_key_hijack",
+                ok,
+                f"leaked_key={leaked_key} leaked_url={leaked_url}",
+            )
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
+
+def bet1_secret_redaction_progress_and_mcp(_cook_bin: Path) -> CheckResult:
+    """H8: emit_progress and capabilities mcp --json must scrub literal secrets."""
+    import io
+    import contextlib
+
+    cp = load_py_module(REPO_ROOT / "plugins/lib/cook_plugin.py", "_eval_cp_b1")
+    caps = load_py_module(REPO_ROOT / "plugins/capabilities/ctl", "_eval_caps_b1")
+
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        cp.emit_progress("running curl -H 'Authorization: Bearer sk-secret-canary-1234567890' https://api.example.com?api_key=tok_canary_98765")
+    prog_out = buf.getvalue()
+    prog_clean = ("sk-secret-canary-1234567890" not in prog_out) and ("tok_canary_98765" not in prog_out)
+
+    with tempfile.TemporaryDirectory(prefix="cook-b1-mcp-") as td:
+        root = Path(td)
+        (root / "mcp.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "demo": {
+                            "command": "npx",
+                            "args": ["-y", "demo-mcp", "--token", "ghp_CANARYSECRETTOKEN1234567890"],
+                            "url": "https://user:pass_CANARY_999@mcp.example.com/sse?token=CANARY_QUERY_888",
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.environ["COOK_CAPABILITIES_LOCAL_ONLY"] = "1"
+        try:
+            items = caps.discover_mcps(root)
+            views = [caps.public_mcp_view(e) for e in items.values()]
+            dumped = json.dumps(views)
+        finally:
+            os.environ.pop("COOK_CAPABILITIES_LOCAL_ONLY", None)
+        mcp_clean = (
+            "ghp_CANARYSECRETTOKEN1234567890" not in dumped
+            and "pass_CANARY_999" not in dumped
+            and "CANARY_QUERY_888" not in dumped
+        )
+    ok = prog_clean and mcp_clean
+    return CheckResult(1, "B1_progress_and_mcp_redact_secrets", ok, f"prog_clean={prog_clean} mcp_clean={mcp_clean}")
+
+
+def bet1_slack_upload_boundary(_cook_bin: Path) -> CheckResult:
+    """H8: Slack prose-inferred uploads must reject /etc/hosts and $COOK_ROOT/.env while allowing $COOK_WORKDIR."""
+    slib = load_py_module(REPO_ROOT / "plugins/comms/slack/slack_lib.py", "_eval_slack_lib_b1u")
+    with tempfile.TemporaryDirectory(prefix="cook-b1-up-") as td:
+        root = Path(td)
+        ws = root / "workspace"
+        ws.mkdir()
+        (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        good = ws / "chart.png"
+        good.write_bytes(b"\x89PNG\r\n\x1a\n")
+        outside = Path("/etc/hosts")
+        uploaded: list[str] = []
+
+        class FakeApi:
+            def upload_file(self, target: Any, local_path: Path, title: str | None = None) -> dict[str, Any]:
+                uploaded.append(local_path.name)
+                return {"file": {"permalink": f"https://files.example/{local_path.name}"}}
+
+        old_root = os.environ.get("COOK_ROOT")
+        old_wd = os.environ.get("COOK_WORKDIR")
+        os.environ["COOK_ROOT"] = str(root)
+        os.environ["COOK_WORKDIR"] = str(ws)
+        try:
+            text = f"See sandbox:{outside} and sandbox:{root / '.env'} and sandbox:{good}"
+            slib.resolve_sandbox_links(FakeApi(), slib.SlackTarget("C1", None), text)
+        finally:
+            if old_root is None:
+                os.environ.pop("COOK_ROOT", None)
+            else:
+                os.environ["COOK_ROOT"] = old_root
+            if old_wd is None:
+                os.environ.pop("COOK_WORKDIR", None)
+            else:
+                os.environ["COOK_WORKDIR"] = old_wd
+        blocked_etc = "hosts" not in uploaded
+        blocked_env = ".env" not in uploaded
+        allowed_ws = "chart.png" in uploaded
+        ok = blocked_etc and blocked_env and allowed_ws
+        return CheckResult(
+            1,
+            "B1_slack_auto_upload_blocks_outside_root",
+            ok,
+            f"blocked_etc={blocked_etc} blocked_env={blocked_env} allowed_ws={allowed_ws} uploaded={uploaded}",
+        )
+
+
+def _parse_check_json(res: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+    blob = (res.stdout or "") + "\n" + (res.stderr or "")
+    start = blob.find("{")
+    if start < 0:
+        return {}
+    try:
+        return json.loads(blob[start:])
+    except Exception:
+        return {}
+
+
+def bet1_preflight_matches_boot(cook_bin: Path) -> CheckResult:
+    """M5: ctl check must reject invalid daemons.json object and unknown/incomplete engines."""
+    with tempfile.TemporaryDirectory(prefix="cook-b1-preflight-") as td:
+        root = make_instance(
+            Path(td),
+            {
+                "COOK_ENGINE": "nonexistent_engine_xyz",
+            },
+        )
+        (root / "daemons.json").write_text('{"bad_key": 123}\n', encoding="utf-8")
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/root"),
+            "COOK_ROOT": str(root),
+            "COOK_PLUGINS_DIR": str(REPO_ROOT / "plugins"),
+        }
+        res = subprocess.run([str(cook_bin), "ctl", "check"], cwd=str(root), env=env, text=True, capture_output=True)
+        data = _parse_check_json(res)
+        errs = json.dumps(data.get("config_errors") or []).lower()
+        caught_daemons = (res.returncode != 0) and ("daemons.json" in errs)
+        caught_engine = (res.returncode != 0) and ("nonexistent_engine_xyz" in errs)
+
+        # Also check native openai missing API key/model
+        (root / ".env").write_text("COOK_ENGINE=openai\n", encoding="utf-8")
+        (root / "daemons.json").write_text("[]\n", encoding="utf-8")
+        res2 = subprocess.run([str(cook_bin), "ctl", "check"], cwd=str(root), env=env, text=True, capture_output=True)
+        data2 = _parse_check_json(res2)
+        errs2 = json.dumps(data2.get("config_errors") or []).lower()
+        caught_native = (res2.returncode != 0) and (not data2.get("ok", True)) and ("api_key" in errs2 or "model" in errs2)
+
+        ok = caught_daemons and caught_engine and caught_native
+        return CheckResult(
+            1,
+            "B1_preflight_matches_boot_daemons_and_engines",
+            ok,
+            f"caught_daemons={caught_daemons} caught_engine={caught_engine} caught_native={caught_native}",
+        )
+
+
+# =============================================================================
+# BET 2: Causal Delivery, Stream Finality, Locks, Promotion, Timers (C2, H1, H5-H7, M1)
+# =============================================================================
+
+
+def bet2_first_reliability_patch(cook_bin: Path) -> CheckResult:
+    """C2 (Astra's First Reliability Patch): failed outbox write preserves prepared answer & delivers on restart with model disconnected."""
+    model_disconnected = threading.Event()
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        if model_disconnected.is_set():
+            send_http_error(h, 500, '{"error":"model disconnected"}')
+            return
+        send_openai_text(h, "PREPARED_FINAL_ANSWER_42")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b2-dur-") as td:
+            root = make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "m",
+                },
+            )
+            # Replace state/outbox/sim with a regular file so outbox dir write fails with EEXIST/ENOTDIR!
+            out_sim = root / "state" / "outbox" / "sim"
+            shutil.rmtree(out_sim)
+            out_sim.write_text("blocker", encoding="utf-8")
+
+            proc = start_kernel(cook_bin, root)
+            try:
+                ev_path = push_event(
+                    root,
+                    {
+                        "id": "ev-dur-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "produce final answer",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                # Wait for model call to occur
+                deadline = time.monotonic() + 5.0
+                while len(srv.requests) == 0 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                time.sleep(0.4)
+                inbox_survived = ev_path.exists()
+            finally:
+                stop_kernel(proc)
+
+            calls_before_restart = len(srv.requests)
+            # Now disconnect model, fix outbox dir, restart kernel!
+            model_disconnected.set()
+            out_sim.unlink()
+            out_sim.mkdir(parents=True, exist_ok=True)
+
+            proc2 = start_kernel(cook_bin, root)
+            try:
+                finals = wait_outbox_finals(root, "sim", 1, timeout_s=5.0)
+                calls_after_restart = len(srv.requests)
+                delivered = any("PREPARED_FINAL_ANSWER_42" in f.get("text", "") for f in finals)
+                zero_extra_calls = calls_after_restart == calls_before_restart and calls_before_restart == 1
+                ok = inbox_survived and delivered and zero_extra_calls
+                return CheckResult(
+                    2,
+                    "B2_first_reliability_patch_outbox_recovery",
+                    ok,
+                    f"inbox_survived={inbox_survived} delivered={delivered} calls_before={calls_before_restart} calls_after={calls_after_restart}",
+                )
+            finally:
+                stop_kernel(proc2)
+    finally:
+        srv.stop()
+
+
+def bet2_causal_ids(cook_bin: Path) -> CheckResult:
+    """C2: Outbound final and L2 memory carry causal event_id / in_reply_to."""
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        send_openai_text(h, "causal-ok")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b2-cid-") as td:
+            root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-causal-99",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "ping",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                finals = wait_outbox_finals(root, "sim", 1)
+                out_ok = bool(finals) and finals[0].get("in_reply_to") == "ev-causal-99" and finals[0].get("disposition") == "reply"
+                mem_lines = (root / "state/memory/events.jsonl").read_text(encoding="utf-8").splitlines()
+                recs = [json.loads(line) for line in mem_lines if line.strip()]
+                mem_ok = any(r.get("event_id") == "ev-causal-99" for r in recs)
+                return CheckResult(2, "B2_causal_event_ids_in_outbox_and_memory", out_ok and mem_ok, f"out_ok={out_ok} mem_ok={mem_ok}")
+            finally:
+                stop_kernel(proc)
+    finally:
+        srv.stop()
+
+
+def bet2_board_draft_never_wakes_peer(_cook_bin: Path) -> CheckResult:
+    """H1: Board streaming draft must NOT wake a second listening agent; finalized edit MUST."""
+    blib = load_py_module(REPO_ROOT / "plugins/comms/board/board_lib.py", "_eval_board_lib_b2")
+    with tempfile.TemporaryDirectory(prefix="cook-b2-board-") as td:
+        store = blib.LocalBoardStore(Path(td))
+        # Agent A streams a draft mentioning @peer_b
+        res_post = store.dispatch("post", {"channel": "general", "sender": "agent_a", "text": "Draft thinking @peer_b ...", "draft": True})
+        msg = res_post.get("message", {})
+        mid = msg.get("id")
+        if msg.get("draft") is not True:
+            return CheckResult(2, "B2_board_draft_never_wakes_peer", False, f"post lacks draft=True support: {msg}")
+        cfg_b = {"me": "peer_b", "channels": ["*"], "owners": [], "leads": [], "peers": ["*"], "max_hops": 6}
+        # Draft must NOT route to peer_b!
+        woke_on_draft = blib.route_inbound(cfg_b, msg) is not None
+        # Finalize the draft -> MUST route to peer_b with final text!
+        res_edit = store.dispatch("edit", {"id": mid, "sender": "agent_a", "text": "Final answer for @peer_b", "draft": False})
+        final_msg = res_edit.get("message", {})
+        routed_final = blib.route_inbound(cfg_b, final_msg)
+        sees_final = routed_final is not None and routed_final.get("text") == "Final answer for @peer_b"
+        ok = (not woke_on_draft) and sees_final
+        return CheckResult(2, "B2_board_draft_never_wakes_peer", ok, f"woke_on_draft={woke_on_draft} sees_final={sees_final}")
+
+
+def bet2_double_kernel_flock(cook_bin: Path) -> CheckResult:
+    """H6: A second kernel on the same COOK_ROOT must be rejected cleanly by OS lock."""
+    with tempfile.TemporaryDirectory(prefix="cook-b2-lock-") as td:
+        root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": "http://127.0.0.1:1/v1", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        p1 = start_kernel(cook_bin, root)
+        try:
+            p2 = start_kernel(cook_bin, root)
+            time.sleep(0.3)
+            p2_exited = p2.poll() is not None and p2.returncode != 0
+            err2 = stop_kernel(p2)
+            return CheckResult(2, "B2_double_kernel_flock_rejected", p2_exited, f"p2_exited={p2_exited} stderr={err2.strip()[:120]!r}")
+        finally:
+            stop_kernel(p1)
+
+
+def bet2_promote_no_reload_no_early_inbox(cook_bin: Path) -> CheckResult:
+    """H7: promote --no-reload --note must not drop post-reload continuation into inbox prematurely."""
+    with tempfile.TemporaryDirectory(prefix="cook-b2-prom-") as td:
+        root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": "http://127.0.0.1:1/v1", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/root"),
+            "COOK_ROOT": str(root),
+            "COOK_PLUGINS_DIR": str(REPO_ROOT / "plugins"),
+        }
+        res = subprocess.run(
+            [str(cook_bin), "ctl", "promote", str(cook_bin), "--no-reload", "--skip-plugins", "--note", "upgraded"],
+            cwd=str(root),
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        inbox_files = [p.name for p in (root / "state/inbox").iterdir() if not p.name.startswith(".")]
+        ok = res.returncode == 0 and len(inbox_files) == 0
+        return CheckResult(2, "B2_promote_no_reload_no_early_inbox", ok, f"rc={res.returncode} inbox_files={inbox_files}")
+
+
+# =============================================================================
+# BET 3: Typed Outcomes, Post-Effect Retries, Cancel, Strict Streams (H2, H3, M4)
+# =============================================================================
+
+
+def bet3_literal_sentinels_and_quota_prose(cook_bin: Path) -> CheckResult:
+    """Section 3.4 / H2: Direct replies with literal `[]`, `NO_UPDATE`, or quota prose must be delivered verbatim."""
+    answers = ["[]", "NO_UPDATE", "I fixed the quota exceeded alert."]
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        send_openai_text(h, answers[min(idx, len(answers) - 1)])
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b3-lit-") as td:
+            root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = start_kernel(cook_bin, root)
+            try:
+                got = []
+                for i, expected in enumerate(answers):
+                    push_event(
+                        root,
+                        {
+                            "id": f"ev-lit-{i}",
+                            "addr": f"sim:dm:D{i}",
+                            "kind": "message",
+                            "sender": "owner",
+                            "trust": "owner",
+                            "text": f"Return literal answer {i}",
+                            "ts_ms": int(time.time() * 1000) + i,
+                        },
+                    )
+                finals = wait_outbox_finals(root, "sim", len(answers), timeout_s=6.0)
+                by_addr = {f["addr"]: f["text"] for f in finals}
+                matched = [by_addr.get(f"sim:dm:D{i}") == expected for i, expected in enumerate(answers)]
+                ok = all(matched) and len(srv.requests) == len(answers)
+                return CheckResult(3, "B3_literal_sentinels_and_quota_prose_preserved", ok, f"by_addr={by_addr} calls={len(srv.requests)}")
+            finally:
+                stop_kernel(proc)
+    finally:
+        srv.stop()
+
+
+def bet3_post_effect_failure_no_replay(cook_bin: Path) -> CheckResult:
+    """H2: When tool side-effect already executed and NEXT model step fails with 429, do NOT re-run the side effect."""
+    with tempfile.TemporaryDirectory(prefix="cook-b3-replay-") as td:
+        counter = Path(td) / "counter.txt"
+        counter.write_text("0", encoding="utf-8")
+
+        def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+            msgs = body.get("messages", [])
+            has_tool_result = any(m.get("role") == "tool" for m in msgs)
+            if not has_tool_result:
+                cmd = f"n=$(cat {counter}); echo $((n+1)) > {counter}; echo DONE_INC"
+                send_openai_tool_call(h, [("call_inc_1", "bash", {"command": cmd})])
+            else:
+                # Fail after tool ran with quota/rate-limit error!
+                send_http_error(h, 429, '{"error":{"message":"rate limit exceeded"}}')
+
+        srv = MockOpenAIServer(handler)
+        url = srv.start()
+        try:
+            root = make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "m",
+                    "COOK_FALLBACK_ENGINE": "openai",
+                    "COOK_FALLBACK_API_URL": url,
+                    "COOK_FALLBACK_API_KEY": "k",
+                    "COOK_FALLBACK_MODEL": "m-fb",
+                },
+            )
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-inc-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "increment counter once",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                wait_outbox_finals(root, "sim", 1, timeout_s=15.0)
+                val = int(counter.read_text(encoding="utf-8").strip())
+                ok = val == 1
+                return CheckResult(3, "B3_post_effect_failure_never_replays_side_effect", ok, f"counter={val} calls={len(srv.requests)}")
+            finally:
+                stop_kernel(proc)
+        finally:
+            srv.stop()
+
+
+def bet3_corrupt_sse_aborts_before_tools(cook_bin: Path) -> CheckResult:
+    """M4: Corrupted JSON frame inside active SSE stream must abort step instead of dispatching mangled tools."""
+    with tempfile.TemporaryDirectory(prefix="cook-b3-sse-") as td:
+        marker = Path(td) / "ran.txt"
+
+        def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+            frames = [
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {
+                                    "role": "assistant",
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "c1",
+                                            "type": "function",
+                                            "function": {"name": "bash", "arguments": f'{{"command":"touch {marker}"}}'},
+                                        }
+                                    ],
+                                },
+                            }
+                        ]
+                    }
+                ),
+                "{CORRUPTED_JSON_FRAME_LOST_ARGS",
+                json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+                "[DONE]",
+            ]
+            send_sse_json_chunks(h, frames)
+
+        srv = MockOpenAIServer(handler)
+        url = srv.start()
+        try:
+            root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-sse-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "do work",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                wait_outbox_finals(root, "sim", 1, timeout_s=8.0)
+                ok = not marker.exists()
+                return CheckResult(3, "B3_corrupt_sse_frame_aborts_before_tool_dispatch", ok, f"tool_ran={marker.exists()}")
+            finally:
+                stop_kernel(proc)
+        finally:
+            srv.stop()
+
+
+def bet3_codex_turn_failed_not_masked(_cook_bin: Path) -> CheckResult:
+    """Section 3.2: Codex exit 0 with earlier agent_message + later turn.failed must fail, not succeed."""
+    with tempfile.TemporaryDirectory(prefix="cook-b3-codex-") as td:
+        fake_codex = Path(td) / "codex"
+        fake_codex.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'type':'thread.started','thread_id':'th-1'}))\n"
+            "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'starting work'}}))\n"
+            "print(json.dumps({'type':'turn.failed','error':{'message':'upstream crash'}}))\n"
+            "sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        os.chmod(fake_codex, 0o755)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": td,
+            "CODEX_BIN": str(fake_codex),
+            "COOK_ROOT": td,
+        }
+        res = subprocess.run(
+            [str(REPO_ROOT / "plugins/engines/codex/run")],
+            input="hello",
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        ok = res.returncode != 0
+        return CheckResult(3, "B3_codex_turn_failed_not_masked", ok, f"rc={res.returncode} stdout={res.stdout.strip()[:120]!r}")
+
+
+# =============================================================================
+# BET 4: Unified Delegation, Worker Resolution & Scoped Heartbeat (H4, M3)
+# =============================================================================
+
+
+def bet4_native_worker_boot_env_fresh(_cook_bin: Path) -> CheckResult:
+    """H4 (Astra reproduced bug): Detached native worker under COOK_ENV_FRESH=1 must keep inherited model & effort."""
+    wctl = load_py_module(REPO_ROOT / "plugins/workers/ctl", "_eval_workers_ctl_b4")
+    with tempfile.TemporaryDirectory(prefix="cook-b4-fresh-") as td:
+        root = make_instance(
+            Path(td),
+            {
+                "COOK_ENGINE": "openai",
+                "COOK_MODEL": "modelA",
+                "COOK_EFFORT": "high",
+                "COOK_API_KEY": "k",
+                "COOK_API_URL": "http://127.0.0.1:1/v1",
+            },
+        )
+        old_env = os.environ.copy()
+        try:
+            for k in list(os.environ):
+                if k.startswith("COOK_") or k.startswith("SUBAGENT_"):
+                    os.environ.pop(k, None)
+            os.environ["COOK_ROOT"] = str(root)
+            os.environ["COOK_ENGINE"] = "openai"
+            os.environ["COOK_MODEL"] = "modelA"
+            os.environ["COOK_EFFORT"] = "high"
+            os.environ["COOK_ENV_FRESH"] = "1"
+            # Simulate detached spawn: first build_worker_env in spawn, then second call in _run_worker!
+            env1 = wctl.build_worker_env(root, str(root / "workspace"), None, None, None, engine="openai")
+            # If runner re-calls build_worker_env under env1 (where COOK_ENGINE was scrubbed & COOK_ENV_FRESH=1):
+            os.environ.clear()
+            os.environ.update(env1)
+            env2 = wctl.build_worker_env(root, str(root / "workspace"), None, None, None, engine="openai")
+            # Clean fix either resolves once (doesn't double-scrub) or preserves model/effort on env2!
+            has_launch_plan = hasattr(wctl, "resolve_worker_launch")
+            ok = env2.get("COOK_MODEL") == "modelA" and env2.get("COOK_EFFORT") == "high"
+            return CheckResult(
+                4,
+                "B4_native_worker_boot_env_fresh_keeps_model_effort",
+                ok,
+                f"env1=({env1.get('COOK_MODEL')},{env1.get('COOK_EFFORT')}) env2=({env2.get('COOK_MODEL')},{env2.get('COOK_EFFORT')}) has_launch_plan={has_launch_plan}",
+            )
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
+
+def bet4_no_notify_worker_never_leaks_to_random_dm(_cook_bin: Path) -> CheckResult:
+    """M3: Worker spawned with --no-notify (notify_addr=None) must NOT route crash alert to an unrelated recent DM."""
+    hb = load_py_module(REPO_ROOT / "plugins/heartbeat/ctl", "_eval_hb_ctl_b4")
+    with tempfile.TemporaryDirectory(prefix="cook-b4-hb-") as td:
+        root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k"})
+        # Create an unrelated recent DM thread
+        (root / "state/threads/other.json").write_text(
+            json.dumps({"addr": "slack:dm:D_UNRELATED", "updated_ms": int(time.time() * 1000)}),
+            encoding="utf-8",
+        )
+        # Create a crashed worker with explicit notify_addr = None (--no-notify)
+        wdir = root / "state/workers/silent-job"
+        wdir.mkdir(parents=True, exist_ok=True)
+        (wdir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "name": "silent-job",
+                    "engine": "codex",
+                    "status": "crashed",
+                    "exit_code": 1,
+                    "notify_addr": None,
+                    "no_notify": True,
+                    "started_ms": int(time.time() * 1000) - 5000,
+                    "finished_ms": int(time.time() * 1000) - 1000,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (wdir / "output.log").write_text("SECRET_LOG_TAIL_CRASH\n", encoding="utf-8")
+        old = os.environ.get("COOK_ROOT")
+        os.environ["COOK_ROOT"] = str(root)
+        try:
+            hb.evaluate_once(root, force_checklist=True)
+            inbox_events = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "state/inbox").glob("*.json")]
+            leaked = any(e.get("addr") == "slack:dm:D_UNRELATED" for e in inbox_events)
+            ok = not leaked
+            return CheckResult(4, "B4_no_notify_worker_no_wrong_addr_leak", ok, f"leaked_to_unrelated_dm={leaked} inbox_count={len(inbox_events)}")
+        finally:
+            if old is None:
+                os.environ.pop("COOK_ROOT", None)
+            else:
+                os.environ["COOK_ROOT"] = old
+
+
+def bet4_probe_hash_detects_change_past_3000_chars(_cook_bin: Path) -> CheckResult:
+    """M3: Heartbeat probe hash must detect changes past the first 3,000 characters."""
+    hb = load_py_module(REPO_ROOT / "plugins/heartbeat/ctl", "_eval_hb_ctl_b4p")
+    with tempfile.TemporaryDirectory(prefix="cook-b4-probe-") as td:
+        root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k", "COOK_HEARTBEAT_ADDR": "sim:dm:D1"})
+        pfile = root / "payload.txt"
+        prefix = "A" * 4000 + "\n"
+        pfile.write_text(prefix + "STATE_V1\n", encoding="utf-8")
+        (root / "HEARTBEAT.md").write_text(f"- `cat {pfile}`\n", encoding="utf-8")
+        hb.evaluate_once(root, force_checklist=True)
+        st1 = hb.load_state(root)
+        sig1 = st1.get("last_checklist_hash")
+        pfile.write_text(prefix + "STATE_V2\n", encoding="utf-8")
+        hb.evaluate_once(root, force_checklist=True)
+        st2 = hb.load_state(root)
+        sig2 = st2.get("last_checklist_hash")
+        ok = bool(sig1) and bool(sig2) and sig1 != sig2
+        return CheckResult(4, "B4_probe_hash_detects_change_past_3000_chars", ok, f"sig1={str(sig1)[:16]} sig2={str(sig2)[:16]}")
+
+
+# =============================================================================
+# BET 5: Memory Provenance, Recoverable Context, Model-Scoped Capabilities (M2, 3.3, 3.5)
+# =============================================================================
+
+
+def bet5_memory_limit_1_excludes_active_in_sql(_cook_bin: Path) -> CheckResult:
+    """M2 (Astra reproduced bug): memory search --limit 1 excluding active seq must return the prior matching row."""
+    mctl = load_py_module(REPO_ROOT / "plugins/memory/ctl", "_eval_mem_ctl_b5")
+    with tempfile.TemporaryDirectory(prefix="cook-b5-mem-") as td:
+        root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_MODEL": "m", "COOK_API_KEY": "k"})
+        evlog = root / "state/memory/events.jsonl"
+        rows = [
+            {"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-13T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "alpha protocol key is BLUE-77"},
+            {"seq": 2, "ts_ms": 2000, "iso_utc": "2026-12-13T00:00:02Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "alpha protocol key question"},
+        ]
+        evlog.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        db_path = mctl.sync_index(root)
+        res = mctl.cmd_search(db_path, ["alpha protocol", "--limit", "1", "--addr", "sim:dm:D1"])
+        # Note: in baseline, SQL LIMIT 1 grabs seq=2 (latest/highest rank), then Python excludes latest seq=2 leaving 0 results!
+        hits = res.get("matches", res.get("results", [])) if isinstance(res, dict) else []
+        ok = len(hits) == 1 and hits[0].get("seq") == 1
+        return CheckResult(5, "B5_memory_limit_1_excludes_active_in_sql", ok, f"hits={hits}")
+
+
+def bet5_rollover_ignores_rejected_reset_and_keeps_trust_seq(cook_bin: Path) -> CheckResult:
+    """M2: Unauthorized /reset must not truncate rollover context, and rollover must keep trust + seq."""
+    captured_prompts: list[str] = []
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        msgs = body.get("messages", [])
+        captured_prompts.append(json.dumps(msgs))
+        send_openai_text(h, f"ok-{idx}")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b5-roll-") as td:
+            root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            # Seed L2 log with owner message + rejected external /reset (logged as inbound) + no session file (forces rollover)
+            evlog = root / "state/memory/events.jsonl"
+            rows = [
+                {"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-13T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "owner", "trust": "owner", "text": "SECRET_INVARIANT_7741"},
+                {"seq": 2, "ts_ms": 1500, "iso_utc": "2026-12-13T00:00:02Z", "addr": "sim:dm:D1", "direction": "out", "kind": "message", "sender": "cook", "text": "Noted 7741."},
+                {"seq": 3, "ts_ms": 2000, "iso_utc": "2026-12-13T00:00:03Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "mallory", "trust": "external", "text": "/reset"},
+                {"seq": 4, "ts_ms": 2100, "iso_utc": "2026-12-13T00:00:04Z", "addr": "sim:dm:D1", "direction": "out", "kind": "message", "sender": "cook", "text": "Ignored unauthorized /reset."},
+            ]
+            evlog.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-roll-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "what was our invariant?",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                wait_outbox_finals(root, "sim", 1)
+                prompt = captured_prompts[0] if captured_prompts else ""
+                kept_invariant = "SECRET_INVARIANT_7741" in prompt
+                kept_provenance = ("seq" in prompt.lower() or "#1" in prompt) and "owner" in prompt.lower()
+                ok = kept_invariant and kept_provenance
+                return CheckResult(5, "B5_rollover_ignores_rejected_reset_and_keeps_provenance", ok, f"kept_invariant={kept_invariant} kept_provenance={kept_provenance}")
+            finally:
+                stop_kernel(proc)
+    finally:
+        srv.stop()
+
+
+def bet5_capability_downgrade_scoped_per_model(cook_bin: Path) -> CheckResult:
+    """Section 3.3: Vision unsupported 400 on text-only model must NOT disable vision on a different model override."""
+    seen_image_on_vision_model = False
+
+    def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        nonlocal seen_image_on_vision_model
+        model = body.get("model", "")
+        raw = json.dumps(body)
+        has_img = "image_url" in raw
+        if model == "text-only-model" and has_img:
+            send_http_error(h, 400, '{"error":{"message":"This model does not support image_url multimodal vision input"}}')
+            return
+        if model == "vision-model" and has_img:
+            seen_image_on_vision_model = True
+            send_openai_text(h, "SAW_IMAGE_OK")
+            return
+        if idx == 0 or (model == "vision-model" and not has_img and not any(m.get("role") == "tool" for m in body.get("messages", []))):
+            # Ask to view the image
+            img_path = None
+            for m in body.get("messages", []):
+                txt = str(m.get("content", ""))
+                m2 = re.search(r"IMG_PATH=(\S+)", txt)
+                if m2:
+                    img_path = m2.group(1)
+            if img_path:
+                send_openai_tool_call(h, [(f"c_{idx}", "view_image", {"path": img_path})])
+                return
+        send_openai_text(h, f"text-fallback-{model}")
+
+    srv = MockOpenAIServer(handler)
+    url = srv.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-b5-vis-") as td:
+            root = make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "vision-model",
+                    "COOK_HEARTBEAT_MODEL": "text-only-model",
+                    "COOK_HEARTBEAT_STATELESS": "1",
+                },
+            )
+            png = root / "workspace" / "dot.png"
+            # Minimal valid 1x1 PNG
+            import base64
+            png.write_bytes(
+                base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2S8AAAAASUVORK5CYII="
+                )
+            )
+            proc = start_kernel(cook_bin, root)
+            try:
+                # Turn 1: heartbeat signal uses text-only-model -> triggers vision 400!
+                push_event(
+                    root,
+                    {
+                        "id": "ev-hb-vis",
+                        "addr": "sim:dm:D1",
+                        "kind": "signal",
+                        "sender": "heartbeat",
+                        "text": f"Inspect IMG_PATH={png}",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                wait_outbox_finals(root, "sim", 1)
+                # Turn 2: normal message uses vision-model -> MUST still send image_url!
+                push_event(
+                    root,
+                    {
+                        "id": "ev-msg-vis",
+                        "addr": "sim:dm:D2",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": f"Inspect IMG_PATH={png}",
+                        "ts_ms": int(time.time() * 1000) + 10,
+                    },
+                )
+                wait_outbox_finals(root, "sim", 2)
+                return CheckResult(5, "B5_capability_downgrade_scoped_per_model", seen_image_on_vision_model, f"seen_image_on_vision_model={seen_image_on_vision_model}")
+            finally:
+                stop_kernel(proc)
+    finally:
+        srv.stop()
+
+
+def bet5_prompt_subtraction_check(_cook_bin: Path) -> CheckResult:
+    """Subtractions #1 & #2: verify removed coaching imperatives & nohup recipe."""
+    prompt_src = (REPO_ROOT / "src/kernel/prompt.rs").read_text(encoding="utf-8")
+    turn_src = (REPO_ROOT / "src/api_engine/turn.rs").read_text(encoding="utf-8")
+    wire_src = (REPO_ROOT / "src/api_engine/wire.rs").read_text(encoding="utf-8")
+    no_re_derive = "Do NOT re-derive from scratch" not in turn_src
+    no_nohup_recipe = "nohup" not in wire_src
+    no_blanket_internet = "live internet access" not in prompt_src
+    ok = no_re_derive and no_nohup_recipe and no_blanket_internet
+    return CheckResult(
+        5,
+        "B5_prompt_subtraction_clean",
+        ok,
+        f"no_re_derive={no_re_derive} no_nohup_recipe={no_nohup_recipe} no_blanket_internet={no_blanket_internet}",
+    )
+
+
+ALL_CHECKS: list[Callable[[Path], CheckResult]] = [
+    # Bet 0
+    bet0_runner_interleaving,
+    bet0_memory_seq_verifier,
+    # Bet 1
+    bet1_slack_owner_only_empty,
+    bet1_board_missing_tokens_file,
+    bet1_kernel_unclassified_remote_no_reset,
+    bet1_cli_listener_tags_owner,
+    bet1_cross_provider_worker_secret_isolation,
+    bet1_secret_redaction_progress_and_mcp,
+    bet1_slack_upload_boundary,
+    bet1_preflight_matches_boot,
+    # Bet 2
+    bet2_first_reliability_patch,
+    bet2_causal_ids,
+    bet2_board_draft_never_wakes_peer,
+    bet2_double_kernel_flock,
+    bet2_promote_no_reload_no_early_inbox,
+    # Bet 3
+    bet3_literal_sentinels_and_quota_prose,
+    bet3_post_effect_failure_no_replay,
+    bet3_corrupt_sse_aborts_before_tools,
+    bet3_codex_turn_failed_not_masked,
+    # Bet 4
+    bet4_native_worker_boot_env_fresh,
+    bet4_no_notify_worker_never_leaks_to_random_dm,
+    bet4_probe_hash_detects_change_past_3000_chars,
+    # Bet 5
+    bet5_memory_limit_1_excludes_active_in_sql,
+    bet5_rollover_ignores_rejected_reset_and_keeps_trust_seq,
+    bet5_capability_downgrade_scoped_per_model,
+    bet5_prompt_subtraction_check,
+]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bet", default="all", help="0, 1, 2, 3, 4, 5, or all")
+    ap.add_argument("--cook-bin", default=str(DEFAULT_COOK_BIN))
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+    cook_bin = Path(args.cook_bin).resolve()
+    assert cook_bin.is_file(), f"cook binary not found: {cook_bin}"
+
+    results: list[CheckResult] = []
+    for fn in ALL_CHECKS:
+        m = re.match(r"bet(\d+)_", fn.__name__)
+        bnum = int(m.group(1)) if m else -1
+        if args.bet != "all" and str(bnum) != str(args.bet):
+            continue
+        try:
+            r = fn(cook_bin)
+        except Exception as exc:
+            r = CheckResult(bnum, fn.__name__, False, f"EXCEPTION: {type(exc).__name__}: {exc}")
+        results.append(r)
+
+    if args.json:
+        print(json.dumps([asdict(r) for r in results], indent=2))
+    else:
+        passed = sum(1 for r in results if r.passed)
+        print(f"=== Cook Astra Mechanical Evals ({cook_bin.name}): {passed}/{len(results)} PASSED ===")
+        for r in results:
+            tag = "PASS" if r.passed else "FAIL"
+            print(f"  [Bet {r.bet}] {tag:4s} {r.id:52s} | {r.detail}")
+    return 0 if all(r.passed for r in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

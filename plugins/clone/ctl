@@ -186,12 +186,6 @@ def _create_local(root: Path, dest_str: str, binary: Path, opts: dict[str, Any],
     rel_bin = dest / "bin" / "releases" / rel_name
     shutil.copy2(binary, rel_bin)
     rel_bin.chmod(0o700)
-    cur_link = dest / "bin" / "current"
-    tmp_link = dest / "bin" / f".current.{os.getpid()}.tmp"
-    if tmp_link.exists() or tmp_link.is_symlink():
-        tmp_link.unlink()
-    tmp_link.symlink_to(rel_bin)
-    tmp_link.replace(cur_link)
 
     plugins_copied = _copy_plugins_tree(root, dest / "plugins") if opts["copy_plugins"] else 0
     for name, content in cfg_files.items():
@@ -199,10 +193,22 @@ def _create_local(root: Path, dest_str: str, binary: Path, opts: dict[str, Any],
             continue
         atomic_write_text(dest / name, content)
 
+    # Validate staged binary & structural config BEFORE activating `bin/current`
+    # (secrets may be populated right after `clone create` unless `--start` is requested).
     check_env = _clean_clone_env(dest, copy_plugins=bool(opts["copy_plugins"]))
-    chk = subprocess.run([str(cur_link), "ctl", "check"], env=check_env, capture_output=True, text=True, timeout=30)
+    chk_cmd = [str(rel_bin), "ctl", "check"]
+    if not opts["start"] or opts["mock"]:
+        chk_cmd.append("--structural")
+    chk = subprocess.run(chk_cmd, env=check_env, capture_output=True, text=True, timeout=30)
     if chk.returncode != 0:
         raise RuntimeError(f"cloned instance failed `ctl check`: {chk.stderr.strip()}")
+
+    cur_link = dest / "bin" / "current"
+    tmp_link = dest / "bin" / f".current.{os.getpid()}.tmp"
+    if tmp_link.exists() or tmp_link.is_symlink():
+        tmp_link.unlink()
+    tmp_link.symlink_to(rel_bin)
+    tmp_link.replace(cur_link)
 
     started = False
     ready = False
@@ -328,7 +334,15 @@ def _create_ssh(
         with tarfile.open(fileobj=buf, mode="w:gz") as tf:
             for base in reversed(sources):
                 for item in base.rglob("*"):
-                    if "__pycache__" in item.parts or item.suffix == ".pyc" or not item.is_file():
+                    low = item.name.lower()
+                    if (
+                        "__pycache__" in item.parts
+                        or item.suffix in (".pyc", ".pem", ".key", ".sqlite", ".sqlite-wal", ".sqlite-shm", ".db")
+                        or low == ".env"
+                        or low.startswith(".env.")
+                        or low in ("auth.json", "credentials", "credentials.json")
+                        or not item.is_file()
+                    ):
                         continue
                     rel_s = str(item.relative_to(base))
                     if rel_s in added_rel:
@@ -357,7 +371,8 @@ def _create_ssh(
         if res.returncode != 0:
             raise RuntimeError(f"ssh write {name} failed: {res.stderr.decode('utf-8', 'replace').strip()}")
 
-    chk_cmd = f"COOK_ROOT={q(remote_path)} {q(cur_bin)} ctl check"
+    chk_flags = "--structural" if (not opts["start"] or opts["mock"]) else ""
+    chk_cmd = f"COOK_ROOT={q(remote_path)} {q(cur_bin)} ctl check {chk_flags}".strip()
     res = _ssh_run(host, chk_cmd, port=port)
     if res.returncode != 0:
         raise RuntimeError(f"remote `ctl check` failed: {res.stderr.decode('utf-8', 'replace').strip()}")

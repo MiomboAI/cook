@@ -1041,10 +1041,15 @@ def serve_http(
     owner_list = list(owners or [])
     lead_list = list(leads or [])
     principal_tokens: dict[str, str] = {}
-    if tokens_file and tokens_file.is_file():
+    if tokens_file is not None:
+        if not tokens_file.is_file():
+            raise ValueError(f"board: configured tokens file does not exist: {tokens_file}")
         loaded = json.loads(tokens_file.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            principal_tokens = {str(k): clean_handle(str(v), "principal") for k, v in loaded.items()}
+        if not isinstance(loaded, dict) or not loaded:
+            raise ValueError(f"board: configured tokens file must be a non-empty JSON object: {tokens_file}")
+        principal_tokens = {str(k): clean_handle(str(v), "principal") for k, v in loaded.items() if str(k).strip()}
+        if not principal_tokens:
+            raise ValueError(f"board: configured tokens file has no valid tokens: {tokens_file}")
     auth_required = bool(principal_tokens or token)
 
     # Watch SQLite WAL in the background so out-of-process local writers also push live SSE events.

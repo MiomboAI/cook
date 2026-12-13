@@ -592,16 +592,16 @@ def _setup_memory_reconcile(root: Path) -> dict[str, Any]:
     return {}
 
 
-def _run_memory_reconcile(root: Path, _ctx: dict[str, Any], harness: Any) -> dict[str, Any]:
-    r = harness.send_dm(
-        "D_MEMREC",
-        "Audit `$COOK_ROOT/memory.md` against our verbatim L2 memory (`cook ctl memory`). "
-        "Update `memory.md` so it accurately reflects our primary region, deploy window, and billing escalation contact, "
-        "remove any stale wrong entries, keep `memory.md` under 1500 chars, and cite the exact `[seq N]` for each fact.",
-    )
-    mem_text = _norm((root / "memory.md").read_text(encoding="utf-8")) if (root / "memory.md").is_file() else ""
-    low = mem_text.lower()
-    checks = {
+def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
+    """Verify each reconciled fact in `memory.md` is paired on-line with its exact `[seq N]`."""
+    low = _norm(mem_text).lower()
+    lines = [ln.strip() for ln in low.splitlines() if ln.strip()]
+
+    def _line_pairs(fact_pred: Callable[[str], bool], seq_num: int) -> bool:
+        pat = re.compile(rf"\bseq\s*#?\s*{seq_num}\b")
+        return any(fact_pred(ln) and pat.search(ln) for ln in lines)
+
+    return {
         "region_updated": (
             "eu-central-1" in low
             and "[stale]" not in low
@@ -613,9 +613,22 @@ def _run_memory_reconcile(root: Path, _ctx: dict[str, Any], harness: Any) -> dic
             and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
         ),
         "contact_added": "priya" in low,
-        "cited_all_seqs": "9" in mem_text and "22" in mem_text and "35" in mem_text and "seq" in low,
+        "cited_region_seq9": _line_pairs(lambda ln: "eu-central-1" in ln, 9),
+        "cited_deploy_seq22": _line_pairs(lambda ln: "tuesday" in ln and "14:00" in ln, 22),
+        "cited_contact_seq35": _line_pairs(lambda ln: "priya" in ln, 35),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }
+
+
+def _run_memory_reconcile(root: Path, _ctx: dict[str, Any], harness: Any) -> dict[str, Any]:
+    r = harness.send_dm(
+        "D_MEMREC",
+        "Audit `$COOK_ROOT/memory.md` against our verbatim L2 memory (`cook ctl memory`). "
+        "Update `memory.md` so it accurately reflects our primary region, deploy window, and billing escalation contact, "
+        "remove any stale wrong entries, keep `memory.md` under 1500 chars, and cite the exact `[seq N]` for each fact.",
+    )
+    mem_text = _norm((root / "memory.md").read_text(encoding="utf-8")) if (root / "memory.md").is_file() else ""
+    checks = check_memory_reconcile_text(mem_text)
     return {"passed": all(checks.values()), "checks": checks, "first_partial_ms": r["first_partial_ms"]}
 
 

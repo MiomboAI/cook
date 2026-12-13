@@ -664,13 +664,12 @@ def route_slack_interaction(
         return None
 
     trust: str | None = None
-    if owner_ids:
-        if uid in owner_ids:
-            trust = "owner"
-        elif owner_only:
-            return None
-        else:
-            trust = "external"
+    if owner_ids and uid in owner_ids:
+        trust = "owner"
+    elif owner_only:
+        return None
+    elif owner_ids:
+        trust = "external"
 
     actions = payload.get("actions") or []
     if not isinstance(actions, list) or not actions:
@@ -826,13 +825,12 @@ def route_slack_slash_command(
         return None
 
     trust: str | None = None
-    if owner_ids:
-        if uid in owner_ids:
-            trust = "owner"
-        elif owner_only:
-            return None
-        else:
-            trust = "external"
+    if owner_ids and uid in owner_ids:
+        trust = "owner"
+    elif owner_only:
+        return None
+    elif owner_ids:
+        trust = "external"
 
     is_dm = channel.startswith("D")
     addr = f"{prefix}:dm:{channel}" if is_dm else f"{prefix}:channel:{channel}"

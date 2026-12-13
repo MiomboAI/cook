@@ -24,6 +24,9 @@ pub(super) fn is_transient_rate_limit(err: &Error) -> bool {
         || lower.contains("1-month")
         || lower.contains("token-plan")
         || lower.contains("billing")
+        || lower.contains("spending limit")
+        || lower.contains("past invoices")
+        || lower.contains("suspended")
         || lower.contains("insufficient")
         || lower.contains("使用上限")
         || lower.contains("限额")
@@ -72,6 +75,10 @@ pub(super) fn is_failover_eligible(err: &Error) -> bool {
         || low.contains("too many requests")
         || low.contains("insufficient_balance")
         || low.contains("insufficient_quota")
+        || low.contains("billing")
+        || low.contains("spending limit")
+        || low.contains("past invoices")
+        || low.contains("account") && low.contains("suspended")
         || low.contains("credit")
         || low.contains("unauthorized")
         || low.contains("not signed in")
@@ -320,6 +327,7 @@ mod tests {
             "insufficient_balance",
             "pi error: 429: {\"code\":\"1310\",\"message\":\"您已达到每周/每月使用上限\"}",
             "pi error: 429 Your token-plan 1-month quota has been exhausted.",
+            "API HTTP 412: {\"error\":{\"message\":\"Account example is suspended, possibly due to reaching the monthly spending limit or failure to pay past invoices.\"}}",
         ] {
             assert!(
                 is_failover_eligible(&Error::msg(eligible)),
@@ -331,6 +339,9 @@ mod tests {
         )));
         assert!(!is_transient_rate_limit(&Error::msg(
             "pi error: 429 Your token-plan 1-month quota has been exhausted."
+        )));
+        assert!(!is_transient_rate_limit(&Error::msg(
+            "API HTTP 412: {\"error\":{\"message\":\"Account example is suspended, possibly due to reaching the monthly spending limit.\"}}"
         )));
         assert!(!is_failover_eligible(&Error::cancelled("user cancel")));
         assert!(!is_failover_eligible(&Error::msg(

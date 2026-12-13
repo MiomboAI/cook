@@ -444,20 +444,23 @@ impl Engine for ApiEngine {
         if ephemeral {
             self.store.delete(&session_id);
         }
-        let (response, served_model, turn_stats) = run_res?;
+        let out = run_res?;
 
         if !ephemeral {
             session
                 .usage
-                .finish_turn(&turn_stats, started.elapsed().as_millis() as u64);
+                .finish_turn(&out.stats, started.elapsed().as_millis() as u64);
             self.store.save_checkpoint(&session_id, &session);
         }
 
         Ok(TurnResult {
-            response,
+            response: out.response,
             session_id: (!ephemeral).then_some(session_id),
-            served_model: served_model.or_else(|| Some(turn_cfg.model.clone())),
-            usage: turn_stats.to_turn_usage_value(),
+            served_model: out.served_model.or_else(|| Some(turn_cfg.model.clone())),
+            usage: out.stats.to_turn_usage_value(),
+            outcome: out.outcome,
+            applied_steers: (out.outcome == crate::engine::TurnOutcome::Cancelled)
+                .then_some(out.applied_steers),
         })
     }
 

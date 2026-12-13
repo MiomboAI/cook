@@ -11,7 +11,7 @@ pub(super) fn is_reset_command(text: &str) -> bool {
 
 /// Detect transient concurrency/burst rate limits while excluding permanent quota exhaustion or cancellations.
 pub(super) fn is_transient_rate_limit(err: &Error) -> bool {
-    if err.kind() == ErrorKind::Cancelled {
+    if err.kind() == ErrorKind::Cancelled || err.had_side_effects() {
         return false;
     }
     if err.kind() == ErrorKind::RateLimited {
@@ -50,7 +50,7 @@ pub(super) fn is_transient_rate_limit(err: &Error) -> bool {
 /// Detect upstream quota, rate-limit, auth-expiry, or overload failures eligible for 1-hop failover.
 /// Never triggers on operator cancellations or ordinary local tool/prompt errors.
 pub(super) fn is_failover_eligible(err: &Error) -> bool {
-    if err.kind() == ErrorKind::Cancelled {
+    if err.kind() == ErrorKind::Cancelled || err.had_side_effects() {
         return false;
     }
     if err.kind() == ErrorKind::RateLimited || is_transient_rate_limit(err) {
@@ -177,12 +177,12 @@ pub(super) fn is_silence_reply(visible_trimmed: &str) -> bool {
             '`' | '*' | '_' | '"' | '\'' | '.' | '!' | '[' | ']' | '(' | ')' | ' ' | '\n' | '\r'
         )
     });
-    cleaned.is_empty()
-        || cleaned.eq_ignore_ascii_case("SILENCE")
-        || cleaned.eq_ignore_ascii_case("SILENT")
-        || cleaned.eq_ignore_ascii_case("NO_UPDATE")
-        || cleaned.eq_ignore_ascii_case("NO_REPLY")
-        || cleaned.eq_ignore_ascii_case("HEARTBEAT_OK")
+    !cleaned.is_empty()
+        && (cleaned.eq_ignore_ascii_case("SILENCE")
+            || cleaned.eq_ignore_ascii_case("SILENT")
+            || cleaned.eq_ignore_ascii_case("NO_UPDATE")
+            || cleaned.eq_ignore_ascii_case("NO_REPLY")
+            || cleaned.eq_ignore_ascii_case("HEARTBEAT_OK"))
 }
 
 /// Detect short canned provider quota / usage-limit error banners returned as plain text by
@@ -202,8 +202,14 @@ pub(super) fn is_provider_error_reply(visible_trimmed: &str) -> bool {
         && (low.contains("reached")
             || low.contains("until the limit resets")
             || low.contains("reset")))
-        || low.contains("quota exceeded")
         || low.contains("insufficient_quota")
+        || low.contains("exceeded your current quota")
+        || (low.contains("quota exceeded")
+            && (low.starts_with("quota exceeded")
+                || low.starts_with("error:")
+                || low.contains("api error")
+                || low.contains("until reset")
+                || low.contains("please try again")))
 }
 
 /// Normalize a failure notice to a coarse signature for cooldown deduplication.
@@ -267,6 +273,8 @@ mod tests {
         }
         assert!(!is_silence_reply("SILENCE is golden"));
         assert!(!is_silence_reply("Done."));
+        assert!(!is_silence_reply("[]"));
+        assert!(!is_silence_reply("()"));
         assert!(is_provider_error_reply(
             "I have reached the usage limit on the service that powers me — until the limit resets."
         ));
@@ -278,6 +286,9 @@ mod tests {
         ));
         assert!(!is_provider_error_reply(
             "All 12 tests passed and usage limit config is updated."
+        ));
+        assert!(!is_provider_error_reply(
+            "I fixed the quota exceeded alert."
         ));
         let long_discussion = format!(
             "Here is how we handle usage limit reached and reset windows: {}",

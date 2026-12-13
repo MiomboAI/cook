@@ -48,7 +48,7 @@ def _latest_kimi_session_error(workdir: Path, since_ms: int, session_id: str | N
                 if st.get("lastTurnReason") != "failed":
                     continue
                 upd = st.get("updatedAt") or 0
-                if isinstance(upd, (int, float)) and upd < since_ms - 5000:
+                if isinstance(upd, (int, float)) and upd < since_ms - 1000:
                     continue
                 scwd = str(st.get("cwd") or "")
                 if scwd and Path(scwd).resolve() != Path(resolved_cwd):
@@ -57,6 +57,10 @@ def _latest_kimi_session_error(workdir: Path, since_ms: int, session_id: str | N
     except OSError:
         return None
     if not candidates:
+        return None
+    # Without a bound session_id, refuse ambiguous attribution if multiple failed sessions exist
+    # concurrently in the same workdir.
+    if not session_id and len(candidates) > 1:
         return None
     candidates.sort(key=lambda pair: pair[0], reverse=True)
     sess_dir = candidates[0][1]

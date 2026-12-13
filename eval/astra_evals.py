@@ -828,6 +828,11 @@ def bet3_literal_sentinels_and_quota_prose(cook_bin: Path) -> CheckResult:
     answers = ["[]", "NO_UPDATE", "I fixed the quota exceeded alert."]
 
     def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        raw = json.dumps(body)
+        for i, ans in enumerate(answers):
+            if f"Return literal answer {i}" in raw:
+                send_openai_text(h, ans)
+                return
         send_openai_text(h, answers[min(idx, len(answers) - 1)])
 
     srv = MockOpenAIServer(handler)
@@ -1008,6 +1013,205 @@ def bet3_codex_turn_failed_not_masked(_cook_bin: Path) -> CheckResult:
         )
         ok = res.returncode != 0
         return CheckResult(3, "B3_codex_turn_failed_not_masked", ok, f"rc={res.returncode} stdout={res.stdout.strip()[:120]!r}")
+
+
+def bet3_cancel_stops_tool_batch_admission(cook_bin: Path) -> CheckResult:
+    """H3: Cancelling during a 16-call batch must stop admission of queued calls (no spawns past wave 1)."""
+    with tempfile.TemporaryDirectory(prefix="cook-b3-batch-") as td:
+        markers_dir = Path(td) / "marks"
+        markers_dir.mkdir()
+        # Use in-process `cook ctl` on calls 8..15 vs sleeping wave 1 on calls 0..7!
+        # On fe6085d, calls 8..15 run `cook ctl event` in-process with zero cancel check even after cancel!
+        def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+            calls = []
+            for i in range(8):
+                calls.append((f"c_{i}", "bash", {"command": f"touch {markers_dir}/m_{i}; sleep 0.4"}))
+            for i in range(8, 16):
+                calls.append((f"c_{i}", "bash", {"command": f"cook ctl event sim:dm:LEAK{i} leaked_{i}"}))
+            send_openai_tool_call(h, calls)
+
+        srv = MockOpenAIServer(handler)
+        url = srv.start()
+        try:
+            root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-batch-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "run 16 tools",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                # Wait until wave-1 tools start, then cancel immediately!
+                deadline = time.monotonic() + 5.0
+                while len(list(markers_dir.iterdir())) == 0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.06)
+                env = {
+                    "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                    "HOME": os.environ.get("HOME", "/root"),
+                    "COOK_ROOT": str(root),
+                }
+                subprocess.run([str(cook_bin), "ctl", "cancel", "sim:dm:D1"], cwd=str(root), env=env, capture_output=True)
+                finals = wait_outbox_finals(root, "sim", 1, timeout_s=6.0)
+                time.sleep(0.3)
+                leaked_inbox = [p.name for p in (root / "state/inbox").iterdir() if not p.name.startswith(".")]
+                leaked_out = [f for f in wait_outbox_finals(root, "sim", 1, timeout_s=0.1) if "LEAK" in str(f.get("addr", ""))]
+                leaked_reqs = sum(1 for r in srv.requests if "leaked_" in json.dumps(r))
+                ok = bool(finals) and len(leaked_inbox) == 0 and len(leaked_out) == 0 and leaked_reqs == 0
+                return CheckResult(
+                    3,
+                    "B3_cancel_stops_tool_batch_admission",
+                    ok,
+                    f"wave1={len(list(markers_dir.iterdir()))} leaked_reqs={leaked_reqs} leaked_inbox={len(leaked_inbox)}",
+                )
+            finally:
+                stop_kernel(proc)
+        finally:
+            srv.stop()
+
+
+def bet3_cancel_preserves_unapplied_steer(cook_bin: Path) -> CheckResult:
+    """H3: Cancelling mid-step-2 after a steer was popped must NOT delete that unapplied owner steer."""
+    with tempfile.TemporaryDirectory(prefix="cook-b3-steer-") as td:
+        started_flag = Path(td) / "tool_started"
+        gate_flag = Path(td) / "tool_release"
+        step2_entered = threading.Event()
+        step2_seen = [0]
+
+        def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+            raw = json.dumps(body)
+            msgs = body.get("messages", [])
+            has_tool_result = any(m.get("role") == "tool" for m in msgs)
+            if step2_seen[0] >= 1 and "FOLLOW_UP_MUST_SURVIVE" in raw:
+                # Fresh turn 2 running the preserved steer (on same resumed session)!
+                send_openai_text(h, "ANSWERED_FOLLOW_UP")
+                return
+            if not has_tool_result:
+                cmd = (
+                    f"touch {started_flag}; "
+                    f"for i in $(seq 1 150); do [ -f {gate_flag} ] && break; sleep 0.02; done; "
+                    "echo TOOL_DONE"
+                )
+                send_openai_tool_call(h, [("c_wait", "bash", {"command": cmd})])
+                return
+            # Step 2 (contains the popped steer): stream slowly so cancel hits mid-SSE BEFORE completion!
+            step2_seen[0] += 1
+            step2_entered.set()
+            h.send_response(200)
+            h.send_header("Content-Type", "text/event-stream")
+            h.send_header("Connection", "close")
+            h.end_headers()
+            for i in range(40):
+                frame = f'data: {json.dumps({"model": "m", "choices": [{"index": 0, "delta": {"content": f"w{i} "}}]})}\n\n'
+                try:
+                    h.wfile.write(frame.encode("utf-8"))
+                    h.wfile.flush()
+                except OSError:
+                    break
+                time.sleep(0.05)
+
+        srv = MockOpenAIServer(handler)
+        url = srv.start()
+        try:
+            root = make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            proc = start_kernel(cook_bin, root)
+            try:
+                push_event(
+                    root,
+                    {
+                        "id": "ev-turn-1",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "start long tool",
+                        "ts_ms": int(time.time() * 1000),
+                    },
+                )
+                deadline = time.monotonic() + 5.0
+                while not started_flag.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                # Queue owner follow-up steer while tool runs, then let tool finish so step 2 pops it!
+                push_event(
+                    root,
+                    {
+                        "id": "ev-steer-2",
+                        "addr": "sim:dm:D1",
+                        "kind": "message",
+                        "sender": "owner",
+                        "trust": "owner",
+                        "text": "FOLLOW_UP_MUST_SURVIVE",
+                        "ts_ms": int(time.time() * 1000) + 50,
+                    },
+                )
+                time.sleep(0.05)
+                gate_flag.write_text("go", encoding="utf-8")
+                assert step2_entered.wait(timeout=5.0), "step 2 never entered with popped steer"
+                time.sleep(0.06)
+                env = {
+                    "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                    "HOME": os.environ.get("HOME", "/root"),
+                    "COOK_ROOT": str(root),
+                }
+                subprocess.run([str(cook_bin), "ctl", "cancel", "sim:dm:D1"], cwd=str(root), env=env, capture_output=True)
+                finals = wait_outbox_finals(root, "sim", 2, timeout_s=6.0)
+                texts = [f.get("text", "") for f in finals]
+                saw_cancel = any("cancelled" in t.lower() for t in texts)
+                saw_followup = any("ANSWERED_FOLLOW_UP" in t for t in texts)
+                ok = saw_cancel and saw_followup and step2_seen[0] >= 1
+                return CheckResult(
+                    3,
+                    "B3_cancel_preserves_unapplied_steer",
+                    ok,
+                    f"step2={step2_seen[0]} saw_cancel={saw_cancel} saw_followup={saw_followup} texts={texts}",
+                )
+            finally:
+                stop_kernel(proc)
+        finally:
+            srv.stop()
+
+
+def bet3_pi_nonzero_workdir_fork_recovery(_cook_bin: Path) -> CheckResult:
+    """Pi adapter must auto-fork on workdir mismatch even when `pi --session` exits non-zero."""
+    with tempfile.TemporaryDirectory(prefix="cook-b3-pi-") as td:
+        fake_pi = Path(td) / "pi"
+        fake_pi.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "if '--session' in sys.argv:\n"
+            "    sys.stderr.write('Session found in different project: /old/dir\\nFork this session into current directory? [y/N]\\n')\n"
+            "    sys.exit(1)\n"
+            "if '--fork' in sys.argv:\n"
+            "    print(json.dumps({'type':'session','id':'pi-forked-1'}))\n"
+            "    print(json.dumps({'type':'message_end','message':{'role':'assistant','stopReason':'end_turn','content':[{'type':'text','text':'FORKED_OK'}]}}))\n"
+            "    sys.exit(0)\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        os.chmod(fake_pi, 0o755)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": td,
+            "PI_BIN": str(fake_pi),
+            "COOK_ROOT": td,
+            "COOK_SESSION_ID": "pi-old-1",
+        }
+        res = subprocess.run(
+            [str(REPO_ROOT / "plugins/engines/pi/run")],
+            input="hello",
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        ok = res.returncode == 0 and "FORKED_OK" in res.stdout
+        return CheckResult(3, "B3_pi_nonzero_workdir_fork_recovery", ok, f"rc={res.returncode} stdout={res.stdout.strip()[:120]!r}")
 
 
 # =============================================================================
@@ -1325,6 +1529,9 @@ ALL_CHECKS: list[Callable[[Path], CheckResult]] = [
     bet3_post_effect_failure_no_replay,
     bet3_corrupt_sse_aborts_before_tools,
     bet3_codex_turn_failed_not_masked,
+    bet3_cancel_stops_tool_batch_admission,
+    bet3_cancel_preserves_unapplied_steer,
+    bet3_pi_nonzero_workdir_fork_recovery,
     # Bet 4
     bet4_native_worker_boot_env_fresh,
     bet4_no_notify_worker_never_leaks_to_random_dm,

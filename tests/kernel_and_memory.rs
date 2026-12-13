@@ -100,24 +100,28 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 1 => Ok(TurnResult {
                     response: "Noted: Blue Bottle latte preference.".into(),
                     session_id: Some("sess-42".into()),
                     served_model: Some("neon".into()),
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 2 => Ok(TurnResult {
                     response: "SILENCE".into(),
                     session_id: Some("sess-42".into()),
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 _ => Ok(TurnResult {
                     response: "Second visible reply.".into(),
                     session_id: Some("sess-42".into()),
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
             }
         }))
@@ -152,7 +156,7 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
                 text: text.into(),
                 ts_ms: now_ms() + i as u64,
                 from_bot: false,
-                ambient: false,
+                ambient: i == 1,
                 addressed_to_other: false,
             })
             .expect("push");
@@ -363,6 +367,7 @@ fn cross_session_introspection_lists_live_active_turns_and_reads_other_transcrip
                     session_id: Some("sess-beta".into()),
                     served_model: Some("test-model".into()),
                     usage: None,
+                    ..TurnResult::default()
                 });
             }
             // Write a realistic ApiEngine session transcript for Thread A (including a tool call!)
@@ -383,6 +388,7 @@ fn cross_session_introspection_lists_live_active_turns_and_reads_other_transcrip
                 session_id: Some("sess-alpha".into()),
                 served_model: Some("test-model".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }))
     };
@@ -544,6 +550,7 @@ fn kernel_composes_default_system_prompt_dynamically_from_plugin_prompt_hints() 
                 session_id: Some("s1".into()),
                 served_model: None,
                 usage: None,
+                ..TurnResult::default()
             })
         }))
     };
@@ -789,6 +796,7 @@ fn reset_command_drops_session_without_engine_call_and_failed_turns_are_logged()
                 session_id: Some("sess-1".into()),
                 served_model: Some("mock".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }))
     };
@@ -1098,6 +1106,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
                     session_id: Some("api-initial-1".into()),
                     served_model: Some("mock-api".into()),
                     usage: None,
+                    ..TurnResult::default()
                 });
             }
             if n == 1 {
@@ -1117,6 +1126,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
                     session_id: Some("api-initial-1".into()),
                     served_model: Some("mock-api".into()),
                     usage: None,
+                    ..TurnResult::default()
                 });
             }
             Ok(TurnResult {
@@ -1124,6 +1134,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
                 session_id: req.session_id.map(str::to_string),
                 served_model: Some("mock-api".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }));
 
@@ -1204,6 +1215,7 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 // 1: First direct quota banner -> delivered ONCE so user sees the blocker.
                 1 => Ok(TurnResult {
@@ -1211,6 +1223,7 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 // 2: Repeat direct quota banner within cooldown -> MUST be suppressed!
                 2 => Ok(TurnResult {
@@ -1218,6 +1231,7 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 // 3: Distinct non-retryable error signature (auth) -> delivered ONCE.
                 3 => Err(cook::error::Error::msg("HTTP 401 unauthorized")),
@@ -1229,12 +1243,14 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 6 => Ok(TurnResult {
                     response: "`NO_REPLY`".into(),
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 // 7: Healthy recovery reply -> delivered AND clears failure cooldown!
                 7 => Ok(TurnResult {
@@ -1242,6 +1258,7 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
                 // 8: New quota banner AFTER healthy recovery -> delivered again!
                 _ => Ok(TurnResult {
@@ -1249,6 +1266,7 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
                     session_id: None,
                     served_model: None,
                     usage: None,
+                    ..TurnResult::default()
                 }),
             }
         }))
@@ -1305,9 +1323,9 @@ fn kernel_suppresses_ambient_quota_dedups_repeated_failures_and_normalizes_silen
     wait_turn(4);
     push_ev("q4", "direct ping 4", false);
     wait_turn(5);
-    push_ev("q5", "silence variant 1", false);
+    push_ev("q5", "silence variant 1", true);
     wait_turn(6);
-    push_ev("q6", "silence variant 2", false);
+    push_ev("q6", "silence variant 2", true);
     wait_turn(7);
     push_ev("q7", "are you back?", false);
     wait_turn(8);
@@ -1381,6 +1399,7 @@ fn signal_turn_returning_no_update_never_swallows_queued_owner_message() {
                     session_id: Some("sess-sig".into()),
                     served_model: Some("mock".into()),
                     usage: None,
+                    ..TurnResult::default()
                 })
             } else {
                 Ok(TurnResult {
@@ -1388,6 +1407,7 @@ fn signal_turn_returning_no_update_never_swallows_queued_owner_message() {
                     session_id: Some("sess-sig".into()),
                     served_model: Some("mock".into()),
                     usage: None,
+                    ..TurnResult::default()
                 })
             }
         }
@@ -1528,6 +1548,7 @@ fn kernel_recovers_abandoned_timers_repairs_event_log_and_quarantines_panicking_
                 session_id: Some("s-dur".into()),
                 served_model: Some("mock".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }
     }));
@@ -1791,6 +1812,7 @@ fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
                 session_id: Some("ephemeral-hb-sid".into()),
                 served_model: Some("lean-hb".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }
 
@@ -1932,6 +1954,7 @@ fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
                 session_id: Some("fallback-ephemeral-sid".into()),
                 served_model: Some("fallback-model".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }
 
@@ -2039,6 +2062,7 @@ fn rollover_continuity_carries_history_on_session_reset_but_respects_explicit_sl
                 session_id: Some(sid),
                 served_model: Some("capture".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }
         fn info(&self) -> Value {
@@ -2197,6 +2221,7 @@ fn owner_live_steer_bypasses_queued_external_message_but_respects_reset_barrier(
                 session_id: Some(format!("sid-{n}")),
                 served_model: Some("mock".into()),
                 usage: None,
+                ..TurnResult::default()
             })
         }
     }

@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 
 /// Maximum single SSE line length (4 MiB) to guard against runaway/malformed server frames.
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum aggregate `data:` bytes accumulated across a single multi-line SSE event (8 MiB).
+const MAX_SSE_EVENT_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum trailing bytes drained after a terminal marker (`[DONE]` / `message_stop`) to let
 /// `ureq`'s `PoolReturnRead` hit EOF and return the socket to the keep-alive pool.
 const MAX_TRAILING_DRAIN_BYTES: usize = 8 * 1024;
@@ -844,6 +846,7 @@ impl<R: Read> SseReader<R> {
     ) -> Result<Option<SseEvent>> {
         let mut event_name: Option<String> = None;
         let mut data_lines: Vec<String> = Vec::new();
+        let mut event_bytes = 0usize;
         while let Some(line) = self
             .read_line()
             .map_err(|err| Error::io("reading SSE stream", err))?
@@ -859,6 +862,7 @@ impl<R: Read> SseReader<R> {
                     }));
                 }
                 event_name = None;
+                event_bytes = 0;
                 continue;
             }
             if line.starts_with(':') {
@@ -870,7 +874,19 @@ impl<R: Read> SseReader<R> {
             };
             match field {
                 "event" => event_name = Some(raw_val.to_string()),
-                "data" => data_lines.push(raw_val.to_string()),
+                "data" => {
+                    event_bytes = event_bytes.saturating_add(raw_val.len() + 1);
+                    if event_bytes > MAX_SSE_EVENT_BYTES {
+                        return Err(Error::io(
+                            "reading SSE stream",
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "SSE event exceeded maximum allowed size",
+                            ),
+                        ));
+                    }
+                    data_lines.push(raw_val.to_string());
+                }
                 _ => {}
             }
         }
@@ -1031,9 +1047,15 @@ fn read_openai_response(
             sse.drain_to_eof_for_keepalive();
             break;
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
+        let chunk = serde_json::from_str::<Value>(data).map_err(|err| {
+            Error::json(
+                format!(
+                    "malformed OpenAI SSE JSON frame: {}",
+                    truncate_chars(data, 160)
+                ),
+                err,
+            )
+        })?;
         if let Some(err) = chunk.get("error") {
             return Err(Error::msg(format!(
                 "OpenAI stream error: {}",
@@ -1302,14 +1324,23 @@ fn read_anthropic_response(
         if data.is_empty() {
             continue;
         }
-        let Ok(ev) = serde_json::from_str::<Value>(data) else {
-            if frame.event.as_deref() == Some("error") {
-                return Err(Error::msg(format!(
-                    "Anthropic stream error: {}",
-                    truncate_chars(data, 320)
-                )));
+        let ev = match serde_json::from_str::<Value>(data) {
+            Ok(v) => v,
+            Err(err) => {
+                if frame.event.as_deref() == Some("error") {
+                    return Err(Error::msg(format!(
+                        "Anthropic stream error: {}",
+                        truncate_chars(data, 320)
+                    )));
+                }
+                return Err(Error::json(
+                    format!(
+                        "malformed Anthropic SSE JSON frame: {}",
+                        truncate_chars(data, 160)
+                    ),
+                    err,
+                ));
             }
-            continue;
         };
         let ev_type = ev
             .get("type")

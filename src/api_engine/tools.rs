@@ -119,7 +119,11 @@ pub(super) fn execute_tool_batch(
                 if i >= calls.len() {
                     break;
                 }
-                let out = execute_one_tool(&calls[i], req, layout, ctx);
+                let out = if ctx.cancelled.load(Ordering::Relaxed) {
+                    ToolOutput::error("error: tool call skipped (turn cancelled)".into())
+                } else {
+                    execute_one_tool(&calls[i], req, layout, ctx)
+                };
                 *slots[i].lock().expect("tool result slot lock poisoned") = Some(out);
             });
         }
@@ -142,6 +146,9 @@ pub(super) fn execute_one_tool(
     layout: &Layout,
     ctx: &ToolContext<'_>,
 ) -> ToolOutput {
+    if ctx.cancelled.load(Ordering::Relaxed) {
+        return ToolOutput::error("error: tool call skipped (turn cancelled)".into());
+    }
     if let Some(ref parse_err) = call.parse_error {
         return ToolOutput::error(format!(
             "error: malformed JSON arguments for `{}` tool ({parse_err}); retry with valid JSON",
@@ -590,6 +597,9 @@ fn execute_bash(
 
     // Fast-path: pure single `cook ctl <args...>` command without shell metacharacters.
     if let Some(ctl_args) = try_parse_pure_ctl_command(command) {
+        if ctx.cancelled.load(Ordering::Relaxed) {
+            return ToolOutput::error("error: tool call skipped (turn cancelled)".into());
+        }
         let agent_addr = req
             .env
             .iter()
@@ -964,6 +974,10 @@ fn run_direct_program(
             "exit_code: 1\nerror: working directory does not exist: {}\n",
             workdir.display()
         ));
+    }
+
+    if cancelled.load(Ordering::Relaxed) {
+        return ToolOutput::error("error: tool call skipped (turn cancelled)".into());
     }
 
     let mut cmd = Command::new(program);

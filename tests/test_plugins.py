@@ -2347,6 +2347,7 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
                 **os.environ,
                 "COOK_ROOT": str(root),
                 "COOK_PLUGINS_DIR": str(REPO / "plugins"),
+                "COOK_VB_STREAM_PARTIALS": "1",
             }
             procs.append(
                 subprocess.Popen(

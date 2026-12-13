@@ -178,7 +178,10 @@ def main() -> int:
         with state_lock:
             _save_state_locked()
 
-    # Thread 1: zero-polling outbound watcher with live `vb edit` streaming.
+    # Thread 1: zero-polling outbound watcher (emits immutable finals by default so peers never
+    # wake on unfinalized streaming drafts; opt into partial streaming via COOK_VB_STREAM_PARTIALS=1).
+    stream_partials = os.environ.get("COOK_VB_STREAM_PARTIALS", "").strip().lower() in ("1", "true", "yes")
+
     def _outbox_loop() -> None:
         # stream_key -> (msg_id, last_edit_mono, last_text)
         live_drafts: dict[str, tuple[str, float, str]] = {}
@@ -194,7 +197,12 @@ def main() -> int:
                     is_partial = bool(out.get("partial"))
                     stream_id = out.get("stream_id")
                     draft_key = str(stream_id) if isinstance(stream_id, str) and stream_id else addr
+                    if is_partial and not stream_partials:
+                        path.unlink(missing_ok=True)
+                        continue
                     if not text:
+                        if not is_partial:
+                            live_drafts.pop(draft_key, None)
                         path.unlink(missing_ok=True)
                         continue
                     try:

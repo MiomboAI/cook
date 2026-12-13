@@ -9,6 +9,7 @@ Event-driven across all three transports (zero polling loops):
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import signal
@@ -48,13 +49,43 @@ def _current_model(root: Path) -> str:
     return os.environ.get("COOK_MODEL", "").strip()
 
 
-def _load_cursor(path: Path) -> int | None:
-    if path.is_file():
-        try:
-            return int(json.loads(path.read_text(encoding="utf-8")).get("last_id", 0))
-        except Exception:
-            pass
-    return None
+CONSUMED_RING_CAP = 1024
+
+
+def load_board_cursor(path: Path) -> dict[str, Any] | None:
+    """Load persisted `(last_id, last_edit_ms, consumed_ids)` cursor or `None` on first boot."""
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        consumed_raw = raw.get("consumed_ids")
+        consumed = [int(x) for x in consumed_raw if isinstance(x, int) and x > 0][-CONSUMED_RING_CAP:] if isinstance(consumed_raw, list) else []
+        return {
+            "last_id": int(raw.get("last_id", 0)),
+            "last_edit_ms": int(raw.get("last_edit_ms", 0)),
+            "consumed_ids": consumed,
+        }
+    except Exception:
+        return None
+
+
+def save_board_cursor(
+    path: Path,
+    *,
+    last_id: int,
+    last_edit_ms: int,
+    consumed_ids: list[int] | collections.deque[int],
+) -> None:
+    atomic_write_json(
+        path,
+        {
+            "last_id": int(last_id),
+            "last_edit_ms": int(last_edit_ms),
+            "consumed_ids": list(consumed_ids)[-CONSUMED_RING_CAP:],
+        },
+    )
 
 
 def main() -> int:
@@ -83,18 +114,29 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _on_stop)
 
     # Initialize cursor (skip ancient history on first boot unless COOK_BOARD_BACKFILL=1).
-    last_id = _load_cursor(cursor_path)
-    if last_id is None:
+    saved_cursor = load_board_cursor(cursor_path)
+    if saved_cursor is None:
         if os.environ.get("COOK_BOARD_BACKFILL", "").strip().lower() in ("1", "true", "yes"):
             last_id = 0
+            last_edit_ms = 0
         else:
             try:
-                last_id = int(in_client.call("read", {"limit": 1}).get("tip_id") or 0)
+                res_tip = in_client.call("read", {"limit": 1})
+                last_id = int(res_tip.get("tip_id") or 0)
+                msgs_tip = res_tip.get("messages") or []
+                last_edit_ms = max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
             except Exception:
                 last_id = 0
-        atomic_write_json(cursor_path, {"last_id": last_id})
+                last_edit_ms = 0
+        consumed_order: collections.deque[int] = collections.deque(maxlen=CONSUMED_RING_CAP)
+        save_board_cursor(cursor_path, last_id=last_id, last_edit_ms=last_edit_ms, consumed_ids=consumed_order)
+    else:
+        last_id = saved_cursor["last_id"]
+        last_edit_ms = saved_cursor["last_edit_ms"]
+        consumed_order = collections.deque(saved_cursor["consumed_ids"], maxlen=CONSUMED_RING_CAP)
 
     addr_next_hop: dict[str, int] = {}
+    event_next_hop: dict[str, int] = {}
     hop_lock = threading.Lock()
     host = socket.gethostname()
 
@@ -132,13 +174,24 @@ def main() -> int:
                     draft_key = str(stream_id) if isinstance(stream_id, str) and stream_id else addr
                     if not text:
                         if not is_partial and draft_key in live_drafts:
-                            live_drafts.pop(draft_key, None)
+                            old_mid, _, _ = live_drafts.pop(draft_key)
+                            try:
+                                _call_out("delete", {"id": old_mid, "sender": cfg["name"]})
+                            except Exception as exc:
+                                print(f"board: failed retracting empty draft #{old_mid}: {exc}", file=sys.stderr, flush=True)
                         path.unlink(missing_ok=True)
                         continue
                     try:
                         channel, thread_id = parse_board_addr(addr, cfg["name"])
+                        in_reply_to = out.get("in_reply_to")
                         with hop_lock:
-                            hop = addr_next_hop.get(addr, 1) if out.get("reply_to_bot") else 0
+                            if out.get("reply_to_bot"):
+                                if isinstance(in_reply_to, str) and in_reply_to in event_next_hop:
+                                    hop = event_next_hop.pop(in_reply_to)
+                                else:
+                                    hop = addr_next_hop.get(addr, 1)
+                            else:
+                                hop = 0
                         draft = live_drafts.get(draft_key)
                         now_m = time.monotonic()
                         if is_partial:
@@ -190,11 +243,12 @@ def main() -> int:
     )
 
     # Main thread: zero-polling push inbound stream -> state/inbox/
-    delivered_ids: set[int] = set()
+    delivered_ids: set[int] = set(consumed_order)
     try:
         for ev_type, msg in in_client.subscribe(
             last_id,
             stop_ev,
+            after_updated_ms=last_edit_ms,
             include_edits=True,
             abort_hooks=abort_hooks,
         ):
@@ -205,25 +259,44 @@ def main() -> int:
             if msg.get("draft"):
                 continue
             mid = int(msg.get("id") or 0)
+            upd = int(msg.get("updated_ms") or 0)
             if mid > 0 and mid in delivered_ids:
+                # Still advance persisted edit cursor so restarts never re-scan already consumed edits.
+                if upd > last_edit_ms:
+                    last_edit_ms = upd
+                    save_board_cursor(cursor_path, last_id=last_id, last_edit_ms=last_edit_ms, consumed_ids=consumed_order)
                 continue
             event = route_inbound(cfg, msg)
             if event is not None:
                 hop = int(event.pop("_board_hop", 0))
                 tier = str(event.pop("_board_tier", "peer"))
+                next_hop = 0 if tier == "owner" else (hop + 1)
                 with hop_lock:
-                    addr_next_hop[event["addr"]] = 0 if tier == "owner" else (hop + 1)
+                    addr_next_hop[event["addr"]] = next_hop
                     if len(addr_next_hop) > 1024:
                         addr_next_hop.pop(next(iter(addr_next_hop)))
+                    ev_id = str(event.get("id") or "")
+                    if ev_id:
+                        event_next_hop[ev_id] = next_hop
+                        if len(event_next_hop) > 1024:
+                            event_next_hop.pop(next(iter(event_next_hop)))
                 push_inbox(root, event)
+            cursor_dirty = False
             if mid > 0:
+                if len(consumed_order) == CONSUMED_RING_CAP:
+                    delivered_ids.discard(consumed_order[0])
+                consumed_order.append(mid)
                 delivered_ids.add(mid)
-                if len(delivered_ids) > 4096:
-                    delivered_ids.clear()
-            # Persist cursor AFTER inbox push so a crash never drops an inbound message.
+                cursor_dirty = True
             if ev_type == "message" and mid > last_id:
                 last_id = mid
-                atomic_write_json(cursor_path, {"last_id": last_id})
+                cursor_dirty = True
+            if upd > last_edit_ms:
+                last_edit_ms = upd
+                cursor_dirty = True
+            # Persist cursor AFTER inbox push so a crash never drops or replays an inbound message.
+            if cursor_dirty:
+                save_board_cursor(cursor_path, last_id=last_id, last_edit_ms=last_edit_ms, consumed_ids=consumed_order)
     finally:
         stop_ev.set()
         for hook in list(abort_hooks):

@@ -34,9 +34,39 @@ const STREAM_MIN_CHARS: usize = 40;
 const FAILURE_NOTICE_COOLDOWN: Duration = Duration::from_secs(300);
 const MAX_TRACKED_FAILURE_NOTICES: usize = 512;
 const MAX_EVENT_ATTEMPTS: u32 = 3;
+const DELIVERY_RETRY_BASE_MS: u64 = 120;
+const DELIVERY_RETRY_MAX_MS: u64 = 1_500;
+const PUBLISHED_RECEIPT_TTL_MS: u64 = 600_000;
+const MAX_PUBLISHED_RECEIPTS: usize = 256;
 const MAX_CONTINUITY_RECORDS: usize = 10;
 const MAX_CONTINUITY_RECORD_CHARS: usize = 1_600;
 const MAX_CONTINUITY_TOTAL_CHARS: usize = 8_000;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PreparedDelivery {
+    addr: Address,
+    event_id: String,
+    #[serde(default = "default_prepared_state")]
+    state: String,
+    #[serde(default)]
+    delivery_attempts: u32,
+    #[serde(default)]
+    next_retry_ms: u64,
+    #[serde(default)]
+    updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outbox_file: Option<String>,
+    outbound: Outbound,
+}
+
+fn default_prepared_state() -> String {
+    "pending".to_string()
+}
+
+fn delivery_backoff_ms(attempts: u32) -> u64 {
+    let shift = attempts.saturating_sub(1).min(4);
+    (DELIVERY_RETRY_BASE_MS.saturating_mul(1u64 << shift)).min(DELIVERY_RETRY_MAX_MS)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SteerPolicy {
@@ -68,6 +98,7 @@ struct QueueState {
     waiting: VecDeque<Address>,
     running: HashMap<Address, ActiveTurn>,
     in_flight_files: HashSet<PathBuf>,
+    delivery_retry_at: HashMap<PathBuf, u64>,
     accepting: bool,
 }
 
@@ -81,9 +112,11 @@ pub(super) struct KernelCore {
     timers: TimerStore,
     event_log: EventLog,
     state: Mutex<QueueState>,
+    scan_lock: Mutex<()>,
     active_file_lock: Mutex<()>,
     prompt_cache: Mutex<PromptCache>,
     last_failure_notice: Mutex<HashMap<Address, (String, Instant)>>,
+    pending_prepared_mem: Mutex<HashMap<String, PreparedDelivery>>,
     drained: Condvar,
     current_exe: String,
     path_with_shim: String,
@@ -120,11 +153,14 @@ impl KernelCore {
                 waiting: VecDeque::new(),
                 running: HashMap::new(),
                 in_flight_files: HashSet::new(),
+                delivery_retry_at: HashMap::new(),
                 accepting: true,
             }),
+            scan_lock: Mutex::new(()),
             active_file_lock: Mutex::new(()),
             prompt_cache: Mutex::new(PromptCache::default()),
             last_failure_notice: Mutex::new(HashMap::new()),
+            pending_prepared_mem: Mutex::new(HashMap::new()),
             drained: Condvar::new(),
             current_exe,
             path_with_shim,
@@ -166,13 +202,32 @@ impl KernelCore {
             .is_empty()
     }
 
+    pub(super) fn next_delivery_retry_ms(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .expect("queue lock poisoned")
+            .delivery_retry_at
+            .values()
+            .copied()
+            .min()
+    }
+
     pub(super) fn enqueue_new_inbox_files(self: &Arc<Self>) -> bool {
+        let _scan_guard = self.scan_lock.lock().expect("scan lock poisoned");
+        let now = now_ms();
         let already_seen = {
-            let guard = self.state.lock().expect("queue lock poisoned");
+            let mut guard = self.state.lock().expect("queue lock poisoned");
             if !guard.accepting {
                 return false;
             }
-            guard.in_flight_files.clone()
+            guard
+                .delivery_retry_at
+                .retain(|p, &mut due| due > now && p.exists());
+            let mut seen = guard.in_flight_files.clone();
+            for p in guard.delivery_retry_at.keys() {
+                seen.insert(p.clone());
+            }
+            seen
         };
         let pending = match self.inbox.scan_excluding(&already_seen) {
             Ok(list) => list,
@@ -189,6 +244,16 @@ impl KernelCore {
                 return false;
             }
             for spooled in pending {
+                if !spooled.path.exists() {
+                    continue;
+                }
+                if guard
+                    .delivery_retry_at
+                    .get(&spooled.path)
+                    .is_some_and(|&due| due > now)
+                {
+                    continue;
+                }
                 if !guard.in_flight_files.insert(spooled.path.clone()) {
                     continue;
                 }
@@ -297,14 +362,15 @@ impl KernelCore {
                     continue;
                 }
             };
+            let event_id = format!("timer-{}-{}", entry.id, entry.fire_at_ms);
             let event = Event::signal(
-                format!("timer-{}-{}", entry.id, entry.fire_at_ms),
+                event_id.clone(),
                 entry.addr.clone(),
                 "timer",
                 format!("Wake-up: {}", entry.prompt),
                 now,
             );
-            match self.inbox.push(&event) {
+            match self.inbox.push_with_key(&event_id, &event) {
                 Ok(_) => {
                     fired = true;
                     if let Err(err) = self.timers.finish_fired(&claimed, &entry, now) {
@@ -375,60 +441,81 @@ impl KernelCore {
                     );
                 }
                 self.write_active_snapshot();
-                let attempt = self.inbox.record_attempt(&spooled.path);
-                if attempt > MAX_EVENT_ATTEMPTS {
-                    eprintln!(
-                        "kernel: quarantining poison event {} on {} after {} attempts",
-                        spooled.event.id,
-                        addr,
-                        attempt - 1
-                    );
-                    self.inbox.quarantine_poison(&spooled.path);
-                    if spooled.event.kind == EventKind::Message && !spooled.event.ambient {
-                        self.deliver_failure_notice(
-                            &spooled.event,
-                            "(event quarantined after repeated crashes/interruptions; check kernel logs)",
-                            None,
-                            None,
-                        );
+                // Separate delivery recovery from execution attempts: check for an already
+                // computed/published reply BEFORE charging execution attempts or poison limits.
+                if let Some(mut prep) = self.load_prepared(&spooled.event) {
+                    if prep.state == "published" {
+                        self.inbox.complete(&spooled.path);
+                    } else {
+                        match self.publish_prepared(&spooled.event, &mut prep) {
+                            Ok(()) => {
+                                self.inbox.complete(&spooled.path);
+                            }
+                            Err(retry_at_ms) => {
+                                let mut guard = self.state.lock().expect("queue lock poisoned");
+                                guard
+                                    .delivery_retry_at
+                                    .insert(spooled.path.clone(), retry_at_ms);
+                            }
+                        }
                     }
                 } else {
-                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.process_one(&spooled, turn_started_ms, attempt)
-                    }));
-                    match res {
-                        Ok(true) => self.inbox.complete(&spooled.path),
-                        Ok(false) => {
-                            // Prepared reply is durable on disk; keep inbox file intact without
-                            // deleting or busy-quarantining so restart/recovery delivers once.
-                            {
-                                let mut guard = self.state.lock().expect("queue lock poisoned");
-                                guard.running.remove(&addr);
-                            }
-                            self.write_active_snapshot();
-                            continue;
-                        }
-                        Err(payload) => {
-                            let panic_msg = payload
-                                .downcast_ref::<&str>()
-                                .copied()
-                                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                                .unwrap_or("unknown panic");
-                            eprintln!(
-                                "kernel: turn worker panicked on {} (attempt {attempt}/{MAX_EVENT_ATTEMPTS}): {panic_msg}",
-                                addr
+                    let attempt = self.inbox.record_attempt(&spooled.path);
+                    if attempt > MAX_EVENT_ATTEMPTS {
+                        eprintln!(
+                            "kernel: quarantining poison event {} on {} after {} attempts",
+                            spooled.event.id,
+                            addr,
+                            attempt - 1
+                        );
+                        self.inbox.quarantine_poison(&spooled.path);
+                        if spooled.event.kind == EventKind::Message && !spooled.event.ambient {
+                            self.deliver_failure_notice(
+                                &spooled.event,
+                                "(event quarantined after repeated crashes/interruptions; check kernel logs)",
+                                None,
+                                None,
                             );
-                            if attempt >= MAX_EVENT_ATTEMPTS {
-                                self.inbox.quarantine_poison(&spooled.path);
-                                if spooled.event.kind == EventKind::Message
-                                    && !spooled.event.ambient
-                                {
-                                    self.deliver_failure_notice(
-                                        &spooled.event,
-                                        "(turn panicked repeatedly and was quarantined; check kernel logs)",
-                                        None,
-                                        None,
-                                    );
+                        }
+                    } else {
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            self.process_one(&spooled, turn_started_ms, attempt)
+                        }));
+                        match res {
+                            Ok(true) => self.inbox.complete(&spooled.path),
+                            Ok(false) => {
+                                // Prepared reply is pending retry; schedule bounded in-process
+                                // delivery backoff and release in_flight_files + scheduling slot.
+                                let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
+                                let mut guard = self.state.lock().expect("queue lock poisoned");
+                                guard
+                                    .delivery_retry_at
+                                    .insert(spooled.path.clone(), retry_at);
+                            }
+                            Err(payload) => {
+                                let panic_msg = payload
+                                    .downcast_ref::<&str>()
+                                    .copied()
+                                    .or_else(|| {
+                                        payload.downcast_ref::<String>().map(String::as_str)
+                                    })
+                                    .unwrap_or("unknown panic");
+                                eprintln!(
+                                    "kernel: turn worker panicked on {} (attempt {attempt}/{MAX_EVENT_ATTEMPTS}): {panic_msg}",
+                                    addr
+                                );
+                                if attempt >= MAX_EVENT_ATTEMPTS {
+                                    self.inbox.quarantine_poison(&spooled.path);
+                                    if spooled.event.kind == EventKind::Message
+                                        && !spooled.event.ambient
+                                    {
+                                        self.deliver_failure_notice(
+                                            &spooled.event,
+                                            "(turn panicked repeatedly and was quarantined; check kernel logs)",
+                                            None,
+                                            None,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -535,27 +622,166 @@ impl KernelCore {
         )))
     }
 
-    fn prepared_reply_path(&self, event_id: &str) -> PathBuf {
+    fn prepared_scope_key(event: &Event) -> String {
+        let kind_tag = match event.kind {
+            EventKind::Message => "msg",
+            EventKind::Signal => "sig",
+        };
+        fnv1a_hex(&format!("{}|{kind_tag}|{}", event.addr, event.id))
+    }
+
+    fn prepared_reply_path(&self, event: &Event) -> PathBuf {
+        self.layout
+            .prepared_dir()
+            .join(format!("{}.json", Self::prepared_scope_key(event)))
+    }
+
+    fn legacy_prepared_reply_path(&self, event_id: &str) -> PathBuf {
         self.layout
             .prepared_dir()
             .join(format!("{}.json", fnv1a_hex(event_id)))
     }
 
-    fn try_replay_prepared(&self, event: &Event) -> Option<bool> {
-        let path = self.prepared_reply_path(&event.id);
-        let raw = fs::read_to_string(&path).ok()?;
-        let out: Outbound = serde_json::from_str(&raw).ok()?;
-        match self.outbox.push(&out) {
-            Ok(_) => {
-                let _ = fs::remove_file(&path);
-                Some(true)
+    fn load_prepared(&self, event: &Event) -> Option<PreparedDelivery> {
+        let key = Self::prepared_scope_key(event);
+        if let Some(mem) = self
+            .pending_prepared_mem
+            .lock()
+            .expect("prepared mem lock poisoned")
+            .get(&key)
+            .cloned()
+        {
+            if mem.addr == event.addr && mem.event_id == event.id {
+                return Some(mem);
+            }
+        }
+        let paths = [
+            self.prepared_reply_path(event),
+            self.legacy_prepared_reply_path(&event.id),
+        ];
+        for path in paths {
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
+                if prep.addr == event.addr
+                    && prep.event_id == event.id
+                    && prep.outbound.in_reply_to.as_deref() == Some(event.id.as_str())
+                {
+                    return Some(prep);
+                }
+            } else if let Ok(out) = serde_json::from_str::<Outbound>(&raw) {
+                // Backward compatibility with legacy bare-Outbound prepared files.
+                if out.addr == event.addr && out.in_reply_to.as_deref() == Some(event.id.as_str()) {
+                    return Some(PreparedDelivery {
+                        addr: event.addr.clone(),
+                        event_id: event.id.clone(),
+                        state: "pending".to_string(),
+                        delivery_attempts: 0,
+                        next_retry_ms: 0,
+                        updated_ms: out.ts_ms,
+                        outbox_file: None,
+                        outbound: out,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn save_prepared(&self, event: &Event, prep: &PreparedDelivery) -> crate::error::Result<()> {
+        let key = Self::prepared_scope_key(event);
+        {
+            let mut mem = self
+                .pending_prepared_mem
+                .lock()
+                .expect("prepared mem lock poisoned");
+            if mem.len() >= MAX_PUBLISHED_RECEIPTS {
+                let cutoff = now_ms().saturating_sub(PUBLISHED_RECEIPT_TTL_MS);
+                mem.retain(|_, v| v.state != "published" || v.updated_ms >= cutoff);
+            }
+            mem.insert(key, prep.clone());
+        }
+        let path = self.prepared_reply_path(event);
+        let res = write_json_atomic(&path, prep);
+        if prep.state == "published" {
+            self.prune_old_receipts();
+        }
+        res
+    }
+
+    fn prune_old_receipts(&self) {
+        let dir = self.layout.prepared_dir();
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        let cutoff = now_ms().saturating_sub(PUBLISHED_RECEIPT_TTL_MS);
+        let mut published_files: Vec<(u64, PathBuf)> = Vec::new();
+        for de in entries.flatten() {
+            let p = de.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
+                if prep.state == "published" {
+                    if prep.updated_ms < cutoff {
+                        let _ = fs::remove_file(&p);
+                    } else {
+                        published_files.push((prep.updated_ms, p));
+                    }
+                }
+            }
+        }
+        if published_files.len() > MAX_PUBLISHED_RECEIPTS {
+            published_files.sort_by_key(|(ts, _)| *ts);
+            let excess = published_files.len() - MAX_PUBLISHED_RECEIPTS;
+            for (_, p) in published_files.into_iter().take(excess) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
+    fn publish_prepared(
+        &self,
+        event: &Event,
+        prep: &mut PreparedDelivery,
+    ) -> std::result::Result<(), u64> {
+        let now = now_ms();
+        match self.outbox.push_idempotent(&prep.outbound) {
+            Ok(out_path) => {
+                prep.state = "published".to_string();
+                prep.updated_ms = now;
+                prep.next_retry_ms = 0;
+                prep.outbox_file = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string);
+                if let Err(err) = self.save_prepared(event, prep) {
+                    eprintln!(
+                        "kernel: published reply for {} but failed saving receipt: {err}",
+                        event.addr
+                    );
+                }
+                let legacy = self.legacy_prepared_reply_path(&event.id);
+                if legacy != self.prepared_reply_path(event) {
+                    let _ = fs::remove_file(legacy);
+                }
+                Ok(())
             }
             Err(err) => {
+                prep.delivery_attempts = prep.delivery_attempts.saturating_add(1);
+                let retry_at = now.saturating_add(delivery_backoff_ms(prep.delivery_attempts));
+                prep.next_retry_ms = retry_at;
+                prep.updated_ms = now;
+                let _ = self.save_prepared(event, prep);
                 eprintln!(
-                    "kernel: replay of prepared reply for {} failed: {err}",
-                    event.addr
+                    "kernel: delivery attempt {} of prepared reply for {} failed: {err}",
+                    prep.delivery_attempts, event.addr
                 );
-                Some(false)
+                Err(retry_at)
             }
         }
     }
@@ -567,9 +793,6 @@ impl KernelCore {
         attempt: u32,
     ) -> bool {
         let event = &spooled.event;
-        if let Some(delivered) = self.try_replay_prepared(event) {
-            return delivered;
-        }
         let existing = match self.threads.load(&event.addr) {
             Ok(rec) => rec,
             Err(err) => {
@@ -1049,8 +1272,17 @@ impl KernelCore {
                         // Commit prompt_hash only after a successful primary turn so failed turns never hide edits.
                         prompt_hash: saved_prompt_hash,
                     };
-                    if let Err(err) = self.threads.save_if_revision(&record, saved_rev) {
-                        eprintln!("kernel: failed saving thread {}: {err}", event.addr);
+                    match self.threads.save_if_revision(&record, saved_rev) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            eprintln!(
+                                "kernel: skipped stale thread save for {} (expected rev {saved_rev})",
+                                event.addr
+                            );
+                        }
+                        Err(err) => {
+                            eprintln!("kernel: failed saving thread {}: {err}", event.addr);
+                        }
                     }
                     (record.session_id, record.last_model)
                 };
@@ -1487,11 +1719,26 @@ impl KernelCore {
             }
             return true;
         }
+        // Never let a fallback failure/quarantine notice overwrite an already-prepared reply.
+        if disposition == "failed" {
+            if let Some(existing) = self.load_prepared(event) {
+                if existing.state == "pending"
+                    && existing.outbound.disposition.as_deref() == Some("reply")
+                {
+                    eprintln!(
+                        "kernel: refusing to overwrite pending prepared reply for {} with failure notice",
+                        event.addr
+                    );
+                    return false;
+                }
+            }
+        }
+        let now = now_ms();
         let out = Outbound {
             id: next_id("out"),
             addr: event.addr.clone(),
             text: trimmed.to_string(),
-            ts_ms: now_ms(),
+            ts_ms: now,
             reply_to_bot: event.from_bot,
             stream_id,
             partial: false,
@@ -1500,19 +1747,32 @@ impl KernelCore {
             in_reply_to: Some(event.id.clone()),
             disposition: Some(disposition.to_string()),
         };
-        let prep_path = self.prepared_reply_path(&event.id);
-        let _ = write_json_atomic(&prep_path, &out);
-        match self.outbox.push(&out) {
-            Ok(_) => {
-                let _ = fs::remove_file(&prep_path);
-                true
-            }
-            Err(err) => {
-                eprintln!(
-                    "kernel: failed writing outbox reply for {} (prepared reply saved at {}): {err}",
-                    event.addr,
-                    prep_path.display()
-                );
+        let mut prep = PreparedDelivery {
+            addr: event.addr.clone(),
+            event_id: event.id.clone(),
+            state: "pending".to_string(),
+            delivery_attempts: 0,
+            next_retry_ms: 0,
+            updated_ms: now,
+            outbox_file: None,
+            outbound: out,
+        };
+        let disk_saved = self.save_prepared(event, &prep);
+        if let Err(ref err) = disk_saved {
+            eprintln!(
+                "kernel: could not persist prepared reply for {} to disk (kept in-memory for retry): {err}",
+                event.addr
+            );
+        }
+        match self.publish_prepared(event, &mut prep) {
+            Ok(()) => true,
+            Err(_) => {
+                if disk_saved.is_err() {
+                    eprintln!(
+                        "kernel: outbox push AND prepared-disk persistence both failed for {}; answer held in RAM until repaired",
+                        event.addr
+                    );
+                }
                 false
             }
         }

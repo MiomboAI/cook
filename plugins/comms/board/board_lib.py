@@ -472,6 +472,28 @@ class LocalBoardStore:
             self._emit("edit", msg)
             return msg
 
+        if op == "delete":
+            msg_id = int(params.get("id") or 0)
+            if msg_id <= 0:
+                raise ValueError("delete requires positive integer message id")
+            sender = clean_handle(auth_sender or str(params.get("sender") or ""), "sender")
+            with closing(self._connect()) as conn:
+                conn.isolation_level = None
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute("SELECT id, sender FROM messages WHERE id = ?", (msg_id,)).fetchone()
+                    if row is None:
+                        conn.execute("COMMIT")
+                        return {"deleted": False, "id": msg_id}
+                    if str(row["sender"]).lower() != sender:
+                        raise PermissionError(f"sender {sender!r} cannot delete message #{msg_id} owned by {row['sender']!r}")
+                    conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            return {"deleted": True, "id": msg_id}
+
         if op == "read":
             channel = params.get("channel")
             thread_id = params.get("thread_id")
@@ -763,11 +785,15 @@ class BoardClient:
         thread_id: int | None,
         include_edits: bool,
         abort_hooks: list[Callable[[], None]] | None,
+        after_updated_ms: int = 0,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         cur_id = int(after_id)
+        cur_upd = int(after_updated_ms)
         backoff = 0.25
         while not stop_event.is_set():
             qs: dict[str, str] = {"after_id": str(cur_id)}
+            if include_edits:
+                qs["after_updated_ms"] = str(cur_upd)
             if channel:
                 qs["channel"] = channel
             if thread_id is not None:
@@ -810,6 +836,9 @@ class BoardClient:
                                     cur_id = mid
                                 yield "message", payload
                             elif evt_name == "edit" and include_edits:
+                                upd = int(payload.get("updated_ms") or 0)
+                                if upd > cur_upd:
+                                    cur_upd = upd
                                 yield "edit", payload
                             elif evt_name == "peer":
                                 yield "peer", payload
@@ -945,6 +974,7 @@ class BoardClient:
         after_id: int,
         stop_event: threading.Event,
         *,
+        after_updated_ms: int = 0,
         channel: str | None = None,
         thread_id: int | None = None,
         include_edits: bool = False,
@@ -960,6 +990,7 @@ class BoardClient:
                 self._local,
                 after_id,
                 stop_event,
+                after_updated_ms=after_updated_ms,
                 channel=channel,
                 thread_id=thread_id,
                 include_edits=include_edits,
@@ -967,7 +998,15 @@ class BoardClient:
             )
             return
         if self.kind == "http":
-            yield from self._subscribe_http(after_id, stop_event, channel, thread_id, include_edits, abort_hooks)
+            yield from self._subscribe_http(
+                after_id,
+                stop_event,
+                channel,
+                thread_id,
+                include_edits,
+                abort_hooks,
+                after_updated_ms=after_updated_ms,
+            )
             return
         yield from self._subscribe_ssh(after_id, stop_event, channel, thread_id, include_edits, abort_hooks)
 
@@ -1162,6 +1201,8 @@ def serve_http(
                 self.wfile.flush()
 
                 sent_max_id = after_id
+                after_upd_raw = (query.get("after_updated_ms") or [None])[0]
+                sent_max_upd = int(after_upd_raw) if after_upd_raw is not None and str(after_upd_raw).isdigit() else None
                 if after_id > 0:
                     while not stop_watcher.is_set():
                         res = store.dispatch(
@@ -1177,6 +1218,18 @@ def serve_http(
                             self.wfile.write(frame.encode("utf-8"))
                         self.wfile.flush()
                         if len(batch) < 200:
+                            break
+                if sent_max_upd is not None:
+                    while not stop_watcher.is_set():
+                        ebatch = store.read_edits(sent_max_upd, channel=filt_chan, thread_id=filt_tid, limit=200)
+                        if not ebatch:
+                            break
+                        for m in ebatch:
+                            sent_max_upd = max(sent_max_upd, int(m.get("updated_ms") or 0))
+                            frame = f"event: edit\ndata: {json.dumps(m, ensure_ascii=False)}\n\n"
+                            self.wfile.write(frame.encode("utf-8"))
+                        self.wfile.flush()
+                        if len(ebatch) < 200:
                             break
 
                 while not stop_watcher.is_set():

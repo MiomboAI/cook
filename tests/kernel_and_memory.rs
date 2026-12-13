@@ -2352,3 +2352,51 @@ fn owner_live_steer_bypasses_queued_external_message_but_respects_reset_barrier(
     );
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn recurring_timer_crash_recovery_produces_single_successor_and_clean_cancel() {
+    let layout = temp_layout("timer-crash-rec");
+    let store = TimerStore::new(layout.timers_dir());
+    let entry = cook::store::TimerEntry {
+        id: "rec-100".into(),
+        addr: Address::try_new("cli:timer").expect("addr"),
+        prompt: "periodic check".into(),
+        fire_at_ms: 2_000,
+        created_ms: 1_000,
+        interval_secs: Some(100),
+    };
+    let path = layout.timers_dir().join("0000000002000-rec-100.json");
+    cook::store::write_json_atomic(&path, &entry).expect("write initial");
+    let claimed = store.claim(&path).expect("claim").expect("some");
+    // Simulate writing the successor at t=2_000, then crashing BEFORE removing `.claiming-*`:
+    let successor = cook::store::TimerEntry {
+        fire_at_ms: 102_000,
+        ..entry.clone()
+    };
+    let succ_path = layout.timers_dir().join("0000000102000-rec-100.json");
+    cook::store::write_json_atomic(&succ_path, &successor).expect("write succ");
+
+    // Recovery at t=3_000 must drop the stale claim (NOT resurrect the predecessor and create a 2nd 103_000 successor!).
+    let recovered = store.recover_abandoned_claims();
+    assert_eq!(recovered, 0);
+    assert!(!claimed.exists(), "stale claim should be pruned");
+
+    // Even if finish_fired runs again at t=3_000 on an earlier fire_at_ms=2_000 entry, deterministic cadence yields 102_000 (not 103_000).
+    cook::store::write_json_atomic(&path, &entry).expect("re-write");
+    let c_again = store.claim(&path).expect("claim2").expect("some2");
+    store
+        .finish_fired(&c_again, &entry, 3_000)
+        .expect("finish2");
+    let remaining = store.list().expect("list");
+    assert_eq!(
+        remaining.len(),
+        1,
+        "must have exactly one successor: {remaining:?}"
+    );
+    assert_eq!(remaining[0].fire_at_ms, 102_000);
+
+    // Cancel must remove ALL matching entries cleanly.
+    assert!(store.cancel("rec-100").expect("cancel"));
+    assert!(store.list().expect("list after cancel").is_empty());
+    let _ = fs::remove_dir_all(layout.root());
+}

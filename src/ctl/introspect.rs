@@ -483,17 +483,26 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
             "compacted_ms": now_ms(),
         }),
     )?;
-    let next_rev = prev.as_ref().map_or(1, |r| r.revision.saturating_add(1));
-    store.save(&ThreadRecord {
-        addr: addr.clone(),
-        session_id: Some(new_sid.clone()),
-        last_model: prev.as_ref().and_then(|r| r.last_model.clone()),
-        updated_ms: now_ms(),
-        usage: prev.as_ref().and_then(|r| r.usage.clone()),
-        revision: next_rev,
-        engine: prev.as_ref().and_then(|r| r.engine.clone()),
-        prompt_hash: prev.and_then(|r| r.prompt_hash),
-    })?;
+    let expected_rev = prev.as_ref().map_or(0, |r| r.revision);
+    let next_rev = expected_rev.saturating_add(1);
+    let saved = store.save_if_revision(
+        &ThreadRecord {
+            addr: addr.clone(),
+            session_id: Some(new_sid.clone()),
+            last_model: prev.as_ref().and_then(|r| r.last_model.clone()),
+            updated_ms: now_ms(),
+            usage: prev.as_ref().and_then(|r| r.usage.clone()),
+            revision: next_rev,
+            engine: prev.as_ref().and_then(|r| r.engine.clone()),
+            prompt_hash: prev.and_then(|r| r.prompt_hash),
+        },
+        expected_rev,
+    )?;
+    if !saved {
+        return Err(Error::msg(format!(
+            "thread {addr} changed concurrently during compaction; retry after active turn settles"
+        )));
+    }
     Ok(json!({
         "compacted": true,
         "addr": addr,
@@ -539,19 +548,26 @@ fn session_fork_value(layout: &Layout, args: &[String]) -> Result<Value> {
     create_private_dirs(&layout.sessions_dir())?;
     write_json_atomic(&layout.session_path(&new_sid), &payload)?;
     let dst_prev = store.load(&dst_addr)?;
-    let next_rev = dst_prev
-        .as_ref()
-        .map_or(1, |r| r.revision.saturating_add(1));
-    store.save(&ThreadRecord {
-        addr: dst_addr.clone(),
-        session_id: Some(new_sid.clone()),
-        last_model: src_rec.last_model,
-        updated_ms: now_ms(),
-        usage: None,
-        revision: next_rev,
-        engine: src_rec.engine,
-        prompt_hash: src_rec.prompt_hash,
-    })?;
+    let expected_rev = dst_prev.as_ref().map_or(0, |r| r.revision);
+    let next_rev = expected_rev.saturating_add(1);
+    let saved = store.save_if_revision(
+        &ThreadRecord {
+            addr: dst_addr.clone(),
+            session_id: Some(new_sid.clone()),
+            last_model: src_rec.last_model,
+            updated_ms: now_ms(),
+            usage: None,
+            revision: next_rev,
+            engine: src_rec.engine,
+            prompt_hash: src_rec.prompt_hash,
+        },
+        expected_rev,
+    )?;
+    if !saved {
+        return Err(Error::msg(format!(
+            "destination thread {dst_addr} changed concurrently during fork; retry"
+        )));
+    }
     Ok(json!({
         "forked": true,
         "src_addr": src_addr,

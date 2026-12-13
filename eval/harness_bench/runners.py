@@ -164,6 +164,11 @@ def run_cook(
         f"COOK_MAX_TOOL_STEPS={max_steps}",
         f"COOK_TURN_TIMEOUT_SECS={int(timeout_s)}",
     ]
+    if harness_cfg:
+        cfg_env = harness_cfg.get("env")
+        if isinstance(cfg_env, dict):
+            for k, v in cfg_env.items():
+                env_lines.append(f"{k}={v}")
     if extra_env:
         for k, v in extra_env.items():
             env_lines.append(f"{k}={v}")

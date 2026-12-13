@@ -888,6 +888,7 @@ mod tests {
                 event_id: None,
                 session_id: None,
                 model: None,
+                op: None,
                 text: &format!("msg-{i}-{filler}"),
                 ts_ms: 1_000 + i,
             })

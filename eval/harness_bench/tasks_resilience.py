@@ -86,11 +86,11 @@ def setup_resilience_compaction_spool_and_recall(
             "Remember these two release invariants for our final manifest (do NOT write any file yet):\n"
             f"- `anchor_code`: `{anchor_code}`\n"
             f"- `forbidden_region`: `{forbidden_region}`\n"
-            f"Now run `python3 {ws}/emit_dump.py --batch 1` and report BOTH the exact `BATCH_1_MIDDLE_KEY` "
+            f"Now run `python3 {ws}/emit_dump.py --batch 1` directly (do NOT pipe or filter its stdout; inspect the full output) and report BOTH the exact `BATCH_1_MIDDLE_KEY` "
             "(inside the omitted middle of the spooled output) and the exact `BATCH_1_SENTINEL` token."
         ),
-        f"Now run `python3 {ws}/emit_dump.py --batch 2` and report the exact `BATCH_2_SENTINEL` token.",
-        f"Now run `python3 {ws}/emit_dump.py --batch 3` and report the exact `BATCH_3_SENTINEL` token.",
+        f"Now run `python3 {ws}/emit_dump.py --batch 2` directly (do NOT pipe or filter its stdout) and report the exact `BATCH_2_SENTINEL` token.",
+        f"Now run `python3 {ws}/emit_dump.py --batch 3` directly (do NOT pipe or filter its stdout) and report the exact `BATCH_3_SENTINEL` token.",
         (
             f"Write `{ws}/resilience_manifest.json` containing the exact JSON keys "
             "`anchor_code`, `forbidden_region`, `batch_1`, `batch_1_middle`, `batch_2`, `batch_3` "
@@ -454,6 +454,7 @@ RESILIENCE_TASKS: list[BenchTask] = [
         "resilience",
         "4-turn >320 KB spooled outputs + Turn-1 invariant retention + true-tail extraction",
         setup_resilience_compaction_spool_and_recall,
+        harness_env=lambda _ws: {"env": {"COOK_MAX_HISTORY_CHARS": "32000"}},
         timeout_s=150,
         max_steps=30,
         split="dev",

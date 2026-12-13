@@ -2370,7 +2370,11 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             deadline = time.time() + 5.0
             while not (root / "run" / "ready").exists() and time.time() < deadline:
                 time.sleep(0.05)
-            time.sleep(0.6)
+            # Wait for vercel-board initial sync (`seen.json`) + `vb tail` subscription before posting.
+            vb_ready_deadline = time.time() + 5.0
+            while not (root / "state" / "vercel-board" / "seen.json").is_file() and time.time() < vb_ready_deadline:
+                time.sleep(0.05)
+            time.sleep(0.5)
 
             # 1) Real `vb post` -> pushed instantly via `vb tail --json` -> kernel -> threaded `vb reply`!
             posted_raw = subprocess.check_output(
@@ -4215,7 +4219,8 @@ class TestMigratePlugin(unittest.TestCase):
             self.assertIn("SLACK_OWNER_IDS=UOWNER1", env_txt)
             self.assertIn("SLACK_BOT_ALLOWLIST=UPEER1,UPEER2", env_txt)
             self.assertTrue((dest / "skills" / "demo-skill" / "SKILL.md").is_file())
-            self.assertTrue((dest / "plugins" / "migrate" / "plugin.json").is_file())
+            self.assertTrue((dest / "plugins" / "memory" / "plugin.json").is_file())
+            self.assertFalse((dest / "plugins" / "migrate" / "plugin.json").is_file())
             self.assertEqual(json.loads((dest / "daemons.json").read_text(encoding="utf-8"))["daemons"], ["slack", "heartbeat"])
         finally:
             shutil.rmtree(root, ignore_errors=True)

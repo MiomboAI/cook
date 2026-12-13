@@ -232,7 +232,7 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
     let desc = run_mem(&["describe"]);
     assert_eq!(desc["total_events"], 6);
     assert_eq!(desc["hot_cache_exists"], true);
-    assert_eq!(desc["schema_version"], "3");
+    assert_eq!(desc["schema_version"], "4");
 
     // Verify Porter stemming (`preferences` -> `preference`), BM25 OR-fallback, --context, and read --tail!
     let stem = run_mem(&["search", "preferences", "--context", "1"]);
@@ -1005,6 +1005,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
                 event_id: None,
                 session_id: None,
                 model: None,
+                op: None,
                 text: &format!("msg {i}"),
                 ts_ms: now_ms(),
             })
@@ -1031,6 +1032,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
             event_id: None,
             session_id: None,
             model: None,
+            op: None,
             text: "recovered",
             ts_ms: now_ms(),
         })

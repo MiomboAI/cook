@@ -1090,7 +1090,9 @@ impl KernelCore {
             }
             if event.kind == EventKind::Message && !event.ambient {
                 if let Ok(ref turn) = outcome {
-                    if strip_think_blocks(&turn.response).trim().is_empty() {
+                    if turn.outcome == TurnOutcome::Completed
+                        && strip_think_blocks(&turn.response).trim().is_empty()
+                    {
                         let retry_sid = turn.session_id.as_deref().or(active_sid.as_deref());
                         let retry_req = TurnRequest {
                             system: active_sys.as_deref(),
@@ -1178,12 +1180,11 @@ impl KernelCore {
         match outcome {
             Ok(turn) => {
                 // Complete only steered inbox files actually applied to a completed model step;
-                // on cancellation, release unapplied steers back into the inbox queue so owner
-                // messages are never silently discarded.
-                let applied_count = if turn.outcome == TurnOutcome::Cancelled {
-                    turn.applied_steers.unwrap_or(0).min(consumed_steers.len())
-                } else {
-                    consumed_steers.len()
+                // never retire steers that a cancelled turn, failed wrap-up, or fresh fallback never saw.
+                let applied_count = match turn.applied_steers {
+                    Some(n) => n.min(consumed_steers.len()),
+                    None if turn.outcome == TurnOutcome::Cancelled || used_fallback => 0,
+                    None => consumed_steers.len(),
                 };
                 for (idx, path) in consumed_steers.into_iter().enumerate() {
                     if idx < applied_count {
@@ -1309,15 +1310,53 @@ impl KernelCore {
                     if (event.kind == EventKind::Message && !event.ambient)
                         || used_stream_id.is_some()
                     {
+                        let cancel_text = if trimmed_reply.is_empty() {
+                            "(turn cancelled)"
+                        } else {
+                            trimmed_reply
+                        };
                         return self.deliver_with_disposition(
                             event,
-                            trimmed_reply,
+                            cancel_text,
                             used_stream_id,
                             final_progress,
                             "cancelled",
                         );
                     }
                     true
+                } else if turn.outcome == TurnOutcome::Refusal {
+                    if let Some(ref mut prog) = final_progress {
+                        prog.finalize(TaskStatus::Error);
+                    }
+                    if (event.kind == EventKind::Message && !event.ambient)
+                        || used_stream_id.is_some()
+                    {
+                        return self.deliver_with_disposition(
+                            event,
+                            trimmed_reply,
+                            used_stream_id,
+                            final_progress,
+                            "refusal",
+                        );
+                    }
+                    true
+                } else if matches!(
+                    turn.outcome,
+                    TurnOutcome::BudgetStopped | TurnOutcome::MaxTokensTruncated
+                ) {
+                    if let Some(ref mut prog) = final_progress {
+                        prog.finalize(TaskStatus::Complete);
+                    }
+                    if !is_silent_for_event(event, trimmed_reply) {
+                        self.clear_failure_notice(&event.addr);
+                    }
+                    self.deliver_with_disposition(
+                        event,
+                        &turn.response,
+                        used_stream_id,
+                        final_progress,
+                        turn.outcome.as_str(),
+                    )
                 } else if !self.engine.supports_steer()
                     && !used_fallback
                     && is_provider_error_reply(trimmed_reply)

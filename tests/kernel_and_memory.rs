@@ -2400,3 +2400,111 @@ fn recurring_timer_crash_recovery_produces_single_successor_and_clean_cancel() {
     assert!(store.list().expect("list after cancel").is_empty());
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn typed_outcomes_preserve_disposition_and_empty_cancel_never_double_calls_engine() {
+    struct OutcomeEngine {
+        calls: AtomicUsize,
+    }
+
+    impl Engine for OutcomeEngine {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if req.prompt.contains("CASE_REFUSAL") {
+                Ok(TurnResult {
+                    response: "policy refused".into(),
+                    outcome: cook::engine::TurnOutcome::Refusal,
+                    ..TurnResult::default()
+                })
+            } else if req.prompt.contains("CASE_BUDGET") {
+                Ok(TurnResult {
+                    response: "partial wrap-up".into(),
+                    outcome: cook::engine::TurnOutcome::BudgetStopped,
+                    ..TurnResult::default()
+                })
+            } else {
+                // Empty Cancelled return must NOT trigger empty-response retry!
+                Ok(TurnResult {
+                    response: String::new(),
+                    outcome: cook::engine::TurnOutcome::Cancelled,
+                    ..TurnResult::default()
+                })
+            }
+        }
+    }
+
+    let layout = temp_layout("typed-outcomes-r2");
+    let engine = Arc::new(OutcomeEngine {
+        calls: AtomicUsize::new(0),
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let eng = Arc::clone(&engine);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || run_kernel(layout, eng, stop))
+    };
+    wait_ready(&layout);
+
+    let spool = InboxSpool::new(layout.inbox_dir());
+    let push_msg = |id: &str, addr: &str, text: &str| {
+        spool
+            .push(&Event {
+                id: id.into(),
+                addr: Address::try_new(addr).expect("addr"),
+                kind: EventKind::Message,
+                sender: "owner".into(),
+                sender_id: None,
+                trust: Some(TrustTier::Owner),
+                text: text.into(),
+                ts_ms: now_ms(),
+                from_bot: false,
+                ambient: false,
+                addressed_to_other: false,
+            })
+            .expect("push");
+    };
+    push_msg("ev-ref", "sim:dm:D1", "CASE_REFUSAL");
+    push_msg("ev-bud", "sim:dm:D2", "CASE_BUDGET");
+    push_msg("ev-can", "sim:dm:D3", "CASE_EMPTY_CANCEL");
+
+    let out_dir = layout.outbox_dir("sim");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut finals = Vec::new();
+    while Instant::now() < deadline {
+        finals.clear();
+        if let Ok(rd) = fs::read_dir(&out_dir) {
+            for e in rd.flatten() {
+                if let Ok(raw) = fs::read_to_string(e.path()) {
+                    if let Ok(o) = serde_json::from_str::<Outbound>(&raw) {
+                        if !o.partial {
+                            finals.push(o);
+                        }
+                    }
+                }
+            }
+        }
+        if finals.len() >= 3 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = k.join();
+
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        3,
+        "empty Cancelled return must invoke engine exactly once"
+    );
+    let disp_for = |id: &str| {
+        finals
+            .iter()
+            .find(|o| o.in_reply_to.as_deref() == Some(id))
+            .and_then(|o| o.disposition.clone())
+    };
+    assert_eq!(disp_for("ev-ref").as_deref(), Some("refusal"));
+    assert_eq!(disp_for("ev-bud").as_deref(), Some("budget_stopped"));
+    assert_eq!(disp_for("ev-can").as_deref(), Some("cancelled"));
+    let _ = fs::remove_dir_all(layout.root());
+}

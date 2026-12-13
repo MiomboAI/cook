@@ -688,8 +688,9 @@ def emit_turn(
     session_id: str | None = None,
     served_model: str | None = None,
     usage: dict[str, Any] | None = None,
+    outcome: str = "completed",
 ) -> None:
-    payload: dict[str, Any] = {"response": response}
+    payload: dict[str, Any] = {"response": response, "outcome": outcome}
     if session_id:
         payload["session_id"] = session_id
     if served_model:

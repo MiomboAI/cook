@@ -322,28 +322,14 @@ def r2_bet1_promotion_note_preserved_on_blocked_inbox(cook_bin: Path) -> CheckRe
 
 def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResult:
     """Section 3.5 (H3): Anthropic unapplied steer rollback preserves root message; Stage 3 trim pins real live-steer corrections."""
-    # Subcase A: Anthropic live steer arriving during a running tool, then cancelled before next API call ->
-    # next user turn MUST still see the root prompt (NOT empty history / 400)!
+    # Subcase A: Anthropic pre-tool steer merges into messages[0] (ROOT_ANCHOR_999), then step 2 is cancelled ->
+    # rollback MUST pop only the steer block (on 5baeeff, truncate(len - 1) wiped ROOT_ANCHOR_999 completely!).
     seen_bodies: list[dict[str, Any]] = []
-    tool_started = threading.Event()
-    release_tool = threading.Event()
+    call0_started = threading.Event()
+    call1_started = threading.Event()
 
-    def anth_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
-        seen_bodies.append(body)
-        msgs = body.get("messages", [])
-        raw = json.dumps(msgs)
-        if idx == 0:
-            # Emit tool_use in Anthropic SSE format
-            gate_file = re.search(r"GATE=(\S+)", raw).group(1)
-            tool_cmd = f"touch {gate_file}; sleep 5; echo DONE"
-            frames = [
-                f"event: message_start\ndata: {json.dumps({'type':'message_start','message':{'id':'m1','role':'assistant','content':[],'usage':{'input_tokens':50,'output_tokens':1}}})}\n\n",
-                f"event: content_block_start\ndata: {json.dumps({'type':'content_block_start','index':0,'content_block':{'type':'tool_use','id':'toolu_1','name':'bash','input':{}}})}\n\n",
-                f"event: content_block_delta\ndata: {json.dumps({'type':'content_block_delta','index':0,'delta':{'type':'input_json_delta','partial_json':json.dumps({'command':tool_cmd})}})}\n\n",
-                f"event: content_block_stop\ndata: {json.dumps({'type':'content_block_stop','index':0})}\n\n",
-                f"event: message_delta\ndata: {json.dumps({'type':'message_delta','delta':{'stop_reason':'tool_use'},'usage':{'output_tokens':10}})}\n\n",
-                f"event: message_stop\ndata: {json.dumps({'type':'message_stop'})}\n\n",
-            ]
+    def _send_anth_sse(h: http.server.BaseHTTPRequestHandler, frames: list[str], delay_s: float = 0.0) -> None:
+        if delay_s <= 0:
             payload = "".join(frames).encode("utf-8")
             h.send_response(200)
             h.send_header("Content-Type", "text/event-stream")
@@ -353,7 +339,51 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
             h.wfile.write(payload)
             h.wfile.flush()
             return
-        # Normal Anthropic SSE reply
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.send_header("Connection", "close")
+        h.end_headers()
+        try:
+            for f in frames:
+                h.wfile.write(f.encode("utf-8"))
+                h.wfile.flush()
+                time.sleep(delay_s)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def anth_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        seen_bodies.append(body)
+        if idx == 0:
+            # Slow tool_use stream: steer arrives while streaming -> pre-tool steer preempts tool_use
+            # WITHOUT pushing assistant_message, so append_steer_message merges into messages[0]!
+            call0_started.set()
+            frames = [
+                f"event: message_start\ndata: {json.dumps({'type':'message_start','message':{'id':'m1','role':'assistant','content':[],'usage':{'input_tokens':50,'output_tokens':1}}})}\n\n",
+                f"event: content_block_start\ndata: {json.dumps({'type':'content_block_start','index':0,'content_block':{'type':'tool_use','id':'toolu_1','name':'bash','input':{}}})}\n\n",
+                f"event: content_block_delta\ndata: {json.dumps({'type':'content_block_delta','index':0,'delta':{'type':'input_json_delta','partial_json':json.dumps({'command':'echo STALE'})}})}\n\n",
+                f"event: content_block_stop\ndata: {json.dumps({'type':'content_block_stop','index':0})}\n\n",
+                f"event: message_delta\ndata: {json.dumps({'type':'message_delta','delta':{'stop_reason':'tool_use'},'usage':{'output_tokens':10}})}\n\n",
+                f"event: message_stop\ndata: {json.dumps({'type':'message_stop'})}\n\n",
+            ]
+            _send_anth_sse(h, frames, delay_s=0.10)
+            return
+        if idx == 1:
+            # Step after pre-tool steer merged into messages[0]: cancel arrives mid-stream -> triggers rollback!
+            call1_started.set()
+            frames = [
+                f"event: message_start\ndata: {json.dumps({'type':'message_start','message':{'id':'m1b','role':'assistant','content':[],'usage':{'input_tokens':50,'output_tokens':1}}})}\n\n",
+                f"event: content_block_start\ndata: {json.dumps({'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}})}\n\n",
+            ] + [
+                f"event: content_block_delta\ndata: {json.dumps({'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'.'}})}\n\n"
+                for _ in range(30)
+            ] + [
+                f"event: content_block_stop\ndata: {json.dumps({'type':'content_block_stop','index':0})}\n\n",
+                f"event: message_delta\ndata: {json.dumps({'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5}})}\n\n",
+                f"event: message_stop\ndata: {json.dumps({'type':'message_stop'})}\n\n",
+            ]
+            _send_anth_sse(h, frames, delay_s=0.08)
+            return
+        # Follow-up turn for preserved steer: inspect whether ROOT_ANCHOR_999 survived rollback!
         frames = [
             f"event: message_start\ndata: {json.dumps({'type':'message_start','message':{'id':'m2','role':'assistant','content':[],'usage':{'input_tokens':60,'output_tokens':1}}})}\n\n",
             f"event: content_block_start\ndata: {json.dumps({'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}})}\n\n",
@@ -362,20 +392,12 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
             f"event: message_delta\ndata: {json.dumps({'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5}})}\n\n",
             f"event: message_stop\ndata: {json.dumps({'type':'message_stop'})}\n\n",
         ]
-        payload = "".join(frames).encode("utf-8")
-        h.send_response(200)
-        h.send_header("Content-Type", "text/event-stream")
-        h.send_header("Content-Length", str(len(payload)))
-        h.send_header("Connection", "close")
-        h.end_headers()
-        h.wfile.write(payload)
-        h.wfile.flush()
+        _send_anth_sse(h, frames)
 
     srv = base.MockOpenAIServer(anth_handler)
     url = srv.start()
     try:
         with tempfile.TemporaryDirectory(prefix="cook-r2-b2-anth-") as td:
-            gate = Path(td) / "tool_started.flag"
             root = base.make_instance(
                 Path(td),
                 {
@@ -395,14 +417,12 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
                         "kind": "message",
                         "sender": "owner",
                         "trust": "owner",
-                        "text": f"ROOT_ANCHOR_999 GATE={gate}",
+                        "text": "ROOT_ANCHOR_999",
                         "ts_ms": int(time.time() * 1000),
                     },
                 )
-                dl = time.monotonic() + 5.0
-                while not gate.exists() and time.monotonic() < dl:
-                    time.sleep(0.02)
-                # Send a live steer + immediately cancel so the steer is rolled back!
+                call0_started.wait(timeout=5.0)
+                time.sleep(0.1)
                 base.push_event(
                     root,
                     {
@@ -415,7 +435,8 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
                         "ts_ms": int(time.time() * 1000) + 5,
                     },
                 )
-                time.sleep(0.15)
+                call1_started.wait(timeout=5.0)
+                time.sleep(0.1)
                 subprocess.run(
                     [str(cook_bin), "ctl", "cancel", "sim:dm:D1"],
                     cwd=str(root),
@@ -423,18 +444,16 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
                     capture_output=True,
                     check=False,
                 )
-                # Wait for both the cancelled turn and the preserved steer follow-up turn
                 base.wait_outbox_finals(root, "sim", 2, timeout_s=8.0)
-                # Verify second API request retained ROOT_ANCHOR_999 (NOT wiped by Anthropic steer rollback!)
-                second_req_blob = json.dumps(seen_bodies[1]) if len(seen_bodies) >= 2 else ""
-                anth_root_ok = "ROOT_ANCHOR_999" in second_req_blob and "STEER_CORRECTION_XYZ" in second_req_blob
+                # Verify follow-up turn (req >= 2) retained ROOT_ANCHOR_999 AND STEER_CORRECTION_XYZ!
+                followup_req_blob = json.dumps(seen_bodies[-1]) if len(seen_bodies) >= 3 else ""
+                anth_root_ok = (len(seen_bodies) >= 3) and ("ROOT_ANCHOR_999" in followup_req_blob) and ("STEER_CORRECTION_XYZ" in followup_req_blob)
             finally:
                 base.stop_kernel(proc)
     finally:
         srv.stop()
 
-    # Subcase B: Stage 3 trim MUST pin a real `[live user steer ...]` message!
-    # Run via `cook turn` or kernel with tight COOK_CONTEXT_BUDGET after a live steer.
+    # Subcase B: Stage 3 trim MUST pin a real `[live steer from ...]` message under tight COOK_MAX_HISTORY_CHARS!
     stage3_pin_ok = False
     captured_after_trim: list[dict[str, Any]] = []
     step_n = 0
@@ -444,10 +463,10 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
         step_n += 1
         captured_after_trim.append(body)
         if step_n == 1:
-            gate_f = re.search(r"TRIM_GATE=(\S+)", json.dumps(body)).group(1)
+            gate_f = re.search(r'TRIM_GATE=([^\s"\\]+)', json.dumps(body)).group(1)
             base.send_openai_tool_call(h, [("t1", "bash", {"command": f"touch {gate_f}; sleep 0.6; echo STEP1"})])
-        elif step_n <= 4:
-            # Emit large assistant tool calls to force Stage 3 context trimming under tight budget
+        elif step_n <= 5:
+            # Emit large assistant tool calls to force Stage 3 context trimming under COOK_MAX_HISTORY_CHARS=4000
             base.send_openai_tool_call(h, [(f"t{step_n}", "bash", {"command": f"python3 -c 'print(\"P\"*2400)'"})])
         else:
             base.send_openai_text(h, "TRIM_DONE")
@@ -464,7 +483,7 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
                     "COOK_API_URL": url2,
                     "COOK_API_KEY": "k",
                     "COOK_MODEL": "m",
-                    "COOK_CONTEXT_TOKENS": "1400",
+                    "COOK_MAX_HISTORY_CHARS": "4000",
                     "COOK_MAX_TOOL_STEPS": "8",
                 },
             )
@@ -477,7 +496,6 @@ def r2_bet2_anthropic_steer_rollback_and_stage3_pin(cook_bin: Path) -> CheckResu
                 base.push_event(root, {"id": "ev-trim-steer", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "PINNED_STEER_INVARIANT_777", "ts_ms": int(time.time() * 1000) + 5})
                 base.wait_outbox_finals(root, "sim", 1, timeout_s=12.0)
                 last_req = json.dumps(captured_after_trim[-1]) if captured_after_trim else ""
-                # Verify real trim occurred AND PINNED_STEER_INVARIANT_777 survived in the final step request!
                 had_trim = any("trimmed" in json.dumps(b).lower() or "archive" in json.dumps(b).lower() for b in captured_after_trim)
                 stage3_pin_ok = had_trim and ("PINNED_STEER_INVARIANT_777" in last_req)
             finally:

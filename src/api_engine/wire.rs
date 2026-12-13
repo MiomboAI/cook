@@ -27,6 +27,17 @@ use std::time::{Duration, Instant};
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum aggregate `data:` bytes accumulated across a single multi-line SSE event (8 MiB).
 const MAX_SSE_EVENT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum aggregate SSE payload bytes assembled across an entire model step (16 MiB).
+const MAX_SSE_STEP_BYTES: usize = 16 * 1024 * 1024;
+
+/// Exact reversible edit record for an uncommitted live steer appended to `messages`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SteerUndo {
+    /// A brand-new message was pushed onto `messages`.
+    PushedMessage,
+    /// A text block was appended to the existing last `user` message's `content` array (Anthropic).
+    AppendedBlock,
+}
 /// Maximum trailing bytes drained after a terminal marker (`[DONE]` / `message_stop`) to let
 /// `ureq`'s `PoolReturnRead` hit EOF and return the socket to the keep-alive pool.
 const MAX_TRAILING_DRAIN_BYTES: usize = 8 * 1024;
@@ -555,10 +566,18 @@ fn prepare_openai_wire_message(msg: &Value, keep_reasoning: bool) -> Value {
 /// Append a user message in protocol-native format, merging consecutive `user` messages on
 /// Anthropic so strict `user`/`assistant` alternation is never broken (and avoiding empty text
 /// blocks which Anthropic rejects with HTTP 400).
-pub(super) fn push_user_message(protocol: ApiProtocol, messages: &mut Vec<Value>, text: &str) {
+///
+/// Returns exact [`SteerUndo`] so uncommitted live steers can be rolled back losslessly without
+/// ever deleting a merged root prompt or prior `tool_result` blocks.
+pub(super) fn push_user_message(
+    protocol: ApiProtocol,
+    messages: &mut Vec<Value>,
+    text: &str,
+) -> SteerUndo {
     match protocol {
         ApiProtocol::OpenAi => {
             messages.push(json!({ "role": "user", "content": text }));
+            SteerUndo::PushedMessage
         }
         ApiProtocol::Anthropic => {
             let safe_text = if text.is_empty() { "(empty)" } else { text };
@@ -566,7 +585,7 @@ pub(super) fn push_user_message(protocol: ApiProtocol, messages: &mut Vec<Value>
                 if last.get("role").and_then(Value::as_str) == Some("user") {
                     if let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut) {
                         blocks.push(json!({ "type": "text", "text": safe_text }));
-                        return;
+                        return SteerUndo::AppendedBlock;
                     }
                 }
             }
@@ -574,11 +593,13 @@ pub(super) fn push_user_message(protocol: ApiProtocol, messages: &mut Vec<Value>
                 "role": "user",
                 "content": [{ "type": "text", "text": safe_text }],
             }));
+            SteerUndo::PushedMessage
         }
     }
 }
 
 /// Append tool results (including multimodal image attachments and optional steer/note) to `messages`.
+/// Returns `Some(SteerUndo)` if `steer` was appended so it can be rolled back if unapplied.
 pub(super) fn append_tool_results(
     protocol: ApiProtocol,
     messages: &mut Vec<Value>,
@@ -586,7 +607,7 @@ pub(super) fn append_tool_results(
     outputs: Vec<ToolOutput>,
     steer: Option<String>,
     note: Option<String>,
-) {
+) -> Option<SteerUndo> {
     match protocol {
         ApiProtocol::OpenAi => {
             let mut images = Vec::new();
@@ -624,9 +645,11 @@ pub(super) fn append_tool_results(
             } else if let Some(n) = note {
                 messages.push(json!({ "role": "user", "content": n }));
             }
-            if let Some(s) = steer {
+            if let Some(s) = steer.filter(|s| !s.is_empty()) {
                 messages.push(json!({ "role": "user", "content": s }));
+                return Some(SteerUndo::PushedMessage);
             }
+            None
         }
         ApiProtocol::Anthropic => {
             let mut result_blocks: Vec<Value> = calls
@@ -663,23 +686,48 @@ pub(super) fn append_tool_results(
             if let Some(n) = note.filter(|s| !s.is_empty()) {
                 result_blocks.push(json!({ "type": "text", "text": n }));
             }
+            let mut undo = None;
             if let Some(s) = steer.filter(|s| !s.is_empty()) {
                 result_blocks.push(json!({ "type": "text", "text": s }));
+                undo = Some(SteerUndo::AppendedBlock);
             }
             messages.push(json!({
                 "role": "user",
                 "content": result_blocks,
             }));
+            undo
         }
     }
 }
 
 /// Append a steer or harness notice when no tool results are being attached (e.g. at step entry).
-pub(super) fn append_steer_message(protocol: ApiProtocol, messages: &mut Vec<Value>, steer: &str) {
+pub(super) fn append_steer_message(
+    protocol: ApiProtocol,
+    messages: &mut Vec<Value>,
+    steer: &str,
+) -> Option<SteerUndo> {
     if steer.is_empty() {
-        return;
+        return None;
     }
-    push_user_message(protocol, messages, steer);
+    Some(push_user_message(protocol, messages, steer))
+}
+
+/// Roll back uncommitted steer edits in exact reverse order without touching root or prior tool blocks.
+pub(super) fn rollback_steer_edits(messages: &mut Vec<Value>, undo_stack: &mut Vec<SteerUndo>) {
+    while let Some(op) = undo_stack.pop() {
+        match op {
+            SteerUndo::PushedMessage => {
+                messages.pop();
+            }
+            SteerUndo::AppendedBlock => {
+                if let Some(last) = messages.last_mut() {
+                    if let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut) {
+                        blocks.pop();
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Remove a trailing synthetic `[harness] previous step hit max_tokens...` steer message/block
@@ -1023,6 +1071,7 @@ fn read_openai_response(
     // Map tool call stream index -> (id, name, arguments_buf)
     let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut last_tc_idx: Option<usize> = None;
+    let mut step_bytes: usize = 0;
 
     loop {
         if let Some(reason) = abort_check() {
@@ -1031,6 +1080,13 @@ fn read_openai_response(
         let Some(ev) = sse.next_event(abort_check)? else {
             break;
         };
+        step_bytes = step_bytes.saturating_add(ev.data.len());
+        if step_bytes > MAX_SSE_STEP_BYTES {
+            return Err(Error::msg(format!(
+                "OpenAI SSE step payload exceeded {} MiB safety limit",
+                MAX_SSE_STEP_BYTES / (1024 * 1024)
+            )));
+        }
         let data = ev.data.trim();
         if data.is_empty() {
             continue;
@@ -1312,6 +1368,7 @@ fn read_anthropic_response(
     let mut saw_tool = false;
     let mut saw_message_stop = false;
     let mut stop_reason_raw: Option<String> = None;
+    let mut step_bytes: usize = 0;
 
     loop {
         if let Some(reason) = abort_check() {
@@ -1320,6 +1377,13 @@ fn read_anthropic_response(
         let Some(frame) = sse.next_event(abort_check)? else {
             break;
         };
+        step_bytes = step_bytes.saturating_add(frame.data.len());
+        if step_bytes > MAX_SSE_STEP_BYTES {
+            return Err(Error::msg(format!(
+                "Anthropic SSE step payload exceeded {} MiB safety limit",
+                MAX_SSE_STEP_BYTES / (1024 * 1024)
+            )));
+        }
         let data = frame.data.trim();
         if data.is_empty() {
             continue;

@@ -166,11 +166,11 @@ fn dispatch(layout: &Layout, args: &[String]) -> Result<ExitCode> {
 
 fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
     let raw_proto = args
-        .first()
+        .iter()
         .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
+        .find(|s| !s.trim().is_empty() && !s.starts_with('-'))
         .map(str::to_string)
-        .or_else(|| std::env::var("COOK_ENGINE").ok())
+        .or_else(|| layout.resolve_env(&["COOK_ENGINE"]))
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
@@ -179,7 +179,7 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         "anthropic" => ApiProtocol::Anthropic,
         other => {
             return Err(Error::invalid_input(format!(
-                "usage: cook turn <openai|anthropic> (got {other:?})"
+                "usage: cook turn [openai|anthropic] [--json] (got {other:?})"
             )));
         }
     };
@@ -246,6 +246,8 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         "{}",
         serde_json::to_string(&json!({
             "response": result.response,
+            "text": result.response,
+            "outcome": result.outcome.as_str(),
             "session_id": result.session_id,
             "served_model": result.served_model,
             "usage": result.usage,

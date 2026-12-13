@@ -522,8 +522,8 @@ def main() -> None:
                     if not pushed and status_tok is not None:
                         status_mgr.on_inbound_aborted(norm["addr"], status_tok)
         except Exception as exc:
-            print(f"slack: inbound processing failed: {exc}", file=sys.stderr, flush=True)
-        finally:
+            print(f"slack: inbound processing failed (preserving raw spool {spool_path}): {exc}", file=sys.stderr, flush=True)
+        else:
             if spool_path is not None:
                 spool_path.unlink(missing_ok=True)
 

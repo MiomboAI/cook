@@ -131,6 +131,8 @@ def main() -> int:
                     stream_id = out.get("stream_id")
                     draft_key = str(stream_id) if isinstance(stream_id, str) and stream_id else addr
                     if not text:
+                        if not is_partial and draft_key in live_drafts:
+                            live_drafts.pop(draft_key, None)
                         path.unlink(missing_ok=True)
                         continue
                     try:
@@ -143,7 +145,7 @@ def main() -> int:
                             if draft is None:
                                 res = _call_out(
                                     "post",
-                                    {"channel": channel, "thread_id": thread_id, "sender": cfg["name"], "text": text, "hop": hop},
+                                    {"channel": channel, "thread_id": thread_id, "sender": cfg["name"], "text": text, "hop": hop, "draft": True},
                                 )
                                 live_drafts[draft_key] = (int(res["id"]), now_m, text)
                                 if len(live_drafts) > 256:
@@ -151,19 +153,18 @@ def main() -> int:
                             else:
                                 mid, last_m, last_txt = draft
                                 if text != last_txt and (now_m - last_m) >= STREAM_EDIT_THROTTLE_SECS:
-                                    _call_out("edit", {"id": mid, "sender": cfg["name"], "text": text})
+                                    _call_out("edit", {"id": mid, "sender": cfg["name"], "text": text, "draft": True})
                                     live_drafts[draft_key] = (mid, now_m, text)
                             path.unlink(missing_ok=True)
                         else:
                             if draft is not None:
-                                mid, _, last_txt = draft
-                                if text != last_txt:
-                                    _call_out("edit", {"id": mid, "sender": cfg["name"], "text": text})
+                                mid, _, _last_txt = draft
+                                _call_out("edit", {"id": mid, "sender": cfg["name"], "text": text, "draft": False})
                                 live_drafts.pop(draft_key, None)
                             else:
                                 _call_out(
                                     "post",
-                                    {"channel": channel, "thread_id": thread_id, "sender": cfg["name"], "text": text, "hop": hop},
+                                    {"channel": channel, "thread_id": thread_id, "sender": cfg["name"], "text": text, "hop": hop, "draft": False},
                                 )
                             path.unlink(missing_ok=True)
                     except ValueError as exc:
@@ -189,18 +190,23 @@ def main() -> int:
     )
 
     # Main thread: zero-polling push inbound stream -> state/inbox/
+    delivered_ids: set[int] = set()
     try:
         for ev_type, msg in in_client.subscribe(
             last_id,
             stop_ev,
-            include_edits=False,
+            include_edits=True,
             abort_hooks=abort_hooks,
         ):
             if stop_ev.is_set():
                 break
-            if ev_type != "message":
+            if ev_type not in ("message", "edit"):
+                continue
+            if msg.get("draft"):
                 continue
             mid = int(msg.get("id") or 0)
+            if mid > 0 and mid in delivered_ids:
+                continue
             event = route_inbound(cfg, msg)
             if event is not None:
                 hop = int(event.pop("_board_hop", 0))
@@ -210,8 +216,12 @@ def main() -> int:
                     if len(addr_next_hop) > 1024:
                         addr_next_hop.pop(next(iter(addr_next_hop)))
                 push_inbox(root, event)
+            if mid > 0:
+                delivered_ids.add(mid)
+                if len(delivered_ids) > 4096:
+                    delivered_ids.clear()
             # Persist cursor AFTER inbox push so a crash never drops an inbound message.
-            if mid > last_id:
+            if ev_type == "message" and mid > last_id:
                 last_id = mid
                 atomic_write_json(cursor_path, {"last_id": last_id})
     finally:

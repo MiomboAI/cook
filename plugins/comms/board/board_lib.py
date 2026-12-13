@@ -199,6 +199,8 @@ def classify_sender(cfg: dict[str, Any], sender: str) -> str | None:
 
 def route_inbound(cfg: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any] | None:
     """Decide whether `msg` should wake this agent; returns normalized inbox Event dict or None (0 tokens)."""
+    if msg.get("draft"):
+        return None
     me = cfg["name"]
     sender = str(msg.get("sender") or "").strip().lower()
     if not sender or sender == me:
@@ -299,7 +301,7 @@ class LocalBoardStore:
                     }
                     if names == {"messages", "peers"}:
                         cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
-                        if "updated_ms" in cols:
+                        if "updated_ms" in cols and "draft" in cols:
                             return
             except sqlite3.OperationalError:
                 pass
@@ -318,7 +320,8 @@ class LocalBoardStore:
                             text       TEXT    NOT NULL,
                             hop        INTEGER NOT NULL DEFAULT 0,
                             ts_ms      INTEGER NOT NULL,
-                            updated_ms INTEGER NOT NULL DEFAULT 0
+                            updated_ms INTEGER NOT NULL DEFAULT 0,
+                            draft      INTEGER NOT NULL DEFAULT 0
                         );
                         CREATE INDEX IF NOT EXISTS idx_messages_chan_id ON messages(channel, id);
                         CREATE TABLE IF NOT EXISTS peers (
@@ -333,6 +336,8 @@ class LocalBoardStore:
                     cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
                     if "updated_ms" not in cols:
                         conn.execute("ALTER TABLE messages ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0")
+                    if "draft" not in cols:
+                        conn.execute("ALTER TABLE messages ADD COLUMN draft INTEGER NOT NULL DEFAULT 0")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_updated ON messages(updated_ms)")
                 break
             except sqlite3.OperationalError as exc:
@@ -374,11 +379,16 @@ class LocalBoardStore:
         where = " AND ".join(clauses)
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                f"SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms "
+                f"SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms, draft "
                 f"FROM messages WHERE {where} ORDER BY updated_ms ASC LIMIT ?",
                 [*args, max(1, min(200, int(limit)))],
             ).fetchall()
-        return [dict(r) for r in rows]
+        out_rows = []
+        for r in rows:
+            d = dict(r)
+            d["draft"] = bool(d.get("draft"))
+            out_rows.append(d)
+        return out_rows
 
     def dispatch(self, op: str, params: dict[str, Any], auth_sender: str | None = None) -> dict[str, Any]:
         if op == "post":
@@ -391,13 +401,14 @@ class LocalBoardStore:
                 raise ValueError("message text must not be empty")
             thread_id = int(params["thread_id"]) if params.get("thread_id") is not None else None
             hop = max(0, int(params.get("hop") or 0))
+            draft = bool(params.get("draft", False))
             ts = now_ms()
             with closing(self._connect()) as conn:
                 with conn:
                     cur = conn.execute(
-                        "INSERT INTO messages(channel, thread_id, sender, text, hop, ts_ms, updated_ms) "
-                        "VALUES (?, ?, ?, ?, ?, ?, 0)",
-                        (channel, thread_id, sender, text, hop, ts),
+                        "INSERT INTO messages(channel, thread_id, sender, text, hop, ts_ms, updated_ms, draft) "
+                        "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                        (channel, thread_id, sender, text, hop, ts, 1 if draft else 0),
                     )
                     msg_id = int(cur.lastrowid or 0)
             msg = {
@@ -409,6 +420,7 @@ class LocalBoardStore:
                 "hop": hop,
                 "ts_ms": ts,
                 "updated_ms": 0,
+                "draft": draft,
             }
             self._emit("message", msg)
             return msg
@@ -421,12 +433,13 @@ class LocalBoardStore:
             text = str(params.get("text") or "").strip()
             if not text:
                 raise ValueError("edited text must not be empty")
+            draft_param = params.get("draft")
             with closing(self._connect()) as conn:
                 conn.isolation_level = None
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     row = conn.execute(
-                        "SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms "
+                        "SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms, draft "
                         "FROM messages WHERE id = ?",
                         (msg_id,),
                     ).fetchone()
@@ -434,11 +447,12 @@ class LocalBoardStore:
                         raise ValueError(f"message #{msg_id} not found")
                     if str(row["sender"]).lower() != sender:
                         raise PermissionError(f"sender {sender!r} cannot edit message #{msg_id} owned by {row['sender']!r}")
+                    new_draft = bool(row["draft"]) if draft_param is None else bool(draft_param)
                     max_upd_row = conn.execute("SELECT COALESCE(MAX(updated_ms), 0) AS m FROM messages").fetchone()
                     upd = max(now_ms(), int(max_upd_row["m"]) + 1)
                     conn.execute(
-                        "UPDATE messages SET text = ?, updated_ms = ? WHERE id = ?",
-                        (text, upd, msg_id),
+                        "UPDATE messages SET text = ?, updated_ms = ?, draft = ? WHERE id = ?",
+                        (text, upd, 1 if new_draft else 0, msg_id),
                     )
                     conn.execute("COMMIT")
                 except Exception:
@@ -453,6 +467,7 @@ class LocalBoardStore:
                 "hop": int(row["hop"]),
                 "ts_ms": int(row["ts_ms"]),
                 "updated_ms": upd,
+                "draft": new_draft,
             }
             self._emit("edit", msg)
             return msg
@@ -475,7 +490,7 @@ class LocalBoardStore:
             with closing(self._connect()) as conn:
                 if after_id > 0:
                     rows = conn.execute(
-                        f"SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms "
+                        f"SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms, draft "
                         f"FROM messages WHERE {where} ORDER BY id ASC LIMIT ?",
                         [*args, limit],
                     ).fetchall()
@@ -483,7 +498,7 @@ class LocalBoardStore:
                     rows = list(
                         reversed(
                             conn.execute(
-                                f"SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms "
+                                f"SELECT id, channel, thread_id, sender, text, hop, ts_ms, updated_ms, draft "
                                 f"FROM messages WHERE {where} ORDER BY id DESC LIMIT ?",
                                 [*args, limit],
                             ).fetchall()
@@ -492,7 +507,11 @@ class LocalBoardStore:
                 tip_row = conn.execute(
                     "SELECT COALESCE(MAX(id), 0) AS tip, COALESCE(MAX(updated_ms), 0) AS tip_upd FROM messages"
                 ).fetchone()
-            msgs = [dict(r) for r in rows]
+            msgs = []
+            for r in rows:
+                d = dict(r)
+                d["draft"] = bool(d.get("draft"))
+                msgs.append(d)
             return {
                 "messages": msgs,
                 "last_id": msgs[-1]["id"] if msgs else after_id,

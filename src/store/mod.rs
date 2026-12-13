@@ -17,7 +17,7 @@ pub use self::fs::{
     write_json_atomic_ephemeral, write_json_compact_atomic, write_private_atomic,
     write_private_atomic_ephemeral, COOK_ENV_FRESH_VAR,
 };
-pub use self::os::{host_name, is_pid_alive, signal_pgid, signal_pid, DirWatcher};
+pub use self::os::{host_name, is_pid_alive, signal_pgid, signal_pid, DirWatcher, FileLock};
 pub use self::plugins::{
     discover_plugins, discover_tool_plugins, find_plugin, find_tool_plugin, PluginInfo, PluginKind,
 };
@@ -331,6 +331,12 @@ pub struct Outbound {
     /// Optional structured live task/plan progress snapshot for comms plugins with native cards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<TurnProgress>,
+    /// Optional causal inbound [`Event::id`] that triggered this outbound message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+    /// Optional terminal turn disposition (`reply`, `silent`, `cancelled`, `failed`, `incomplete`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<String>,
 }
 
 /// Metadata recorded by `cook ctl promote` so Layer 0 knows where to send rollback reports
@@ -346,6 +352,9 @@ pub struct PromoteMeta {
     /// `true` while this promotion has not yet survived `min_uptime`; cleared once verified healthy.
     #[serde(default)]
     pub pending_verify: bool,
+    /// Optional post-reload continuation note delivered only after the promoted binary is verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_note: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +578,18 @@ impl Layout {
         self.root.join("workspace")
     }
 
+    /// Exclusive kernel ownership lock file (`run/kernel.lock`).
+    #[must_use]
+    pub fn kernel_lock_path(&self) -> PathBuf {
+        self.run_dir().join("kernel.lock")
+    }
+
+    /// Durable prepared-reply staging directory (`state/prepared/`).
+    #[must_use]
+    pub fn prepared_dir(&self) -> PathBuf {
+        self.root.join("state").join("prepared")
+    }
+
     /// Last promotion metadata (`state/last-promote.json`).
     #[must_use]
     pub fn promote_meta_path(&self) -> PathBuf {
@@ -690,6 +711,7 @@ impl Layout {
             self.threads_dir(),
             self.sessions_dir(),
             self.timers_dir(),
+            self.prepared_dir(),
             self.memory_dir(),
             self.workspace_dir(),
         ] {
@@ -846,6 +868,7 @@ mod tests {
                 kind: EventKind::Message,
                 sender: "u",
                 trust: None,
+                event_id: None,
                 session_id: None,
                 model: None,
                 text: &payload,
@@ -863,6 +886,7 @@ mod tests {
                 kind: EventKind::Message,
                 sender: "agent",
                 trust: None,
+                event_id: None,
                 session_id: None,
                 model: Some("test"),
                 text: "done",

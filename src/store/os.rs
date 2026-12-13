@@ -3,9 +3,72 @@
 //! Keeps all `unsafe` OS calls encapsulated in one audited module so the rest of the crate
 //! remains 100% safe Rust with zero external runtime dependencies.
 
+use crate::error::{Error, Result};
+use std::fs::{File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::time::Duration;
+
+/// Exclusive OS-backed advisory file lock (`flock(2)`), released automatically on drop.
+#[derive(Debug)]
+pub struct FileLock {
+    _file: File,
+}
+
+impl FileLock {
+    /// Attempt to acquire an exclusive non-blocking lock on `path`.
+    /// Returns an error if another live process already holds the lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lock file cannot be opened or is already held.
+    pub fn try_acquire(path: &Path) -> Result<Self> {
+        Self::lock_impl(path, true)
+    }
+
+    /// Acquire an exclusive blocking lock on `path` (held briefly around metadata swaps).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lock file cannot be opened or locked.
+    pub fn acquire(path: &Path) -> Result<Self> {
+        Self::lock_impl(path, false)
+    }
+
+    fn lock_impl(path: &Path, non_blocking: bool) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            crate::store::fs::create_private_dirs(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|err| Error::io(format!("opening lock {}", path.display()), err))?;
+        let flags = if non_blocking {
+            libc::LOCK_EX | libc::LOCK_NB
+        } else {
+            libc::LOCK_EX
+        };
+        // SAFETY: `file.as_raw_fd()` is a valid open descriptor owned by `file`.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), flags) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if non_blocking && err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                return Err(Error::msg(format!(
+                    "instance lock {} is already held by another process",
+                    path.display()
+                )));
+            }
+            return Err(Error::io(format!("locking {}", path.display()), err));
+        }
+        Ok(Self { _file: file })
+    }
+}
 
 /// Check whether `pid` currently refers to a live process (`kill(pid, 0)`).
 #[must_use]

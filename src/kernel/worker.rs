@@ -8,10 +8,11 @@ use super::reply::{
 use super::usage::merge_thread_usage;
 use crate::engine::{Engine, InterruptMask, ProgressCallback, TurnInterrupt, TurnRequest};
 use crate::store::{
-    create_private_dirs, iso_utc, next_id, now_ms, write_json_atomic_ephemeral,
-    write_private_atomic, Address, Event, EventKind, EventLog, InboxSpool, Layout, LogDirection,
-    NewMemoryEntry, Outbound, OutboxSpool, SpooledEvent, TaskStatus, ThreadRecord, ThreadStore,
-    TimerStore, TrustTier, TurnProgress, EXPLICIT_RESET_REPLY,
+    create_private_dirs, fnv1a_hex, iso_utc, next_id, now_ms, write_json_atomic,
+    write_json_atomic_ephemeral, write_private_atomic, Address, Event, EventKind, EventLog,
+    InboxSpool, Layout, LogDirection, NewMemoryEntry, Outbound, OutboxSpool, SpooledEvent,
+    TaskStatus, ThreadRecord, ThreadStore, TimerStore, TrustTier, TurnProgress,
+    EXPLICIT_RESET_REPLY,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -294,7 +295,7 @@ impl KernelCore {
                 }
             };
             let event = Event::signal(
-                next_id("wake"),
+                format!("timer-{}-{}", entry.id, entry.fire_at_ms),
                 entry.addr.clone(),
                 "timer",
                 format!("Wake-up: {}", entry.prompt),
@@ -390,10 +391,20 @@ impl KernelCore {
                     }
                 } else {
                     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.process_one(&spooled, turn_started_ms, attempt);
+                        self.process_one(&spooled, turn_started_ms, attempt)
                     }));
                     match res {
-                        Ok(()) => self.inbox.complete(&spooled.path),
+                        Ok(true) => self.inbox.complete(&spooled.path),
+                        Ok(false) => {
+                            // Prepared reply is durable on disk; keep inbox file intact without
+                            // deleting or busy-quarantining so restart/recovery delivers once.
+                            {
+                                let mut guard = self.state.lock().expect("queue lock poisoned");
+                                guard.running.remove(&addr);
+                            }
+                            self.write_active_snapshot();
+                            continue;
+                        }
                         Err(payload) => {
                             let panic_msg = payload
                                 .downcast_ref::<&str>()
@@ -424,6 +435,22 @@ impl KernelCore {
                     let mut guard = self.state.lock().expect("queue lock poisoned");
                     guard.running.remove(&addr);
                     guard.in_flight_files.remove(&spooled.path);
+                    // Fair rotation under saturation: yield slot round-robin at turn boundary if
+                    // another address is waiting so a busy address never starves peers.
+                    if guard.accepting
+                        && guard.active.len() >= self.max_concurrent
+                        && !guard.waiting.is_empty()
+                        && guard.queues.get(&addr).is_some_and(|q| !q.is_empty())
+                    {
+                        if let Some(next_addr) = guard.waiting.pop_front() {
+                            if guard.queues.get(&next_addr).is_some_and(|q| !q.is_empty()) {
+                                guard.active.remove(&addr);
+                                guard.waiting.push_back(addr);
+                                guard.active.insert(next_addr.clone());
+                                addr = next_addr;
+                            }
+                        }
+                    }
                 }
                 self.write_active_snapshot();
             }
@@ -485,6 +512,7 @@ impl KernelCore {
             kind: ev.kind,
             sender: &ev.sender,
             trust: ev.trust,
+            event_id: Some(ev.id.as_str()),
             session_id,
             model: None,
             text: &ev.text,
@@ -504,8 +532,41 @@ impl KernelCore {
         )))
     }
 
-    fn process_one(self: &Arc<Self>, spooled: &SpooledEvent, turn_started_ms: u64, attempt: u32) {
+    fn prepared_reply_path(&self, event_id: &str) -> PathBuf {
+        self.layout
+            .prepared_dir()
+            .join(format!("{}.json", fnv1a_hex(event_id)))
+    }
+
+    fn try_replay_prepared(&self, event: &Event) -> Option<bool> {
+        let path = self.prepared_reply_path(&event.id);
+        let raw = fs::read_to_string(&path).ok()?;
+        let out: Outbound = serde_json::from_str(&raw).ok()?;
+        match self.outbox.push(&out) {
+            Ok(_) => {
+                let _ = fs::remove_file(&path);
+                Some(true)
+            }
+            Err(err) => {
+                eprintln!(
+                    "kernel: replay of prepared reply for {} failed: {err}",
+                    event.addr
+                );
+                Some(false)
+            }
+        }
+    }
+
+    fn process_one(
+        self: &Arc<Self>,
+        spooled: &SpooledEvent,
+        turn_started_ms: u64,
+        attempt: u32,
+    ) -> bool {
         let event = &spooled.event;
+        if let Some(delivered) = self.try_replay_prepared(event) {
+            return delivered;
+        }
         let existing = match self.threads.load(&event.addr) {
             Ok(rec) => rec,
             Err(err) => {
@@ -552,6 +613,7 @@ impl KernelCore {
             kind: event.kind,
             sender: &event.sender,
             trust: event.trust,
+            event_id: Some(event.id.as_str()),
             session_id,
             model: None,
             text: &event.text,
@@ -564,8 +626,7 @@ impl KernelCore {
             }
         };
         if event.kind == EventKind::Message && !event.ambient && is_reset_command(&event.text) {
-            self.handle_reset_command(event, session_id);
-            return;
+            return self.handle_reset_command(event, session_id);
         }
         let prompt_need = if session_id.is_none()
             || session_id.is_some_and(|sid| self.engine.session_needs_system(sid))
@@ -648,6 +709,8 @@ impl KernelCore {
                 partial: true,
                 recipient_id: event.sender_id.clone(),
                 progress: progress_snap,
+                in_reply_to: Some(event.id.clone()),
+                disposition: None,
             });
         };
         let progress_cb = |progress: &TurnProgress| {
@@ -684,6 +747,8 @@ impl KernelCore {
                     partial: true,
                     recipient_id: event.sender_id.clone(),
                     progress: Some(progress.clone()),
+                    in_reply_to: Some(event.id.clone()),
+                    disposition: None,
                 });
             }
         };
@@ -950,7 +1015,7 @@ impl KernelCore {
                         // Commit prompt_hash only after a successful primary turn so failed turns never hide edits.
                         prompt_hash: saved_prompt_hash,
                     };
-                    if let Err(err) = self.threads.save(&record) {
+                    if let Err(err) = self.threads.save_if_revision(&record, saved_rev) {
                         eprintln!("kernel: failed saving thread {}: {err}", event.addr);
                     }
                     (record.session_id, record.last_model)
@@ -961,6 +1026,7 @@ impl KernelCore {
                     kind: event.kind,
                     sender: "agent",
                     trust: None,
+                    event_id: Some(event.id.as_str()),
                     session_id: logged_sid.as_deref(),
                     model: logged_model.as_deref(),
                     text: &turn.response,
@@ -977,13 +1043,14 @@ impl KernelCore {
                     if (event.kind == EventKind::Message && !event.ambient)
                         || used_stream_id.is_some()
                     {
-                        self.deliver_failure_notice(
+                        return self.deliver_failure_notice(
                             event,
                             trimmed_reply,
                             used_stream_id,
                             final_progress,
                         );
                     }
+                    true
                 } else {
                     if let Some(ref mut prog) = final_progress {
                         prog.finalize(TaskStatus::Complete);
@@ -991,7 +1058,7 @@ impl KernelCore {
                     if !is_silence_reply(trimmed_reply) {
                         self.clear_failure_notice(&event.addr);
                     }
-                    self.deliver_reply(event, &turn.response, used_stream_id, final_progress);
+                    self.deliver_reply(event, &turn.response, used_stream_id, final_progress)
                 }
             }
             Err(err) => {
@@ -1016,8 +1083,14 @@ impl KernelCore {
                 }
                 if (event.kind == EventKind::Message && !event.ambient) || used_stream_id.is_some()
                 {
-                    self.deliver_failure_notice(event, &failure, used_stream_id, final_progress);
+                    return self.deliver_failure_notice(
+                        event,
+                        &failure,
+                        used_stream_id,
+                        final_progress,
+                    );
                 }
+                true
             }
         }
     }
@@ -1035,6 +1108,7 @@ impl KernelCore {
             kind: event.kind,
             sender: "agent",
             trust: None,
+            event_id: Some(event.id.as_str()),
             session_id,
             model,
             text,
@@ -1044,15 +1118,14 @@ impl KernelCore {
         }
     }
 
-    fn handle_reset_command(&self, event: &Event, session_id: Option<&str>) {
+    fn handle_reset_command(&self, event: &Event, session_id: Option<&str>) -> bool {
         if !is_authorized_control_sender(event) {
             if event.from_bot {
-                return;
+                return true;
             }
             let msg = "Only an owner or lead can reset this conversation.";
             self.log_outbound(event, session_id, None, msg);
-            self.deliver_reply(event, msg, None, None);
-            return;
+            return self.deliver_reply(event, msg, None, None);
         }
         let msg = match self.threads.reset_session(&event.addr) {
             Ok(_) => EXPLICIT_RESET_REPLY.to_string(),
@@ -1062,7 +1135,7 @@ impl KernelCore {
             }
         };
         self.log_outbound(event, session_id, None, &msg);
-        self.deliver_reply(event, &msg, None, None);
+        self.deliver_reply(event, &msg, None, None)
     }
 
     fn apply_heartbeat_overrides(
@@ -1233,11 +1306,12 @@ impl KernelCore {
         text: &str,
         stream_id: Option<String>,
         progress: Option<TurnProgress>,
-    ) {
+    ) -> bool {
+        let mut cooldown_sig: Option<String> = None;
         if stream_id.is_none() {
             let sig = failure_notice_signature(text);
             let now = Instant::now();
-            let mut notices = self
+            let notices = self
                 .last_failure_notice
                 .lock()
                 .expect("failure notice lock poisoned");
@@ -1247,15 +1321,26 @@ impl KernelCore {
                         "kernel: suppressing duplicate failure notice ({sig}) on {}",
                         event.addr
                     );
-                    return;
+                    return true;
                 }
             }
-            if notices.len() >= MAX_TRACKED_FAILURE_NOTICES {
-                notices.retain(|_, (_, at)| now.duration_since(*at) < FAILURE_NOTICE_COOLDOWN);
-            }
-            notices.insert(event.addr.clone(), (sig, now));
+            cooldown_sig = Some(sig);
         }
-        self.deliver_reply(event, text, stream_id, progress);
+        let delivered = self.deliver_with_disposition(event, text, stream_id, progress, "failed");
+        if delivered {
+            if let Some(sig) = cooldown_sig {
+                let now = Instant::now();
+                let mut notices = self
+                    .last_failure_notice
+                    .lock()
+                    .expect("failure notice lock poisoned");
+                if notices.len() >= MAX_TRACKED_FAILURE_NOTICES {
+                    notices.retain(|_, (_, at)| now.duration_since(*at) < FAILURE_NOTICE_COOLDOWN);
+                }
+                notices.insert(event.addr.clone(), (sig, now));
+            }
+        }
+        delivered
     }
 
     fn deliver_reply(
@@ -1264,7 +1349,18 @@ impl KernelCore {
         raw_reply: &str,
         stream_id: Option<String>,
         progress: Option<TurnProgress>,
-    ) {
+    ) -> bool {
+        self.deliver_with_disposition(event, raw_reply, stream_id, progress, "reply")
+    }
+
+    fn deliver_with_disposition(
+        &self,
+        event: &Event,
+        raw_reply: &str,
+        stream_id: Option<String>,
+        progress: Option<TurnProgress>,
+        disposition: &str,
+    ) -> bool {
         let visible = strip_think_blocks(raw_reply);
         let trimmed = visible.trim();
         if is_silence_reply(trimmed) {
@@ -1280,9 +1376,11 @@ impl KernelCore {
                     partial: false,
                     recipient_id: event.sender_id.clone(),
                     progress: None,
+                    in_reply_to: Some(event.id.clone()),
+                    disposition: Some("silent".to_string()),
                 });
             }
-            return;
+            return true;
         }
         if event.addr.is_system() {
             let path = self.threads.last_reply_path(&event.addr);
@@ -1291,8 +1389,9 @@ impl KernelCore {
                     "kernel: failed writing system reply {}: {err}",
                     path.display()
                 );
+                return false;
             }
-            return;
+            return true;
         }
         let out = Outbound {
             id: next_id("out"),
@@ -1304,12 +1403,24 @@ impl KernelCore {
             partial: false,
             recipient_id: event.sender_id.clone(),
             progress,
+            in_reply_to: Some(event.id.clone()),
+            disposition: Some(disposition.to_string()),
         };
-        if let Err(err) = self.outbox.push(&out) {
-            eprintln!(
-                "kernel: failed writing outbox reply for {}: {err}",
-                event.addr
-            );
+        let prep_path = self.prepared_reply_path(&event.id);
+        let _ = write_json_atomic(&prep_path, &out);
+        match self.outbox.push(&out) {
+            Ok(_) => {
+                let _ = fs::remove_file(&prep_path);
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "kernel: failed writing outbox reply for {} (prepared reply saved at {}): {err}",
+                    event.addr,
+                    prep_path.display()
+                );
+                false
+            }
         }
     }
 

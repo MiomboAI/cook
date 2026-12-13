@@ -143,28 +143,20 @@ pub fn promote_binary(
     }
     replace_symlink_atomic(&layout.current_bin(), &release_path)?;
 
+    let note_clean = continuation_note
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string);
     write_json_atomic(
         &layout.promote_meta_path(),
         &PromoteMeta {
-            notify_addr: notify_addr.clone(),
+            notify_addr,
             release_path: release_path.display().to_string(),
             promoted_ms: ts,
             pending_verify: true,
+            continuation_note: note_clean,
         },
     )?;
-
-    if let Some(note) = continuation_note.map(str::trim).filter(|n| !n.is_empty()) {
-        InboxSpool::new(layout.inbox_dir()).push(&Event::signal(
-            next_id("promote"),
-            notify_addr,
-            "promote",
-            format!(
-                "Post-reload continuation (release {}):\n{note}",
-                release_path.display()
-            ),
-            now_ms(),
-        ))?;
-    }
 
     Ok(PromoteOutcome {
         release_path,
@@ -428,8 +420,21 @@ fn mark_promotion_verified(layout: &Layout, active_bin: &Path) {
         return;
     };
     if meta.pending_verify && Path::new(&meta.release_path) == active_bin {
+        let pending_note = meta.continuation_note.take();
         meta.pending_verify = false;
         let _ = write_json_atomic(&path, &meta);
+        if let Some(note) = pending_note.filter(|n| !n.trim().is_empty()) {
+            let _ = InboxSpool::new(layout.inbox_dir()).push(&Event::signal(
+                next_id("promote"),
+                meta.notify_addr.clone(),
+                "promote",
+                format!(
+                    "Post-reload continuation (release {}):\n{note}",
+                    meta.release_path
+                ),
+                now_ms(),
+            ));
+        }
     }
 }
 

@@ -838,6 +838,7 @@ mod tests {
                 kind: EventKind::Message,
                 sender: "u",
                 trust: None,
+                event_id: None,
                 session_id: None,
                 model: None,
                 text: &format!("msg-{i}-{filler}"),

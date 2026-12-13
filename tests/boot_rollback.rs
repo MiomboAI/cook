@@ -601,6 +601,21 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
         String::from_utf8_lossy(&good.stderr)
     );
 
+    // 2b. Even when invoked inside a live kernel whose inherited process env still holds the
+    //     stale pre-reload `MYCLI_BIN`, `krill ctl check` MUST honor the repaired on-disk `.env`!
+    let good_under_stale_env = Command::new(&bin)
+        .args(["ctl", "check"])
+        .env("KRILL_ROOT", layout.root())
+        .env("KRILL_ENGINE", "mycli")
+        .env("MYCLI_BIN", "/nonexistent/stale/pre-reload-env")
+        .output()
+        .expect("ctl check under stale inherited env");
+    assert!(
+        good_under_stale_env.status.success(),
+        "ctl check must validate repaired on-disk .env over stale inherited process env, stderr={}",
+        String::from_utf8_lossy(&good_under_stale_env.stderr)
+    );
+
     // 3. Standalone `krill kernel --mock` survives `krill ctl reload` via in-place re-exec!
     let mut k_child = Command::new(&bin)
         .args(["kernel", "--mock"])

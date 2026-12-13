@@ -720,7 +720,7 @@ fn validate_configured_engine_binaries(
     errors: &mut Vec<Value>,
 ) {
     for env_key in ["KRILL_ENGINE", "KRILL_FALLBACK_ENGINE"] {
-        let Some(eng_name) = layout.resolve_env(&[env_key]) else {
+        let Some(eng_name) = layout.resolve_env_prefer_file(&[env_key]) else {
             continue;
         };
         let eng_low = eng_name.trim().to_ascii_lowercase();
@@ -735,15 +735,18 @@ fn validate_configured_engine_binaries(
         };
         let prefix = plugin.name.to_ascii_uppercase().replace('-', "_");
         let bin_env = format!("{prefix}_BIN");
-        let Some(binary) = layout.resolve_env(&[bin_env.as_str()]).or_else(|| {
-            plugin
-                .manifest
-                .get("binary")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        }) else {
+        let Some(binary) = layout
+            .resolve_env_prefer_file(&[bin_env.as_str()])
+            .or_else(|| {
+                plugin
+                    .manifest
+                    .get("binary")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+        else {
             continue;
         };
         if !binary_is_executable(&binary) {

@@ -622,6 +622,32 @@ impl Layout {
         None
     }
 
+    /// Resolve the first non-empty trimmed value preferring on-disk `<KRILL_ROOT>/.env` over
+    /// inherited process env (used by pre-reload config validators like `krill ctl check` so
+    /// edits to `.env` take effect immediately even when invoked from inside a running kernel
+    /// whose process env still holds pre-reload values). An explicit empty assignment (`KEY=`)
+    /// in `.env` clears that key instead of falling back to stale process env.
+    #[must_use]
+    pub fn resolve_env_prefer_file(&self, keys: &[&str]) -> Option<String> {
+        let dotenv = parse_env_file(&self.env_path());
+        for key in keys {
+            if let Some(val) = dotenv.get(*key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+                continue;
+            }
+            if let Ok(val) = std::env::var(key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        None
+    }
+
     /// Resolve the active working directory (`KRILL_WORKDIR` in process env or `.env`, falling back to `<KRILL_ROOT>/workspace`).
     #[must_use]
     pub fn resolve_workdir(&self) -> PathBuf {

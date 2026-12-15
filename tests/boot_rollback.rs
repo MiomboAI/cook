@@ -227,7 +227,27 @@ fn ctl_check_and_promote_catch_broken_python_plugin_and_invalid_mcp_json() {
         "structural ctl check should allow provisioning before COOK_ENGINE is set"
     );
 
-    fs::write(layout.env_path(), "COOK_ENGINE=mock\n").expect("write mock .env");
+    // Command-only without COOK_ENGINE and COOK_ENGINE=mock must both fail preflight (matching kernel boot).
+    for bad_env in ["COOK_COMMAND=true\n", "COOK_ENGINE=mock\n"] {
+        fs::write(layout.env_path(), bad_env).expect("write bad .env");
+        let bad_chk = Command::new(&bin)
+            .args(["ctl", "check", "--skip-plugins"])
+            .env("COOK_ROOT", layout.root())
+            .env_remove("COOK_ENGINE")
+            .env_remove("COOK_COMMAND")
+            .output()
+            .expect("bad ctl check");
+        assert!(
+            !bad_chk.status.success(),
+            "expected ctl check to reject {bad_env:?} matching kernel boot"
+        );
+    }
+
+    fs::write(
+        layout.env_path(),
+        "COOK_ENGINE=command\nCOOK_COMMAND=true\n",
+    )
+    .expect("write command .env");
 
     // 1. Healthy workspace passes `cook ctl check`.
     let ok_out = Command::new(&bin)

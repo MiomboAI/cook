@@ -64,7 +64,7 @@ def load_board_cursor(path: Path) -> dict[str, Any] | None:
         consumed = [int(x) for x in consumed_raw if isinstance(x, int) and x > 0][-CONSUMED_RING_CAP:] if isinstance(consumed_raw, list) else []
         return {
             "last_id": int(raw.get("last_id", 0)),
-            "last_edit_ms": int(raw.get("last_edit_ms", 0)),
+            "last_edit_ms": int(raw["last_edit_ms"]) if "last_edit_ms" in raw else None,
             "consumed_ids": consumed,
         }
     except Exception:
@@ -124,7 +124,10 @@ def main() -> int:
                 res_tip = in_client.call("read", {"limit": 1})
                 last_id = int(res_tip.get("tip_id") or 0)
                 msgs_tip = res_tip.get("messages") or []
-                last_edit_ms = max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
+                last_edit_ms = int(
+                    res_tip.get("tip_updated_ms")
+                    or max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
+                )
             except Exception:
                 last_id = 0
                 last_edit_ms = 0
@@ -132,8 +135,22 @@ def main() -> int:
         save_board_cursor(cursor_path, last_id=last_id, last_edit_ms=last_edit_ms, consumed_ids=consumed_order)
     else:
         last_id = saved_cursor["last_id"]
-        last_edit_ms = saved_cursor["last_edit_ms"]
         consumed_order = collections.deque(saved_cursor["consumed_ids"], maxlen=CONSUMED_RING_CAP)
+        if saved_cursor["last_edit_ms"] is None:
+            # Upgrading a legacy cursor lacking `last_edit_ms`: seed watermark from board-wide
+            # `tip_updated_ms` so historical finalized drafts are never replayed as fresh wakes.
+            try:
+                res_tip = in_client.call("read", {"limit": 1})
+                msgs_tip = res_tip.get("messages") or []
+                last_edit_ms = int(
+                    res_tip.get("tip_updated_ms")
+                    or max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
+                )
+            except Exception:
+                last_edit_ms = 0
+            save_board_cursor(cursor_path, last_id=last_id, last_edit_ms=last_edit_ms, consumed_ids=consumed_order)
+        else:
+            last_edit_ms = int(saved_cursor["last_edit_ms"])
 
     addr_next_hop: dict[str, int] = {}
     event_next_hop: dict[str, int] = {}

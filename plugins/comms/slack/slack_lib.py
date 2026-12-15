@@ -1102,9 +1102,17 @@ class SlackApi:
         data = self.post("chat.postMessage", body)
         return {"posted": True, "ts": data.get("ts")}
 
-    def update_rendered(self, target: SlackTarget, existing_ts: str, text: str, partial: bool = False) -> dict[str, Any]:
+    def update_rendered(
+        self,
+        target: SlackTarget,
+        existing_ts: str,
+        text: str,
+        partial: bool = False,
+        *,
+        disposition: str | None = None,
+    ) -> dict[str, Any]:
         """Update an in-progress streamed Slack message in place via `chat.update`."""
-        if is_silence_text(text):
+        if disposition == "silent" or (disposition != "reply" and is_silence_text(text)):
             return {"posted": False, "ts": existing_ts}
         plan = plan_post(text)
         kind = plan["kind"]
@@ -1541,7 +1549,7 @@ class SlackStreamSession:
                     self._plan_blocks_supported = False
                 elif exc.code in ("message_not_found", "cant_update_message") and not partial:
                     self.ts = None
-                    self.api.send_rendered(self.target, text)
+                    self._send_rendered_with_disp(text, disposition)
                     return
                 else:
                     raise
@@ -1585,7 +1593,13 @@ class SlackStreamSession:
         else:
             if self.ts:
                 try:
-                    self.api.update_rendered(self.target, self.ts, text, partial=False)
+                    if disposition is not None:
+                        try:
+                            self.api.update_rendered(self.target, self.ts, text, partial=False, disposition=disposition)
+                        except TypeError:
+                            self.api.update_rendered(self.target, self.ts, text, partial=False)
+                    else:
+                        self.api.update_rendered(self.target, self.ts, text, partial=False)
                 except SlackApiError as exc:
                     if exc.code in ("message_not_found", "cant_update_message"):
                         self._send_rendered_with_disp(text, disposition)

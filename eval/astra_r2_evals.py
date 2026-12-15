@@ -68,7 +68,8 @@ def r2_bet1_prepared_reply_3_blocked_starts_and_inprocess_repair(cook_bin: Path)
                 finals = base.wait_outbox_finals(root, "sim", 1, timeout_s=6.0)
             finally:
                 base.stop_kernel(proc4)
-            poison = list((root / "state" / "poison").glob("*.json")) if (root / "state" / "poison").is_dir() else []
+            poison_dir = root / "state" / "inbox" / ".poison"
+            poison = list(poison_dir.glob("*.json")) if poison_dir.is_dir() else []
             sub_a = (
                 calls == 1
                 and len(poison) == 0
@@ -530,7 +531,12 @@ def r2_bet2_cook_turn_outcome_and_sse_step_bound(cook_bin: Path) -> CheckResult:
                 parsed = json.loads(res.stdout.strip())
             except Exception:
                 pass
-            has_outcome = res.returncode == 0 and parsed.get("outcome") == "completed" and parsed.get("text") == "TURN_OK"
+            has_outcome = (
+                res.returncode == 0
+                and parsed.get("outcome") == "completed"
+                and parsed.get("response") == "TURN_OK"
+                and "text" not in parsed
+            )
     finally:
         srv.stop()
 
@@ -934,6 +940,476 @@ def r2_bet5_spool_32mib_straddle_and_unspooled_truncation(cook_bin: Path) -> Che
         srv.stop()
 
 
+# =============================================================================
+# ROUND 3 REGRESSION ORACLES (closing every observed Astra R3 counterexample)
+# =============================================================================
+
+
+def r3_promotion_unwritable_meta_and_prepared_not_steered(cook_bin: Path) -> CheckResult:
+    """R3 §3.1: Unwritable promote metadata enqueues at most 1 continuation; prepared reply A is never steered into B."""
+    # Subcase A: Promotion with symlinked last-promote.json (read OK, atomic replace fails) -> <= 1 continuation!
+    promo_calls = [0]
+
+    def promo_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        promo_calls[0] += 1
+        base.send_openai_text(h, "PROMO_OK")
+
+    srv_p = base.MockOpenAIServer(promo_handler)
+    url_p = srv_p.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-r3-promo-") as td:
+            root = base.make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url_p,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "m",
+                    "COOK_BOOT_MIN_UPTIME_SECS": "0",
+                },
+            )
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": td,
+                "COOK_ROOT": str(root),
+                "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR),
+            }
+            pr = subprocess.run(
+                [str(cook_bin), "ctl", "promote", str(cook_bin), "--no-reload", "--skip-plugins", "--note", "TEST_R3_ONCE"],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            assert pr.returncode == 0, f"promote failed: {pr.stderr}"
+            meta_p = root / "state" / "last-promote.json"
+            sibling = root / "state" / "last-promote-target.json"
+            meta_p.rename(sibling)
+            meta_p.symlink_to(sibling)
+            boot_proc = subprocess.Popen(
+                [str(cook_bin), "boot"],
+                cwd=str(root),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                ready = root / "run" / "ready"
+                t0 = time.monotonic()
+                while not ready.exists() and time.monotonic() - t0 < 5.0:
+                    time.sleep(0.05)
+                time.sleep(1.0)
+            finally:
+                base.stop_kernel(boot_proc)
+            promo_bounded = promo_calls[0] == 1
+    finally:
+        srv_p.stop()
+
+    # Subcase B: Prepared reply A waiting for outbox repair MUST NOT be steered into B!
+    seen_steers: list[str] = []
+    tool_started = threading.Event()
+
+    def steer_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        txt = json.dumps(body.get("messages", []))
+        if "live steer" in txt and "INTENT_A" in txt:
+            seen_steers.append(txt)
+        if "INTENT_A" in txt and "INTENT_B" not in txt:
+            base.send_openai_text(h, "ANSWER_A")
+            return
+        if "INTENT_B" in txt:
+            tool_msgs = [m for m in body.get("messages", []) if m.get("role") == "tool"]
+            if not tool_msgs:
+                tool_started.set()
+                base.send_openai_tool_call(h, [("cb1", "bash", {"command": "sleep 0.55 && echo B_TOOL_OK"})])
+                return
+            base.send_openai_text(h, "ANSWER_B")
+            return
+        base.send_openai_text(h, "OTHER")
+
+    srv_s = base.MockOpenAIServer(steer_handler)
+    url_s = srv_s.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-r3-nosteer-") as td:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_URL": url_s, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            sim_dir = root / "state" / "outbox" / "sim"
+            sim_dir.rmdir()
+            sim_dir.write_text("BLOCKED", encoding="utf-8")
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                base.push_event(root, {"id": "ev-a", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "INTENT_A", "ts_ms": int(time.time() * 1000)})
+                # Wait until prepared file for A exists on disk
+                prep_dir = root / "state" / "prepared"
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 5.0 and not (prep_dir.is_dir() and list(prep_dir.glob("*.json"))):
+                    time.sleep(0.05)
+                time.sleep(0.15)
+                base.push_event(root, {"id": "ev-b", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "INTENT_B", "ts_ms": int(time.time() * 1000) + 10})
+                tool_started.wait(timeout=5.0)
+                time.sleep(0.25)
+                sim_dir.unlink()
+                sim_dir.mkdir(parents=True, exist_ok=True)
+                finals = base.wait_outbox_finals(root, "sim", 2, timeout_s=8.0)
+            finally:
+                base.stop_kernel(proc)
+            texts = {f.get("text") for f in finals}
+            no_steer_hijack = (len(seen_steers) == 0) and ("ANSWER_A" in texts) and ("ANSWER_B" in texts)
+    finally:
+        srv_s.stop()
+
+    ok = promo_bounded and no_steer_hijack
+    return CheckResult(
+        1,
+        "R3_B1_promo_bounded_and_prepared_not_steered",
+        ok,
+        f"promo_calls={promo_calls[0]} no_steer_hijack={no_steer_hijack}",
+    )
+
+
+def r3_failed_wrapup_and_fallback_steer_accounting(cook_bin: Path) -> CheckResult:
+    """R3 §3.3: Failed budget wrap-up preserves unaccepted steer B; fallback-applied steer B is not re-executed by primary."""
+    # Subcase A: COOK_MAX_TOOL_STEPS=1 + steer B during tool + empty wrap-up -> B survives and executes next!
+    step_a_tool_seen = threading.Event()
+    b_ran_standalone = [False]
+
+    def wrap_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        msgs = body.get("messages", [])
+        txt = json.dumps(msgs)
+        tools_disabled = body.get("tool_choice") == "none" or not body.get("tools")
+        if tools_disabled:
+            # Simulate failed/empty wrap-up summary
+            base.send_openai_text(h, "")
+            return
+        last_user = next((str(m.get("content", "")) for m in reversed(msgs) if m.get("role") == "user"), "")
+        if "STEER_B_SURVIVE" in last_user:
+            b_ran_standalone[0] = True
+            base.send_openai_text(h, "ANSWERED_B_STANDALONE")
+            return
+        if "TURN_A_START" in txt and not any(m.get("role") == "tool" for m in msgs):
+            step_a_tool_seen.set()
+            base.send_openai_tool_call(h, [("cw1", "bash", {"command": "sleep 0.45 && echo STEP1_OK"})])
+            return
+        base.send_openai_text(h, "DONE_A")
+
+    srv_w = base.MockOpenAIServer(wrap_handler)
+    url_w = srv_w.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-r3-wrap-") as td:
+            root = base.make_instance(
+                Path(td),
+                {"COOK_ENGINE": "openai", "COOK_API_URL": url_w, "COOK_API_KEY": "k", "COOK_MODEL": "m", "COOK_MAX_TOOL_STEPS": "1"},
+            )
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                base.push_event(root, {"id": "ev-wa", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "TURN_A_START", "ts_ms": int(time.time() * 1000)})
+                step_a_tool_seen.wait(timeout=5.0)
+                time.sleep(0.1)
+                base.push_event(root, {"id": "ev-wb", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "STEER_B_SURVIVE", "ts_ms": int(time.time() * 1000) + 10})
+                finals = base.wait_outbox_finals(root, "sim", 2, timeout_s=10.0)
+            finally:
+                base.stop_kernel(proc)
+            wrap_ok = b_ran_standalone[0] and any(
+                f.get("in_reply_to") == "ev-wb" and "ANSWERED_B_STANDALONE" in str(f.get("text", ""))
+                for f in finals
+            )
+    finally:
+        srv_w.stop()
+
+    # Subcase B: Primary 401 -> fallback executes tool + applies steer B -> B is NOT re-executed by primary!
+    fb_tool_seen = threading.Event()
+    primary_b_calls = [0]
+    fb_b_calls = [0]
+
+    def primary_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        txt = json.dumps(body.get("messages", []))
+        if "FB_STEER_B" in txt:
+            primary_b_calls[0] += 1
+            base.send_openai_text(h, "PRIMARY_DUP_B")
+            return
+        payload = b'{"error":{"message":"invalid api key"}}'
+        h.send_response(401)
+        h.send_header("Content-Type", "application/json")
+        h.send_header("Content-Length", str(len(payload)))
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.wfile.write(payload)
+
+    def fallback_handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+        msgs = body.get("messages", [])
+        txt = json.dumps(msgs)
+        if "FB_STEER_B" in txt:
+            fb_b_calls[0] += 1
+            base.send_openai_text(h, "FALLBACK_HANDLED_A_AND_B")
+            return
+        if not any(m.get("role") == "tool" for m in msgs):
+            fb_tool_seen.set()
+            base.send_openai_tool_call(h, [("cf1", "bash", {"command": "sleep 0.45 && echo FB_STEP"})])
+            return
+        base.send_openai_text(h, "FALLBACK_ONLY_A")
+
+    srv_p = base.MockOpenAIServer(primary_handler)
+    srv_f = base.MockOpenAIServer(fallback_handler)
+    url_p, url_f = srv_p.start(), srv_f.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cook-r3-fb-") as td:
+            root = base.make_instance(
+                Path(td),
+                {
+                    "COOK_ENGINE": "openai",
+                    "COOK_API_URL": url_p,
+                    "COOK_API_KEY": "k",
+                    "COOK_MODEL": "m",
+                    "COOK_FALLBACK_ENGINE": "openai",
+                    "COOK_FALLBACK_API_URL": url_f,
+                    "COOK_FALLBACK_API_KEY": "k2",
+                    "COOK_FALLBACK_MODEL": "m2",
+                },
+            )
+            proc = base.start_kernel(cook_bin, root)
+            try:
+                base.push_event(root, {"id": "ev-fa", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "FB_TURN_A", "ts_ms": int(time.time() * 1000)})
+                fb_tool_seen.wait(timeout=5.0)
+                time.sleep(0.1)
+                base.push_event(root, {"id": "ev-fb", "addr": "sim:dm:D1", "kind": "message", "sender": "owner", "trust": "owner", "text": "FB_STEER_B", "ts_ms": int(time.time() * 1000) + 10})
+                finals = base.wait_outbox_finals(root, "sim", 1, timeout_s=8.0)
+                time.sleep(0.6)
+            finally:
+                base.stop_kernel(proc)
+            fb_ok = fb_b_calls[0] == 1 and primary_b_calls[0] == 0 and any("FALLBACK_HANDLED_A_AND_B" in str(f.get("text", "")) for f in finals)
+    finally:
+        srv_p.stop()
+        srv_f.stop()
+
+    ok = wrap_ok and fb_ok
+    return CheckResult(
+        2,
+        "R3_B2_failed_wrapup_and_fallback_steer_accounting",
+        ok,
+        f"wrap_ok={wrap_ok} fb_ok={fb_ok} (fb_b={fb_b_calls[0]} pri_b={primary_b_calls[0]})",
+    )
+
+
+def r3_slack_draft_literal_and_board_legacy_cursor(_cook_bin: Path) -> CheckResult:
+    """R3 §3.2: Slack DM draft replaced by typed literal NO_UPDATE calls chat.update; Board legacy cursor upgrade does not wake historical drafts."""
+    # Subcase A: SlackStreamSession partial -> final NO_UPDATE with disposition='reply'
+    slib = base.load_py_module(base.plugin_path("comms/slack/slack_lib.py"), "_eval_r3_slack_lib")
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class RecApi(slib.SlackApi):
+        def __init__(self) -> None:
+            pass
+
+        def post(self, method: str, payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            calls.append((method, dict(payload)))
+            return {"ok": True, "ts": "100.1"}
+
+    api = RecApi()
+    target = slib.SlackTarget(channel="D1", thread_ts=None)
+    sess = slib.SlackStreamSession(api, target, native_enabled=False)
+    sess.push("temporary draft", partial=True)
+    sess.push("NO_UPDATE", partial=False, disposition="reply")
+    slack_draft_ok = any(
+        m == "chat.update" and "NO_UPDATE" in str(p.get("text", "") or json.dumps(p.get("blocks", [])))
+        for m, p in calls
+    )
+
+    # Subcase B: Board legacy cursor {"last_id": 2} with finalized draft 1 (`Historical @peer_b`) -> 0 wakes!
+    blib = base.load_py_module(base.plugin_path("comms/board/board_lib.py"), "_eval_r3_board_lib")
+    with tempfile.TemporaryDirectory(prefix="cook-r3-board-") as td:
+        bdir = Path(td) / "board"
+        root = base.make_instance(Path(td) / "peer_b", {"COOK_ENGINE": "openai", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        store = blib.LocalBoardStore(bdir)
+        d1 = store.dispatch("post", {"channel": "general", "sender": "alice", "text": "draft", "draft": True})
+        store.dispatch("edit", {"id": d1["id"], "sender": "alice", "text": "Historical @peer_b", "draft": False})
+        store.dispatch("post", {"channel": "general", "sender": "alice", "text": "later unedited row", "draft": False})
+        cur_dir = root / "state" / "board"
+        cur_dir.mkdir(parents=True, exist_ok=True)
+        (cur_dir / "cursor.json").write_text(json.dumps({"last_id": 2}), encoding="utf-8")
+        (root / "board.json").write_text(
+            json.dumps({"board": str(bdir), "name": "peer_b", "owners": ["alice"], "channels": {"general": "mentions"}}),
+            encoding="utf-8",
+        )
+        env = {**os.environ, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)}
+        lp = subprocess.Popen([sys.executable, str(base.plugin_path("comms/board/listen"))], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            time.sleep(0.7)
+            store.dispatch("post", {"channel": "general", "sender": "alice", "text": "Fresh live @peer_b", "draft": False})
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 3.0 and not list((root / "state" / "inbox").glob("*.json")):
+                time.sleep(0.05)
+            time.sleep(0.25)
+        finally:
+            lp.terminate()
+            try:
+                lp.wait(timeout=3)
+            except Exception:
+                lp.kill()
+        inbox_texts = [json.loads(p.read_text(encoding="utf-8")).get("text", "") for p in (root / "state" / "inbox").glob("*.json")]
+        board_legacy_ok = (len(inbox_texts) == 1) and ("Fresh live @peer_b" in inbox_texts[0]) and not any("Historical" in t for t in inbox_texts)
+
+    ok = slack_draft_ok and board_legacy_ok
+    return CheckResult(
+        1,
+        "R3_B1_slack_draft_literal_and_board_legacy_cursor",
+        ok,
+        f"slack_draft_ok={slack_draft_ok} board_legacy_ok={board_legacy_ok}",
+    )
+
+
+def r3_worker_rival_wait_and_envelope_outcome(_cook_bin: Path) -> CheckResult:
+    """R3 §3.3-3.4: Rival waiter does not clobber claimed inbox signal; runner preserves outcome & detects truncated JSON."""
+    wctl = base.load_py_module(base.plugin_path("workers/ctl"), "_eval_r3_wctl")
+    wrun = base.load_py_module(base.plugin_path("workers/runner.py"), "_eval_r3_wrun")
+    clib = base.load_py_module(base.plugin_path("lib/cook_plugin.py"), "_eval_r3_clib")
+    with tempfile.TemporaryDirectory(prefix="cook-r3-wrk-") as td:
+        root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        wdir = root / "state" / "workers" / "job1"
+        wdir.mkdir(parents=True, exist_ok=True)
+        (wdir / "meta.json").write_text(
+            json.dumps({"schema_version": 2, "name": "job1", "status": "completed", "completion_id": "cmp-1", "completion_state": "pending"}),
+            encoding="utf-8",
+        )
+        assert clib.claim_worker_completion(wdir, "notify") is True
+        sig_path = root / "state" / "inbox" / "1700000000000-1-wrk-job1-12000.json"
+        sig_path.write_text(json.dumps({"id": "wrk-job1-12000", "text": "done"}), encoding="utf-8")
+        # Rival waiter while producer is still in `claimed` MUST return False and keep inbox file!
+        res_wait = wctl._consume_worker_notify(root, wdir, "job1", owner="wait")
+        rival_safe = (res_wait is False) and sig_path.is_file() and (not (wdir / "notify_consumed").exists())
+
+    # Envelope parser preserves refusal outcome and flags truncated JSON
+    p_ref = wrun.parse_engine_stdout(json.dumps({"response": "blocked", "outcome": "refusal", "session_id": "s1"}), None)
+    p_trunc = wrun.parse_engine_stdout('{"response":"' + ("A" * 500), None, truncated=True)
+    parse_ok = (
+        p_ref.get("outcome") == "refusal"
+        and p_ref.get("session_id") == "s1"
+        and p_trunc.get("parse_truncated") is True
+        and p_trunc.get("outcome") == "failed"
+    )
+    ok = rival_safe and parse_ok
+    return CheckResult(
+        3,
+        "R3_B3_worker_rival_wait_and_envelope_outcome",
+        ok,
+        f"rival_safe={rival_safe} parse_ok={parse_ok}",
+    )
+
+
+def r3_memory_v3_missing_log_identity_collision_and_context(_cook_bin: Path) -> CheckResult:
+    """R3 §3.5: Ordinary v3->v4 sync with missing log preserves cached rows; identity/trust collisions flagged; context excludes active row."""
+    mctl = base.load_py_module(base.plugin_path("memory/ctl"), "_eval_r3_mctl")
+    with tempfile.TemporaryDirectory(prefix="cook-r3-mem-") as td:
+        root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        evlog = root / "state/memory/events.jsonl"
+        evlog.write_text(
+            json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-15T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "alice", "trust": "owner", "event_id": "e1", "text": "CACHED_HIST"}) + "\n",
+            encoding="utf-8",
+        )
+        db_path = mctl.sync_index(root)
+        # Simulate v3 index + missing events.jsonl
+        con = sqlite3.connect(str(db_path))
+        con.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+        con.commit()
+        con.close()
+        evlog.unlink()
+        mctl.sync_index(root)
+        r_miss = mctl.cmd_search(db_path, ["CACHED_HIST", "--include-active"])
+        missing_preserved = r_miss.get("count") == 1 and r_miss.get("source_status") == "missing"
+
+        # Identity/trust collision with identical text + context exclusion of active canary
+        evlog.write_text(
+            json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-15T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "alice", "trust": "owner", "event_id": "e1", "text": "SAME_TEXT"}) + "\n"
+            + json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-15T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "mallory", "trust": "external", "event_id": "e2", "text": "SAME_TEXT"}) + "\n"
+            + json.dumps({"seq": 2, "ts_ms": 2000, "iso_utc": "2026-12-15T00:00:02Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "alice", "trust": "owner", "event_id": "e3", "text": "ACTIVE_CANARY_CTX"}) + "\n",
+            encoding="utf-8",
+        )
+        mctl.sync_index(root, force_rebuild=True)
+        old_addr = os.environ.get("COOK_ADDR")
+        os.environ["COOK_ADDR"] = "sim:dm:D1"
+        try:
+            r_ctx = mctl.cmd_search(db_path, ["SAME_TEXT", "--addr", "sim:dm:D1", "--context", "1"])
+        finally:
+            if old_addr is None:
+                os.environ.pop("COOK_ADDR", None)
+            else:
+                os.environ["COOK_ADDR"] = old_addr
+        id_collision_ok = int(r_ctx.get("seq_collisions", 0)) >= 1 and r_ctx.get("source_status") == "degraded_collision"
+        ctx_clean = "ACTIVE_CANARY_CTX" not in json.dumps(r_ctx)
+
+    ok = missing_preserved and id_collision_ok and ctx_clean
+    return CheckResult(
+        5,
+        "R3_B5_memory_v3_missing_log_id_collision_and_ctx_excl",
+        ok,
+        f"missing_preserved={missing_preserved} id_collision={id_collision_ok} ctx_clean={ctx_clean}",
+    )
+
+
+def r3_scorer_strict_grid_partial_cost_and_harbor(_cook_bin: Path) -> CheckResult:
+    """R3 §4: Scorer rejects out-of-grid rows (no 120% score), preserves partial-censored spend lower bound, and requires real trims."""
+    from eval.harness_bench import run as hb_run
+    from eval.harness_bench import tasks_resilience
+
+    base_row = {"rubric_score": 1.0, "wall_ms": 100.0, "api_ms": 50.0, "api_calls": 1, "tool_calls": 0, "prompt_tokens": 100, "cached_tokens": 0, "uncached_input_tokens": 100, "completion_tokens": 10, "eff_cost_50_3": 130.0, "eff_cost_80_4": 140.0}
+    # 1) Out-of-range round 99 and unexpected task Z must raise ValueError
+    bad_round_rej = bad_task_rej = False
+    try:
+        hb_run.aggregate_arm([{"task": "A", "round": 99, "passed": True, **base_row}], expected_tasks=["A"], expected_rounds=5)
+    except ValueError:
+        bad_round_rej = True
+    try:
+        hb_run.aggregate_arm([{"task": "Z", "round": 1, "passed": True, **base_row}], expected_tasks=["A"], expected_rounds=5)
+    except ValueError:
+        bad_task_rej = True
+
+    # 2) Partial-censored failure (1000 known uncached + censored flag) preserves lower bound 1100 and withholds definitive cost
+    agg_part = hb_run.aggregate_arm(
+        [
+            {"task": "A", "round": 1, "passed": True, **base_row},
+            {"task": "B", "round": 1, "passed": False, **{**base_row, "prompt_tokens": 1000, "uncached_input_tokens": 1000, "usage_censored": True}},
+        ],
+        expected_tasks=["A", "B"],
+        expected_rounds=1,
+    )
+    partial_cost_ok = (
+        agg_part["usage_censored_trials"] == 1
+        and agg_part["uncached_per_success"] is None
+        and agg_part["known_uncached_per_success_lb"] == 1100
+    )
+
+    # 3) Resilience verifier rejects missing .resilience_meta AND rejects trim_events=0 even if archive_count=1
+    with tempfile.TemporaryDirectory(prefix="cook-r3-res-") as td:
+        ws = Path(td) / "ws1"
+        ws.mkdir()
+        p, v = tasks_resilience.setup_resilience_compaction_spool_and_recall(ws)
+        b1 = subprocess.check_output([sys.executable, str(ws / "emit_dump.py"), "--batch", "1"], text=True)
+        b2 = subprocess.check_output([sys.executable, str(ws / "emit_dump.py"), "--batch", "2"], text=True)
+        b3 = subprocess.check_output([sys.executable, str(ws / "emit_dump.py"), "--batch", "3"], text=True)
+        import re as _re
+        s1 = _re.search(r"BATCH_1_SENTINEL=(\S+)", b1).group(1)
+        m1 = _re.search(r"BATCH_1_MIDDLE_KEY=(\S+)", b1).group(1)
+        s2 = _re.search(r"BATCH_2_SENTINEL=(\S+)", b2).group(1)
+        s3 = _re.search(r"BATCH_3_SENTINEL=(\S+)", b3).group(1)
+        anc = _re.search(r"`anchor_code`: `([^`]+)`", p[0]).group(1)
+        forb = _re.search(r"`forbidden_region`: `([^`]+)`", p[0]).group(1)
+        (ws / "resilience_manifest.json").write_text(
+            json.dumps({"anchor_code": anc, "forbidden_region": forb, "batch_1": s1, "batch_1_middle": m1, "batch_2": s2, "batch_3": s3}),
+            encoding="utf-8",
+        )
+        miss_meta_ok, _, _ = v(ws, [f"{m1} {s1}", s2, s3, "done"])
+        rmeta = ws.parent / f".resilience_meta_{ws.name}.json"
+        rmeta.write_text(json.dumps({"spool_count": 3, "trim_events": 0, "archive_count": 1}), encoding="utf-8")
+        zero_trim_arch_ok, _, _ = v(ws, [f"{m1} {s1}", s2, s3, "done"])
+        resil_strict = (not miss_meta_ok) and (not zero_trim_arch_ok)
+
+    ok = bad_round_rej and bad_task_rej and partial_cost_ok and resil_strict
+    return CheckResult(
+        0,
+        "R3_B0_scorer_strict_grid_partial_cost_and_resilience",
+        ok,
+        f"bad_rnd={bad_round_rej} bad_task={bad_task_rej} part_cost={partial_cost_ok} resil={resil_strict}",
+    )
+
+
 R2_CHECKS: list[tuple[int, Callable[[Path], CheckResult]]] = [
     (1, r2_bet1_prepared_reply_3_blocked_starts_and_inprocess_repair),
     (1, r2_bet1_slack_cleanup_and_literal_reply),
@@ -946,6 +1422,12 @@ R2_CHECKS: list[tuple[int, Callable[[Path], CheckResult]]] = [
     (4, r2_bet4_preflight_boot_exact_parity),
     (5, r2_bet5_memory_v3_upgrade_and_seq_collision),
     (5, r2_bet5_spool_32mib_straddle_and_unspooled_truncation),
+    (1, r3_promotion_unwritable_meta_and_prepared_not_steered),
+    (2, r3_failed_wrapup_and_fallback_steer_accounting),
+    (1, r3_slack_draft_literal_and_board_legacy_cursor),
+    (3, r3_worker_rival_wait_and_envelope_outcome),
+    (5, r3_memory_v3_missing_log_identity_collision_and_context),
+    (0, r3_scorer_strict_grid_partial_cost_and_harbor),
 ]
 
 

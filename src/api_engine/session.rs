@@ -526,20 +526,26 @@ fn extract_live_steer_texts(msg: &Value) -> Vec<String> {
     out
 }
 
-/// True when `msg` is a synthetic `[harness]` control/budget note or mid-turn `[live steer ...]`
-/// injection rather than a standalone user turn start.
+/// True when `msg` is SOLELY a synthetic `[harness]` control/budget note or mid-turn
+/// `[live steer from ...]` injection rather than a user message carrying an original instruction.
 fn is_harness_or_steer_note(msg: &Value) -> bool {
     let matches_prefix = |s: &str| s.starts_with("[harness]") || s.starts_with("[live steer from ");
-    msg.get("content")
-        .and_then(Value::as_str)
-        .is_some_and(matches_prefix)
-        || msg
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|b| b.get("text"))
-            .and_then(Value::as_str)
-            .is_some_and(matches_prefix)
+    if let Some(s) = msg.get("content").and_then(Value::as_str) {
+        return matches_prefix(s);
+    }
+    if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+        let mut saw_text = false;
+        for b in arr {
+            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                saw_text = true;
+                if !matches_prefix(t) {
+                    return false;
+                }
+            }
+        }
+        return saw_text;
+    }
+    false
 }
 
 /// True when `msg` starts a clean human user turn (never an Anthropic `tool_result`, `[harness]`,
@@ -895,11 +901,9 @@ pub(super) fn insert_trim_notice(
                 .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
             {
                 if let Some(arr) = target.get_mut("content").and_then(Value::as_array_mut) {
-                    if pinned_root {
-                        arr.push(json!({ "type": "text", "text": note }));
-                    } else {
-                        arr.insert(0, json!({ "type": "text", "text": note }));
-                    }
+                    // Always append after existing user blocks so original root instructions stay
+                    // at block 0 and survive subsequent Stage 2 -> Stage 3 trims.
+                    arr.push(json!({ "type": "text", "text": note }));
                     return (0, 0);
                 }
             }

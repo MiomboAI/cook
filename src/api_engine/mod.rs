@@ -487,8 +487,7 @@ impl Engine for ApiEngine {
             served_model: out.served_model.or_else(|| Some(turn_cfg.model.clone())),
             usage: out.stats.to_turn_usage_value(),
             outcome: out.outcome,
-            applied_steers: (out.outcome == crate::engine::TurnOutcome::Cancelled)
-                .then_some(out.applied_steers),
+            applied_steers: Some(out.applied_steers),
         })
     }
 
@@ -1034,5 +1033,45 @@ mod tests {
         // Disk write failed, so cache MUST NOT hold stale in-memory state.
         assert!(!store.has_system_prompt("s1"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_stage2_then_stage3_anthropic_trim_preserves_root_prompt() {
+        let big = "x".repeat(4_000);
+        let mut msgs = vec![
+            json!({ "role": "user", "content": [{ "type": "text", "text": "old turn 1" }] }),
+            json!({ "role": "assistant", "content": [{ "type": "text", "text": &big }] }),
+            json!({ "role": "user", "content": [{ "type": "text", "text": "ROOT_TASK_INSTRUCTION_MUST_SURVIVE" }] }),
+            json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "bash", "input": {} }] }),
+            json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "r1" }] }),
+        ];
+        // Stage 2 trims old turn 1 and inserts trim notice onto Anthropic messages[0].
+        let r1 = trim_history_low_water(&mut msgs, 2_000, ApiProtocol::Anthropic, None);
+        assert!(r1.dropped_messages > 0);
+        session::insert_trim_notice(
+            &mut msgs,
+            ApiProtocol::Anthropic,
+            "[harness] trimmed 2 oldest message(s)",
+            r1.pinned_root,
+        );
+        assert!(
+            session::is_clean_turn_start(&msgs[0], ApiProtocol::Anthropic),
+            "messages[0] with appended trim notice must remain a clean turn start"
+        );
+        // Grow active turn and trigger Stage 3 trim: root instruction MUST STILL BE PINNED!
+        for i in 2..=6 {
+            msgs.push(json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": format!("t{i}"), "name": "bash", "input": {} }] }));
+            msgs.push(json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": format!("t{i}"), "content": "y".repeat(1_500) }] }));
+        }
+        let r2 = trim_history_low_water(&mut msgs, 3_500, ApiProtocol::Anthropic, None);
+        assert!(
+            r2.pinned_root,
+            "Stage 3 must still pin the original root prompt"
+        );
+        let root_json = msgs[0].to_string();
+        assert!(
+            root_json.contains("ROOT_TASK_INSTRUCTION_MUST_SURVIVE"),
+            "root instruction lost after Stage 2 -> Stage 3 trim: {root_json}"
+        );
     }
 }

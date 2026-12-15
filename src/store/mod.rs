@@ -347,6 +347,10 @@ pub struct PromoteMeta {
     pub notify_addr: Address,
     /// Promoted release path.
     pub release_path: String,
+    /// Unique promotion occurrence identifier so re-promoting the same binary gets its own
+    /// delivery identity and retries never duplicate continuations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
     /// Promotion timestamp in Unix milliseconds.
     pub promoted_ms: u64,
     /// `true` while this promotion has not yet survived `min_uptime`; cleared once verified healthy.

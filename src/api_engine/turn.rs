@@ -216,12 +216,18 @@ impl TurnRuntime<'_> {
         f(&mut entry.0);
         entry.1 = now;
     }
-    fn sleep_cancel_aware(dur: Duration, gov: &TurnGovernor<'_>) -> bool {
+    fn sleep_cancel_aware(
+        dur: Duration,
+        gov: &TurnGovernor<'_>,
+    ) -> std::result::Result<(), ApiCallError> {
         let wake = Instant::now() + dur;
         while Instant::now() < wake {
             gov.poll_cancel_only();
-            if gov.is_cancelled() || Instant::now() >= gov.deadline {
-                return false;
+            if gov.is_cancelled() {
+                return Err(ApiCallError::Cancelled);
+            }
+            if Instant::now() >= gov.deadline {
+                return Err(ApiCallError::Other(Error::timeout("turn deadline reached")));
             }
             let step = wake
                 .saturating_duration_since(Instant::now())
@@ -231,7 +237,7 @@ impl TurnRuntime<'_> {
             }
             thread::sleep(step);
         }
-        true
+        Ok(())
     }
 
     fn post_stream_raw(
@@ -283,9 +289,7 @@ impl TurnRuntime<'_> {
                         let wait_ms = retry_after
                             .unwrap_or_else(|| jitter_backoff_ms(backoff_ms, attempt))
                             .min(MAX_RETRY_AFTER_MS);
-                        if !Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov) {
-                            return Err(ApiCallError::Cancelled);
-                        }
+                        Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov)?;
                         backoff_ms = (backoff_ms * 2).min(MAX_RETRY_AFTER_MS);
                         continue;
                     }
@@ -298,9 +302,7 @@ impl TurnRuntime<'_> {
                     if is_transient_transport(&tr) && attempt + 1 < MAX_HTTP_ATTEMPTS {
                         let wait_ms =
                             jitter_backoff_ms(backoff_ms, attempt).min(MAX_RETRY_AFTER_MS);
-                        if !Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov) {
-                            return Err(ApiCallError::Cancelled);
-                        }
+                        Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov)?;
                         backoff_ms = (backoff_ms * 2).min(MAX_RETRY_AFTER_MS);
                         continue;
                     }
@@ -535,14 +537,18 @@ impl TurnRuntime<'_> {
                         && eof_retries < MAX_EOF_RETRIES =>
                 {
                     eof_retries += 1;
-                    if !Self::sleep_cancel_aware(
+                    if let Err(err) = Self::sleep_cancel_aware(
                         Duration::from_millis(300 * eof_retries as u64),
                         gov,
                     ) {
-                        return Err(if gov.is_cancelled() {
-                            Error::cancelled("cancelled during stream retry")
-                        } else {
-                            Error::timeout("turn deadline reached during stream retry")
+                        return Err(match err {
+                            ApiCallError::Cancelled => {
+                                Error::cancelled("cancelled during stream retry")
+                            }
+                            ApiCallError::Other(e) => e,
+                            ApiCallError::Http { status, detail } => {
+                                Error::msg(format!("HTTP {status}: {detail}"))
+                            }
                         });
                     }
                     continue;
@@ -551,11 +557,15 @@ impl TurnRuntime<'_> {
             };
             if step_out.stop_reason == StopReason::PrematureEof && eof_retries < MAX_EOF_RETRIES {
                 eof_retries += 1;
-                if !Self::sleep_cancel_aware(Duration::from_millis(250 * eof_retries as u64), gov) {
-                    return Err(if gov.is_cancelled() {
-                        Error::cancelled("cancelled during EOF retry")
-                    } else {
-                        Error::timeout("turn deadline reached during EOF retry")
+                if let Err(err) =
+                    Self::sleep_cancel_aware(Duration::from_millis(250 * eof_retries as u64), gov)
+                {
+                    return Err(match err {
+                        ApiCallError::Cancelled => Error::cancelled("cancelled during EOF retry"),
+                        ApiCallError::Other(e) => e,
+                        ApiCallError::Http { status, detail } => {
+                            Error::msg(format!("HTTP {status}: {detail}"))
+                        }
                     });
                 }
                 continue;
@@ -994,8 +1004,14 @@ pub(super) fn run_unified_turn(
             });
         }
 
-        // 5) Final assistant message (no tool calls) — recover cleanly if cut off at max_tokens.
-        if step_out.tool_calls.is_empty() {
+        // 5) Final assistant message (no tool calls), OR a max_tokens cutoff with truncated/corrupt
+        //    tool arguments (never dispatch partial tool batches truncated by max_tokens).
+        let truncated_tool_batch = step_out.stop_reason == StopReason::MaxTokens
+            && step_out
+                .tool_calls
+                .iter()
+                .any(|tc| tc.parse_error.is_some());
+        if step_out.tool_calls.is_empty() || truncated_tool_batch {
             if step_out.stop_reason == StopReason::MaxTokens
                 && max_tokens_retries < MAX_TRUNCATED_RETRIES
             {

@@ -66,14 +66,14 @@ impl InboxSpool {
         Ok(path)
     }
 
-    /// Persist `event` under a deterministic filename derived from `key` so crash-retry
-    /// handoffs (e.g. promotion continuation or timer wakes) do not create duplicate inbox files.
+    /// Persist `event` under a deterministic filename derived strictly from `key` so crash-retry
+    /// handoffs (e.g. promotion continuation or timer wakes) are genuinely idempotent while pending.
     ///
     /// # Errors
     ///
     /// Returns an error if persistence fails.
     pub fn push_with_key(&self, key: &str, event: &Event) -> Result<PathBuf> {
-        let filename = format!("{:013}-key-{}.json", event.ts_ms, sanitize_stem(key));
+        let filename = format!("key-{}.json", sanitize_stem(key));
         let path = self.dir.join(filename);
         if path.exists() {
             return Ok(path);
@@ -618,6 +618,32 @@ impl TimerStore {
         recovered
     }
 
+    /// Execute `f` while holding an exclusive advisory lock on `state/timers/.timers.lock`
+    /// so `claim`, `finish_fired`, and `cancel` serialize cleanly across processes and threads.
+    fn with_lock<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        use std::os::fd::AsRawFd;
+        create_private_dirs(&self.dir)?;
+        let lock_path = self.dir.join(".timers.lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .map_err(|err| Error::io(format!("opening timer lock {}", lock_path.display()), err))?;
+        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(Error::io(
+                format!("locking timer store {}", lock_path.display()),
+                io::Error::last_os_error(),
+            ));
+        }
+        let res = f();
+        let _ = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_UN) };
+        res
+    }
+
     /// Atomically claim `path` via hidden-file rename before delivering/rescheduling.
     ///
     /// Returns `Ok(None)` if the timer was already cancelled or claimed by another worker
@@ -630,54 +656,66 @@ impl TimerStore {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             return Ok(None);
         };
-        let claimed = self.dir.join(format!(
-            ".claiming-{}-{}-{name}",
-            std::process::id(),
-            next_seq()
-        ));
-        match fs::rename(path, &claimed) {
-            Ok(()) => Ok(Some(claimed)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(Error::io(format!("claiming timer {}", path.display()), err)),
-        }
+        self.with_lock(|| {
+            let claimed = self.dir.join(format!(
+                ".claiming-{}-{}-{name}",
+                std::process::id(),
+                next_seq()
+            ));
+            match fs::rename(path, &claimed) {
+                Ok(()) => Ok(Some(claimed)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(err) => Err(Error::io(format!("claiming timer {}", path.display()), err)),
+            }
+        })
     }
 
     /// Complete a fired (or claimed) timer: reschedules recurring timers on a deterministic
     /// cadence anchored to `entry.fire_at_ms` (skipping any missed slots <= `now`) before unlinking `path`.
     ///
+    /// If `cancel(entry.id)` removed the claimed file while this timer was firing, skips
+    /// rescheduling so an acknowledged cancellation is never resurrected.
+    ///
     /// # Errors
     ///
     /// Returns an error if rescheduling a recurring timer fails.
     pub fn finish_fired(&self, path: &Path, entry: &TimerEntry, now: u64) -> Result<()> {
-        if let Some(every) = entry.interval_secs.filter(|&s| s > 0) {
-            let step_ms = every.saturating_mul(1_000);
-            let mut next_fire = entry.fire_at_ms.saturating_add(step_ms);
-            if next_fire <= now {
-                let behind = now.saturating_sub(entry.fire_at_ms);
-                let hops = (behind / step_ms).saturating_add(1);
-                next_fire = entry
-                    .fire_at_ms
-                    .saturating_add(hops.saturating_mul(step_ms));
+        self.with_lock(|| {
+            // If `cancel()` removed the claimed file while this firing was in flight, abort
+            // rescheduling so an acknowledged cancellation cannot be undone.
+            if !path.exists() {
+                return Ok(());
             }
-            let next_entry = TimerEntry {
-                fire_at_ms: next_fire,
-                ..entry.clone()
-            };
-            let next_path = self.dir.join(format!(
-                "{:013}-{}.json",
-                next_entry.fire_at_ms, next_entry.id
-            ));
-            write_json_atomic(&next_path, &next_entry)?;
-        }
-        if let Err(err) = fs::remove_file(path) {
-            if err.kind() != io::ErrorKind::NotFound {
-                return Err(Error::io(
-                    format!("removing fired timer {}", path.display()),
-                    err,
+            if let Some(every) = entry.interval_secs.filter(|&s| s > 0) {
+                let step_ms = every.saturating_mul(1_000);
+                let mut next_fire = entry.fire_at_ms.saturating_add(step_ms);
+                if next_fire <= now {
+                    let behind = now.saturating_sub(entry.fire_at_ms);
+                    let hops = (behind / step_ms).saturating_add(1);
+                    next_fire = entry
+                        .fire_at_ms
+                        .saturating_add(hops.saturating_mul(step_ms));
+                }
+                let next_entry = TimerEntry {
+                    fire_at_ms: next_fire,
+                    ..entry.clone()
+                };
+                let next_path = self.dir.join(format!(
+                    "{:013}-{}.json",
+                    next_entry.fire_at_ms, next_entry.id
                 ));
+                write_json_atomic(&next_path, &next_entry)?;
             }
-        }
-        Ok(())
+            if let Err(err) = fs::remove_file(path) {
+                if err.kind() != io::ErrorKind::NotFound {
+                    return Err(Error::io(
+                        format!("removing fired timer {}", path.display()),
+                        err,
+                    ));
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Atomically claim and return all timers with `fire_at_ms <= now`.
@@ -699,49 +737,65 @@ impl TimerStore {
         Ok(due)
     }
 
-    /// Cancel all pending (and any abandoned `.claiming-`) timer files matching `id`.
+    /// Cancel all pending and in-flight `.claiming-` timer files whose parsed `entry.id` equals `id`.
     /// Returns `true` if at least one matching timer file was removed.
     ///
     /// # Errors
     ///
     /// Returns an error if listing or removing fails.
     pub fn cancel(&self, id: &str) -> Result<bool> {
-        let suffix = format!("-{id}.json");
-        let mut removed = false;
-        let Ok(entries) = fs::read_dir(&self.dir) else {
+        if !self.dir.exists() {
             return Ok(false);
-        };
-        for de in entries.flatten() {
-            let path = de.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !name.ends_with(".json") {
-                continue;
-            }
-            let matches_name = name.ends_with(&suffix);
-            let matches_body = if matches_name {
-                true
-            } else {
-                fs::read_to_string(&path)
+        }
+        self.with_lock(|| {
+            let mut removed = false;
+            let entries = fs::read_dir(&self.dir).map_err(|err| {
+                Error::io(format!("reading timers dir {}", self.dir.display()), err)
+            })?;
+            for de in entries {
+                let de = de.map_err(|err| {
+                    Error::io(format!("iterating timers dir {}", self.dir.display()), err)
+                })?;
+                let path = de.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !name.ends_with(".json") {
+                    continue;
+                }
+                let matches_id = match fs::read_to_string(&path)
                     .ok()
                     .and_then(|raw| serde_json::from_str::<TimerEntry>(&raw).ok())
-                    .is_some_and(|e| e.id == id)
-            };
-            if matches_body {
-                match fs::remove_file(&path) {
-                    Ok(()) => removed = true,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Err(err) => {
-                        return Err(Error::io(
-                            format!("cancelling timer {}", path.display()),
-                            err,
-                        ));
+                {
+                    Some(e) => e.id == id,
+                    None => {
+                        // Corrupt/unreadable file fallback: match exact stem after the timestamp
+                        // prefix (never a partial suffix like `-0.json` matching `rec-0`).
+                        let base = if let Some(rest) = name.strip_prefix(".claiming-") {
+                            rest.splitn(3, '-').nth(2).unwrap_or(name)
+                        } else {
+                            name
+                        };
+                        base.strip_suffix(".json")
+                            .and_then(|stem| stem.split_once('-'))
+                            .is_some_and(|(_, tail)| tail == id)
+                    }
+                };
+                if matches_id {
+                    match fs::remove_file(&path) {
+                        Ok(()) => removed = true,
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            return Err(Error::io(
+                                format!("cancelling timer {}", path.display()),
+                                err,
+                            ));
+                        }
                     }
                 }
             }
-        }
-        Ok(removed)
+            Ok(removed)
+        })
     }
 }
 

@@ -104,6 +104,7 @@ class CookHarborAgent(BaseAgent):
         self._user = "root"
         self._workdir = "/app"
         self._t0 = 0.0
+        self._last_turn_timeout_s: int | None = None
 
     @staticmethod
     def name() -> str:
@@ -199,23 +200,35 @@ class CookHarborAgent(BaseAgent):
             )
 
         sys_prompt = CONTAINER_SYSTEM_PROMPT.format(workdir=self._workdir, user=self._user)
-        api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("FIREWORKS_API_KEY") or ""
+        extra_env = getattr(self, "_extra_env", None) or {}
+        api_key = (
+            extra_env.get("OPENAI_API_KEY")
+            or extra_env.get("COOK_API_KEY")
+            or extra_env.get("FIREWORKS_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or os.environ.get("FIREWORKS_API_KEY")
+            or ""
+        )
         turn_timeout_s = self._resolve_turn_timeout_s(environment)
-        run_env = {
-            "COOK_ROOT": self.root,
-            "COOK_WORKDIR": self._workdir,
-            "COOK_ENGINE": self.protocol,
-            "COOK_API_URL": self.api_base,
-            "COOK_MODEL": model,
-            "COOK_MAX_TOOL_STEPS": str(self.max_turns),
-            "COOK_TURN_TIMEOUT_SECS": str(turn_timeout_s),
-            "COOK_HTTP_TIMEOUT_MS": str(self.http_timeout_ms),
-            "COOK_MAX_HISTORY_CHARS": str(self.max_history_chars),
-            "COOK_SYSTEM_PROMPT": sys_prompt,
-        }
+        self._last_turn_timeout_s = turn_timeout_s
+        run_env: dict[str, str] = {str(k): str(v) for k, v in extra_env.items()}
+        run_env.update(
+            {
+                "COOK_ROOT": self.root,
+                "COOK_WORKDIR": self._workdir,
+                "COOK_ENGINE": self.protocol,
+                "COOK_API_URL": self.api_base,
+                "COOK_MODEL": model,
+                "COOK_MAX_TOOL_STEPS": str(self.max_turns),
+                "COOK_TURN_TIMEOUT_SECS": str(turn_timeout_s),
+                "COOK_HTTP_TIMEOUT_MS": str(self.http_timeout_ms),
+                "COOK_MAX_HISTORY_CHARS": str(self.max_history_chars),
+                "COOK_SYSTEM_PROMPT": sys_prompt,
+            }
+        )
         if self.max_output_tokens is not None:
             run_env["COOK_MAX_TOKENS"] = str(self.max_output_tokens)
-        if api_key:
+        if api_key and "OPENAI_API_KEY" not in run_env and "COOK_API_KEY" not in run_env:
             run_env["OPENAI_API_KEY"] = api_key
         cmd = f"{q_root}/cook turn {shlex.quote(self.protocol)} < {q_root}/task.md > {q_root}/result.json 2> {q_root}/stderr.log"
         log.info(
@@ -226,16 +239,25 @@ class CookHarborAgent(BaseAgent):
             self.max_output_tokens or "auto",
             turn_timeout_s,
         )
+        exit_code: int | None = None
         try:
             r = await environment.exec(f"sh -c {shlex.quote(cmd)}", cwd=self._workdir, env=run_env)
+            exit_code = r.return_code
             log.info("cook exited rc=%s elapsed=%.1fs", r.return_code, time.time() - self._t0)
         finally:
-            await self._collect(environment, context)
+            await self._collect(environment, context, exit_code=exit_code)
 
-    async def _collect(self, environment: BaseEnvironment, context: AgentContext) -> None:
+    async def _collect(
+        self,
+        environment: BaseEnvironment,
+        context: AgentContext,
+        *,
+        exit_code: int | None = None,
+    ) -> None:
         q_root = shlex.quote(self.root)
         elapsed_s = round(time.time() - self._t0, 1)
         result_data: dict[str, Any] = {}
+        raw_result_ok = False
         try:
             r_res = await environment.exec(f"cat {q_root}/result.json 2>/dev/null")
             raw = (r_res.stdout or "").strip()
@@ -244,7 +266,10 @@ class CookHarborAgent(BaseAgent):
                 for line in reversed(raw.splitlines()):
                     line = line.strip()
                     if line.startswith("{"):
-                        result_data = json.loads(line)
+                        parsed = json.loads(line)
+                        if isinstance(parsed, dict):
+                            result_data = parsed
+                            raw_result_ok = True
                         break
         except Exception:
             log.warning("cook: failed parsing result.json", exc_info=True)
@@ -261,21 +286,35 @@ class CookHarborAgent(BaseAgent):
         except Exception:
             pass
 
-        usage = result_data.get("usage") if isinstance(result_data.get("usage"), dict) else {}
-        in_tok = int(usage.get("input_tokens") or 0)
-        cache_tok = int(usage.get("cache_read_tokens") or 0)
-        out_tok = int(usage.get("output_tokens") or 0)
-        context.n_input_tokens = in_tok
-        context.n_cache_tokens = cache_tok
-        context.n_output_tokens = out_tok
+        usage = result_data.get("usage") if isinstance(result_data.get("usage"), dict) else None
+        usage_known = bool(
+            usage is not None
+            and usage.get("input_tokens") is not None
+            and usage.get("output_tokens") is not None
+        )
+        if usage_known and usage is not None:
+            context.n_input_tokens = int(usage["input_tokens"])
+            context.n_cache_tokens = (
+                int(usage["cache_read_tokens"]) if usage.get("cache_read_tokens") is not None else None
+            )
+            context.n_output_tokens = int(usage["output_tokens"])
+        else:
+            context.n_input_tokens = None
+            context.n_cache_tokens = None
+            context.n_output_tokens = None
         context.metadata = {
             "harness": "cook",
             "version": self.version(),
+            "exit_code": exit_code,
+            "raw_result_ok": raw_result_ok,
+            "outcome": result_data.get("outcome"),
+            "usage_known": usage_known,
             "served_model": result_data.get("served_model"),
             "session_id": result_data.get("session_id"),
-            "api_calls": usage.get("api_calls"),
-            "reasoning_tokens": usage.get("reasoning_tokens"),
-            "last_context_tokens": usage.get("last_context_tokens"),
+            "api_calls": usage.get("api_calls") if usage else None,
+            "reasoning_tokens": usage.get("reasoning_tokens") if usage else None,
+            "last_context_tokens": usage.get("last_context_tokens") if usage else None,
+            "turn_timeout_s": self._last_turn_timeout_s,
             "run_elapsed_s": elapsed_s,
-            "response_preview": str(result_data.get("response") or "")[:500],
+            "response_preview": str(result_data.get("response") or result_data.get("text") or "")[:500],
         }

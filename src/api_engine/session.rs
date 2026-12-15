@@ -504,6 +504,43 @@ pub(super) fn message_char_len(val: &Value) -> usize {
     }
 }
 
+/// Zero-allocation character-weight estimate for one wire message, optionally excluding OpenAI
+/// `reasoning_content` / `reasoning` / `reasoning_details` fields that are stripped on completed
+/// prior turns.
+pub(super) fn wire_message_char_len(val: &Value, include_reasoning: bool) -> usize {
+    if include_reasoning || val.get("role").and_then(Value::as_str) != Some("assistant") {
+        return message_char_len(val);
+    }
+    let Some(map) = val.as_object() else {
+        return message_char_len(val);
+    };
+    map.iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "reasoning_content" | "reasoning" | "reasoning_details"
+            )
+        })
+        .map(|(k, v)| k.len() + message_char_len(v) + 4)
+        .sum()
+}
+
+/// Wire character weight of `messages` matching what `build_request_body` actually transmits
+/// (completed prior turns' OpenAI `reasoning_content` is excluded because it is never sent on the wire).
+pub(super) fn history_wire_char_len(
+    messages: &[Value],
+    protocol: ApiProtocol,
+    active_turn_start: usize,
+) -> usize {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(idx, msg)| {
+            let keep_reasoning = protocol != ApiProtocol::OpenAi || idx >= active_turn_start;
+            wire_message_char_len(msg, keep_reasoning)
+        })
+        .sum()
+}
 /// Extract any `[live steer from ...]` user instruction text(s) from a message (works for both
 /// standalone OpenAI user messages and Anthropic user messages where steers are merged alongside
 /// `tool_result` blocks).
@@ -578,6 +615,8 @@ pub(super) struct TrimOutcome {
     pub(super) archived: Vec<Value>,
     /// Number of messages removed from `messages`.
     pub(super) dropped_messages: usize,
+    /// Number of older assistant messages whose bulky OpenAI reasoning scratchpad was stripped.
+    pub(super) stripped_reasoning: usize,
     /// Number of older large tool outputs compacted in place.
     pub(super) compacted_outputs: usize,
     /// Total character savings across both drops and in-place compactions.
@@ -593,7 +632,7 @@ pub(super) struct TrimOutcome {
 
 impl TrimOutcome {
     pub(super) fn did_work(&self) -> bool {
-        self.dropped_messages > 0 || self.compacted_outputs > 0
+        self.dropped_messages > 0 || self.compacted_outputs > 0 || self.stripped_reasoning > 0
     }
 }
 
@@ -712,7 +751,53 @@ fn compact_older_tool_outputs(
     rem_chars
 }
 
+/// Stage 0 (OpenAI): strip bulky stale `reasoning_content` / `reasoning` / `reasoning_details`
+/// (`> 2,000` chars) from older assistant steps in the active turn (outside the last 3 assistant
+/// steps) BEFORE compacting read source-file tool outputs, archiving originals losslessly.
+fn strip_older_openai_reasoning(
+    messages: &mut [Value],
+    last_turn_start: usize,
+    mut rem_chars: usize,
+    target_chars: usize,
+    out: &mut TrimOutcome,
+) -> usize {
+    let asst_starts: Vec<usize> = (last_turn_start..messages.len())
+        .filter(|&i| messages[i].get("role").and_then(Value::as_str) == Some("assistant"))
+        .collect();
+    let recent_asst_cutoff = if asst_starts.len() > KEEP_RECENT_UNCOMPACTED_STEPS {
+        asst_starts[asst_starts.len() - KEEP_RECENT_UNCOMPACTED_STEPS]
+    } else {
+        return rem_chars;
+    };
+    for msg in &mut messages[last_turn_start..recent_asst_cutoff] {
+        if rem_chars <= target_chars {
+            break;
+        }
+        if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let before = wire_message_char_len(msg, true);
+        let without = wire_message_char_len(msg, false);
+        let saved = before.saturating_sub(without);
+        if saved <= COMPACT_TOOL_OUTPUT_THRESHOLD_CHARS {
+            continue;
+        }
+        out.archived.push(msg.clone());
+        if let Some(obj) = msg.as_object_mut() {
+            obj.remove("reasoning_content");
+            obj.remove("reasoning");
+            obj.remove("reasoning_details");
+        }
+        out.stripped_reasoning += 1;
+        out.saved_chars = out.saved_chars.saturating_add(saved);
+        rem_chars = rem_chars.saturating_sub(saved);
+    }
+    rem_chars
+}
+
 /// Layered 70% low-water-mark context budgeting:
+/// 0. (OpenAI) Strip bulky stale `reasoning_content` (`> 2,000` chars) from older active-turn
+///    assistant steps outside the last 3 BEFORE compacting source-file tool outputs.
 /// 1. Compact large older tool outputs (`> 2,000` chars) across completed prior turns and older
 ///    intra-turn steps outside the last 3 assistant steps BEFORE dropping any user turns.
 /// 2. If still above `max_chars`, drop oldest complete prior user turns down to 70% target.
@@ -728,30 +813,52 @@ pub(super) fn trim_history_low_water(
     archive_hint: Option<&Path>,
 ) -> TrimOutcome {
     let mut out = TrimOutcome::default();
-    let total_chars: usize = messages.iter().map(message_char_len).sum();
+    let last_turn_start = (0..messages.len())
+        .rev()
+        .find(|&i| is_clean_turn_start(&messages[i], protocol))
+        .unwrap_or(0);
+    let total_chars = history_wire_char_len(messages, protocol, last_turn_start);
     if total_chars <= max_chars {
         return out;
     }
 
     let target_chars = (max_chars.saturating_mul(TRIM_LOW_WATER_NUM) / TRIM_LOW_WATER_DEN).max(1);
 
-    // Stage 1: compact bloated older tool outputs FIRST so early user rules & decisions survive!
-    let mut cur_total = if messages.len() > 2 {
-        compact_older_tool_outputs(
+    // Stage 0 (OpenAI): strip stale active-turn reasoning scratchpad before erasing source code!
+    let mut cur_total = if protocol == ApiProtocol::OpenAi && messages.len() > 2 {
+        strip_older_openai_reasoning(
             messages,
-            protocol,
+            last_turn_start,
             total_chars,
             target_chars,
-            archive_hint,
             &mut out,
         )
     } else {
         total_chars
     };
 
+    // Stage 1: only if still over `max_chars`, compact bloated older tool outputs FIRST so early
+    // user rules & decisions survive!
+    if cur_total > max_chars && messages.len() > 2 {
+        cur_total = compact_older_tool_outputs(
+            messages,
+            protocol,
+            cur_total,
+            target_chars,
+            archive_hint,
+            &mut out,
+        );
+    }
+
     // Stage 2: only if still over `max_chars` after tool compaction, drop oldest complete prior turns.
     if cur_total > max_chars {
-        let sizes: Vec<usize> = messages.iter().map(message_char_len).collect();
+        let sizes: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                wire_message_char_len(m, protocol != ApiProtocol::OpenAi || idx >= last_turn_start)
+            })
+            .collect();
         let mut remaining_chars = cur_total;
         let mut start: usize = 0;
         while remaining_chars > target_chars {
@@ -777,7 +884,20 @@ pub(super) fn trim_history_low_water(
     // prompt) and drop the oldest complete assistant+tool step groups down to the 70% target,
     // always preserving at least the last 2 assistant step groups.
     if cur_total > max_chars && messages.len() > 4 {
-        let cur_sizes: Vec<usize> = messages.iter().map(message_char_len).collect();
+        let cur_last_turn_start = (0..messages.len())
+            .rev()
+            .find(|&i| is_clean_turn_start(&messages[i], protocol))
+            .unwrap_or(0);
+        let cur_sizes: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                wire_message_char_len(
+                    m,
+                    protocol != ApiProtocol::OpenAi || idx >= cur_last_turn_start,
+                )
+            })
+            .collect();
         // Always pin messages[0] when it is a non-tool_result user message (even if the user's
         // literal text happens to begin with "[harness]").
         let pin_root = messages[0].get("role").and_then(Value::as_str) == Some("user")

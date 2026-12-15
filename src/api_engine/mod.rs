@@ -36,8 +36,8 @@ const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
 pub(super) const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 32_768;
 pub(super) const FALLBACK_ANTHROPIC_MAX_TOKENS: u32 = 16_384;
 const DEFAULT_MAX_TOOL_STEPS: usize = 120;
-/// Default stored session history character budget (~100k tokens at ~4 chars/token).
-const DEFAULT_MAX_HISTORY_CHARS: usize = 400_000;
+/// Default stored session history character budget (~120k tokens at ~4 chars/token).
+const DEFAULT_MAX_HISTORY_CHARS: usize = 480_000;
 /// Minimum allowed `COOK_MAX_HISTORY_CHARS` floor so multi-turn context stays coherent.
 pub(super) const MIN_MAX_HISTORY_CHARS: usize = 4_000;
 const DEFAULT_HTTP_TIMEOUT_MS: u64 = 120_000;
@@ -898,6 +898,57 @@ mod tests {
         assert_eq!(long_single[0]["content"], "ROOT_TASK_PROMPT");
         assert_eq!(long_single[1]["role"], "assistant");
         assert!(long_single.len() >= 5);
+
+        // Prior completed turn's OpenAI reasoning_content is never sent on the wire and must NOT
+        // count toward history_wire_char_len or trigger premature trimming!
+        let mut prior_rc = vec![
+            json!({ "role": "user", "content": "turn 1" }),
+            json!({
+                "role": "assistant",
+                "content": "done 1",
+                "reasoning_content": "R".repeat(50_000),
+            }),
+            json!({ "role": "user", "content": "turn 2" }),
+        ];
+        assert!(
+            session::history_wire_char_len(&prior_rc, ApiProtocol::OpenAi, 2) < 1_000,
+            "prior turn reasoning_content must not bloat wire char estimate"
+        );
+        let trim_prior = trim_history_low_water(&mut prior_rc, 5_000, ApiProtocol::OpenAi, None);
+        assert!(
+            !trim_prior.did_work(),
+            "prior turn reasoning_content must not trigger trim"
+        );
+
+        // Active turn over budget with huge older reasoning_content + source-file tool output MUST
+        // strip stale reasoning_content (Stage 0) BEFORE compacting read source files (Stage 1)!
+        let mut active_rc = vec![json!({ "role": "user", "content": "TRANSPILER_TASK" })];
+        for i in 0..5 {
+            active_rc.push(json!({
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": if i == 0 { "T".repeat(15_000) } else { "short".into() },
+                "tool_calls": [{ "id": format!("r{i}") }]
+            }));
+            active_rc.push(json!({
+                "role": "tool",
+                "tool_call_id": format!("r{i}"),
+                "content": format!("SOURCE_FILE_{i}_{}", "S".repeat(2_500)),
+            }));
+        }
+        let trim_rc = trim_history_low_water(&mut active_rc, 20_000, ApiProtocol::OpenAi, None);
+        assert_eq!(trim_rc.stripped_reasoning, 1);
+        assert_eq!(
+            trim_rc.compacted_outputs, 0,
+            "Stage 0 must preserve source-file tool outputs when stripping old reasoning suffices"
+        );
+        assert_eq!(trim_rc.dropped_messages, 0);
+        assert!(active_rc[1].get("reasoning_content").is_none());
+        assert!(active_rc[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&"S".repeat(2_500)));
+        assert_eq!(trim_rc.archived.len(), 1);
     }
 
     #[test]

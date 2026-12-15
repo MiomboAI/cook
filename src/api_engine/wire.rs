@@ -27,8 +27,13 @@ use std::time::{Duration, Instant};
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum aggregate `data:` bytes accumulated across a single multi-line SSE event (8 MiB).
 const MAX_SSE_EVENT_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum aggregate SSE payload bytes assembled across an entire model step (16 MiB).
-const MAX_SSE_STEP_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum aggregate decoded content bytes (`text` + `reasoning`/`thinking` + tool arguments)
+/// retained in RAM for one model step (16 MiB).
+const MAX_SSE_CONTENT_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum raw SSE `data:` wire framing bytes read across one model step (128 MiB).
+/// Streaming reasoning models wrap each 1-token delta (~4 B) in a ~400-500 B JSON envelope, so a
+/// legitimate 50k-token reasoning step transfers >20 MiB on the wire for only ~200 KiB in RAM.
+const MAX_SSE_WIRE_BYTES: usize = 128 * 1024 * 1024;
 
 /// Exact reversible edit record for an uncommitted live steer appended to `messages`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -903,7 +908,7 @@ impl<R: Read> SseReader<R> {
         let mut event_bytes = 0usize;
         while let Some(line) = self
             .read_line()
-            .map_err(|err| Error::io("reading SSE stream", err))?
+            .map_err(|err| map_stream_io_err("reading SSE stream", err, abort_check))?
         {
             if let Some(reason) = abort_check() {
                 return Err(stream_abort_error(reason));
@@ -974,6 +979,26 @@ fn stream_abort_error(reason: StreamAbort) -> Error {
         StreamAbort::Cancel => Error::cancelled("turn cancelled during SSE stream"),
         StreamAbort::Deadline => Error::timeout("turn deadline reached during SSE stream"),
     }
+}
+
+/// Classify a blocking HTTP/SSE body read error cleanly: honor explicit cancel/turn-deadline
+/// aborts first, map socket timeouts to `ErrorKind::Timeout` (never `ErrorKind::Io`), and preserve
+/// other transport failures as `ErrorKind::Io`.
+fn map_stream_io_err(
+    context: &str,
+    err: std::io::Error,
+    abort_check: &dyn Fn() -> Option<StreamAbort>,
+) -> Error {
+    if let Some(reason) = abort_check() {
+        return stream_abort_error(reason);
+    }
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
+        return Error::timeout(format!("{context}: {err}"));
+    }
+    Error::io(context, err)
 }
 
 fn parse_tool_json_args(raw: &str) -> (Value, Option<String>) {
@@ -1058,7 +1083,7 @@ fn read_openai_response(
     if !is_sse_response(&resp) {
         let text = resp
             .into_string()
-            .map_err(|err| Error::io("reading OpenAI JSON response", err))?;
+            .map_err(|err| map_stream_io_err("reading OpenAI JSON response", err, abort_check))?;
         let val: Value = serde_json::from_str(&text)?;
         return parse_openai_json(&val, on_delta);
     }
@@ -1077,7 +1102,8 @@ fn read_openai_response(
     // Map tool call stream index -> (id, name, arguments_buf)
     let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut last_tc_idx: Option<usize> = None;
-    let mut step_bytes: usize = 0;
+    let mut wire_bytes: usize = 0;
+    let mut content_bytes: usize = 0;
 
     loop {
         if let Some(reason) = abort_check() {
@@ -1086,11 +1112,11 @@ fn read_openai_response(
         let Some(ev) = sse.next_event(abort_check)? else {
             break;
         };
-        step_bytes = step_bytes.saturating_add(ev.data.len());
-        if step_bytes > MAX_SSE_STEP_BYTES {
+        wire_bytes = wire_bytes.saturating_add(ev.data.len());
+        if wire_bytes > MAX_SSE_WIRE_BYTES {
             return Err(Error::msg(format!(
-                "OpenAI SSE step payload exceeded {} MiB safety limit",
-                MAX_SSE_STEP_BYTES / (1024 * 1024)
+                "OpenAI SSE step wire stream exceeded {} MiB safety limit",
+                MAX_SSE_WIRE_BYTES / (1024 * 1024)
             )));
         }
         let data = ev.data.trim();
@@ -1159,6 +1185,13 @@ fn read_openai_response(
                 .and_then(Value::as_str)
             {
                 if !rc.is_empty() {
+                    content_bytes = content_bytes.saturating_add(rc.len());
+                    if content_bytes > MAX_SSE_CONTENT_BYTES {
+                        return Err(Error::msg(format!(
+                            "OpenAI SSE step payload exceeded {} MiB safety limit",
+                            MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                        )));
+                    }
                     reasoning.push_str(rc);
                 }
             }
@@ -1184,9 +1217,23 @@ fn read_openai_response(
                     }
                     if let Some(func) = tc.get("function") {
                         if let Some(name) = func.get("name").and_then(Value::as_str) {
+                            content_bytes = content_bytes.saturating_add(name.len());
+                            if content_bytes > MAX_SSE_CONTENT_BYTES {
+                                return Err(Error::msg(format!(
+                                    "OpenAI SSE step payload exceeded {} MiB safety limit",
+                                    MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                                )));
+                            }
                             entry.1.push_str(name);
                         }
                         if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                            content_bytes = content_bytes.saturating_add(args.len());
+                            if content_bytes > MAX_SSE_CONTENT_BYTES {
+                                return Err(Error::msg(format!(
+                                    "OpenAI SSE step payload exceeded {} MiB safety limit",
+                                    MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                                )));
+                            }
                             entry.2.push_str(args);
                         }
                     }
@@ -1195,6 +1242,13 @@ fn read_openai_response(
 
             if let Some(piece) = delta.get("content").and_then(Value::as_str) {
                 if !piece.is_empty() {
+                    content_bytes = content_bytes.saturating_add(piece.len());
+                    if content_bytes > MAX_SSE_CONTENT_BYTES {
+                        return Err(Error::msg(format!(
+                            "OpenAI SSE step payload exceeded {} MiB safety limit",
+                            MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                        )));
+                    }
                     text.push_str(piece);
                     if tc_acc.is_empty() {
                         if let Some(cb) = on_delta {
@@ -1341,9 +1395,9 @@ fn read_anthropic_response(
     abort_check: &dyn Fn() -> Option<StreamAbort>,
 ) -> Result<StepOutput> {
     if !is_sse_response(&resp) {
-        let text = resp
-            .into_string()
-            .map_err(|err| Error::io("reading Anthropic JSON response", err))?;
+        let text = resp.into_string().map_err(|err| {
+            map_stream_io_err("reading Anthropic JSON response", err, abort_check)
+        })?;
         let val: Value = serde_json::from_str(&text)?;
         return parse_anthropic_json(&val, on_delta);
     }
@@ -1374,7 +1428,8 @@ fn read_anthropic_response(
     let mut saw_tool = false;
     let mut saw_message_stop = false;
     let mut stop_reason_raw: Option<String> = None;
-    let mut step_bytes: usize = 0;
+    let mut wire_bytes: usize = 0;
+    let mut content_bytes: usize = 0;
 
     loop {
         if let Some(reason) = abort_check() {
@@ -1383,11 +1438,11 @@ fn read_anthropic_response(
         let Some(frame) = sse.next_event(abort_check)? else {
             break;
         };
-        step_bytes = step_bytes.saturating_add(frame.data.len());
-        if step_bytes > MAX_SSE_STEP_BYTES {
+        wire_bytes = wire_bytes.saturating_add(frame.data.len());
+        if wire_bytes > MAX_SSE_WIRE_BYTES {
             return Err(Error::msg(format!(
-                "Anthropic SSE step payload exceeded {} MiB safety limit",
-                MAX_SSE_STEP_BYTES / (1024 * 1024)
+                "Anthropic SSE step wire stream exceeded {} MiB safety limit",
+                MAX_SSE_WIRE_BYTES / (1024 * 1024)
             )));
         }
         let data = frame.data.trim();
@@ -1461,6 +1516,7 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        content_bytes = content_bytes.saturating_add(init.len());
                         if !init.is_empty() {
                             cumulative_text.push_str(&init);
                             if !saw_tool {
@@ -1482,6 +1538,9 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        content_bytes = content_bytes
+                            .saturating_add(thinking.len())
+                            .saturating_add(signature.len());
                         BlockAcc::Thinking {
                             thinking,
                             signature,
@@ -1493,6 +1552,7 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        content_bytes = content_bytes.saturating_add(data.len());
                         BlockAcc::RedactedThinking(data)
                     }
                     Some("tool_use") => {
@@ -1508,6 +1568,7 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        content_bytes = content_bytes.saturating_add(name.len());
                         BlockAcc::Tool {
                             id,
                             name,
@@ -1516,6 +1577,12 @@ fn read_anthropic_response(
                     }
                     _ => BlockAcc::Ignored,
                 };
+                if content_bytes > MAX_SSE_CONTENT_BYTES {
+                    return Err(Error::msg(format!(
+                        "Anthropic SSE step payload exceeded {} MiB safety limit",
+                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                    )));
+                }
                 blocks.insert(idx, acc);
             }
             Some("content_block_delta") => {
@@ -1527,6 +1594,13 @@ fn read_anthropic_response(
                     match (acc, delta.get("type").and_then(Value::as_str)) {
                         (BlockAcc::Text(buf), Some("text_delta")) => {
                             if let Some(piece) = delta.get("text").and_then(Value::as_str) {
+                                content_bytes = content_bytes.saturating_add(piece.len());
+                                if content_bytes > MAX_SSE_CONTENT_BYTES {
+                                    return Err(Error::msg(format!(
+                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
+                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                                    )));
+                                }
                                 buf.push_str(piece);
                                 cumulative_text.push_str(piece);
                                 if !saw_tool {
@@ -1538,16 +1612,37 @@ fn read_anthropic_response(
                         }
                         (BlockAcc::Thinking { thinking, .. }, Some("thinking_delta")) => {
                             if let Some(piece) = delta.get("thinking").and_then(Value::as_str) {
+                                content_bytes = content_bytes.saturating_add(piece.len());
+                                if content_bytes > MAX_SSE_CONTENT_BYTES {
+                                    return Err(Error::msg(format!(
+                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
+                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                                    )));
+                                }
                                 thinking.push_str(piece);
                             }
                         }
                         (BlockAcc::Thinking { signature, .. }, Some("signature_delta")) => {
                             if let Some(piece) = delta.get("signature").and_then(Value::as_str) {
+                                content_bytes = content_bytes.saturating_add(piece.len());
+                                if content_bytes > MAX_SSE_CONTENT_BYTES {
+                                    return Err(Error::msg(format!(
+                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
+                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                                    )));
+                                }
                                 signature.push_str(piece);
                             }
                         }
                         (BlockAcc::Tool { json_buf, .. }, Some("input_json_delta")) => {
                             if let Some(piece) = delta.get("partial_json").and_then(Value::as_str) {
+                                content_bytes = content_bytes.saturating_add(piece.len());
+                                if content_bytes > MAX_SSE_CONTENT_BYTES {
+                                    return Err(Error::msg(format!(
+                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
+                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                                    )));
+                                }
                                 json_buf.push_str(piece);
                             }
                         }

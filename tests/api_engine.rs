@@ -2934,3 +2934,387 @@ fn pre_tool_live_steer_preempts_stale_tool_batch_and_drains_burst_atomically() {
     assert_eq!(recorded.lock().expect("rec").len(), 2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn blocking_sse_and_ttfb_timeouts_at_turn_deadline_wrap_up_with_full_usage() {
+    use cook::engine::TurnOutcome;
+
+    for block_before_headers in [false, true] {
+        let label = if block_before_headers {
+            "ttfb-deadline"
+        } else {
+            "sse-deadline"
+        };
+        let dir = temp_dir(label);
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let reqs_bg = Arc::clone(&requests);
+
+        let server = thread::spawn(move || {
+            for req_idx in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                let mut content_len = 0usize;
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut body);
+                reqs_bg.fetch_add(1, Ordering::SeqCst);
+
+                let head =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                match req_idx {
+                    // Step 0: fast tool call with full usage telemetry.
+                    0 => {
+                        let _ = stream.write_all(head.as_bytes());
+                        let f1 = format!(
+                            "data: {}\n\n",
+                            json!({
+                                "model": "slow-reasoner",
+                                "choices": [{
+                                    "delta": {
+                                        "role": "assistant",
+                                        "tool_calls": [{
+                                            "index": 0,
+                                            "id": "tc_1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "bash",
+                                                "arguments": r#"{"command":"echo step1"}"#
+                                            }
+                                        }]
+                                    }
+                                }]
+                            })
+                        );
+                        let f2 = format!(
+                            "data: {}\n\n",
+                            json!({
+                                "choices": [{"delta": {}, "finish_reason": "tool_calls"}],
+                                "usage": {
+                                    "prompt_tokens": 1200,
+                                    "completion_tokens": 80,
+                                    "prompt_tokens_details": {"cached_tokens": 600},
+                                    "completion_tokens_details": {"reasoning_tokens": 50}
+                                }
+                            })
+                        );
+                        let _ = stream.write_all(f1.as_bytes());
+                        let _ = stream.write_all(f2.as_bytes());
+                        let _ = stream.write_all(b"data: [DONE]\n\n");
+                        let _ = stream.flush();
+                    }
+                    // Step 1: hold socket silently past the 2s turn_timeout so ureq's read()
+                    // itself fails with io::ErrorKind::TimedOut (never sending a late frame!).
+                    1 => {
+                        if !block_before_headers {
+                            let _ = stream.write_all(head.as_bytes());
+                            let c1 = format!(
+                                "data: {}\n\n",
+                                json!({"choices": [{"delta": {"reasoning_content": "thinking..."}}]})
+                            );
+                            let _ = stream.write_all(c1.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        thread::sleep(Duration::from_millis(2_800));
+                    }
+                    // Step 2: graceful_wrap_up call (20s grace window).
+                    _ => {
+                        let _ = stream.write_all(head.as_bytes());
+                        let f1 = format!(
+                            "data: {}\n\n",
+                            json!({
+                                "model": "slow-reasoner",
+                                "choices": [{"delta": {"role": "assistant", "content": "WRAPPED_CLEANLY"}}]
+                            })
+                        );
+                        let f2 = format!(
+                            "data: {}\n\n",
+                            json!({
+                                "choices": [{"delta": {}, "finish_reason": "stop"}],
+                                "usage": {
+                                    "prompt_tokens": 1400,
+                                    "completion_tokens": 40,
+                                    "prompt_tokens_details": {"cached_tokens": 1000}
+                                }
+                            })
+                        );
+                        let _ = stream.write_all(f1.as_bytes());
+                        let _ = stream.write_all(f2.as_bytes());
+                        let _ = stream.write_all(b"data: [DONE]\n\n");
+                        let _ = stream.flush();
+                    }
+                }
+            }
+        });
+
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::OpenAi,
+            format!("http://{addr}/v1"),
+            "k",
+            "slow-reasoner",
+            layout,
+        );
+        cfg.turn_timeout = Duration::from_secs(2);
+        let engine = ApiEngine::new(cfg);
+
+        let res = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "Work until budget expires",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect(
+                "blocking timeout at turn deadline must wrap up cleanly with usage, not Err(Io)",
+            );
+
+        assert_eq!(res.outcome, TurnOutcome::BudgetStopped);
+        assert_eq!(res.response, "WRAPPED_CLEANLY");
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        let usage = res.usage.expect("usage telemetry must be preserved");
+        assert_eq!(usage["api_calls"], 2);
+        assert_eq!(usage["usage_complete"], true);
+        assert_eq!(usage["input_tokens"], 2600);
+        assert_eq!(usage["output_tokens"], 120);
+        assert_eq!(usage["cache_read_tokens"], 1600);
+        assert_eq!(usage["reasoning_tokens"], 50);
+
+        server.join().expect("server");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn mid_turn_harness_warnings_stay_inside_tool_result_without_user_boundary() {
+    let dir = temp_dir("inline-harness-note");
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_bg = Arc::clone(&step);
+    let sse = |v: Value| format!("data: {v}\n\n");
+    let (base_url, _recorded, server) = spawn_mock_http(
+        2,
+        Box::new(move |_path, _headers, body| {
+            if step_bg.fetch_add(1, Ordering::SeqCst) == 0 {
+                MockReply::Sse(vec![
+                    sse(json!({
+                        "model": "ds-r",
+                        "choices": [{
+                            "delta": {
+                                "role": "assistant",
+                                "reasoning_content": "ACTIVE_TURN_COT",
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "bash",
+                                        "arguments": r#"{"command":"echo ok"}"#
+                                    }
+                                }]
+                            }
+                        }]
+                    })),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                    "data: [DONE]\n\n".into(),
+                ])
+            } else {
+                let msgs = body["messages"].as_array().expect("messages");
+                let user_msgs: Vec<&Value> = msgs
+                    .iter()
+                    .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                    .collect();
+                assert_eq!(
+                    user_msgs.len(),
+                    1,
+                    "mid-turn [harness] warning must NOT push a synthetic role=user message: {msgs:?}"
+                );
+                let tool_msg = msgs
+                    .iter()
+                    .find(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+                    .expect("tool result");
+                let tool_text = tool_msg["content"].as_str().unwrap_or("");
+                assert!(
+                    tool_text.contains("[harness] 1 tool step(s) left before wrap-up"),
+                    "expected step warning inline in tool output, got: {tool_text}"
+                );
+                let asst_msg = msgs
+                    .iter()
+                    .find(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                    .expect("assistant");
+                assert_eq!(asst_msg["reasoning_content"], "ACTIVE_TURN_COT");
+                MockReply::Sse(vec![
+                    sse(
+                        json!({"model": "ds-r", "choices": [{"delta": {"content": "KV_CACHE_SAFE"}}]}),
+                    ),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                    "data: [DONE]\n\n".into(),
+                ])
+            }
+        }),
+    );
+
+    let mut cfg = ApiConfig::new(ApiProtocol::OpenAi, base_url, "k", "ds-r", layout);
+    cfg.max_tool_steps = 2; // triggers `[harness] 1 tool step(s) left before wrap-up` after step 1
+    let engine = ApiEngine::new(cfg);
+
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Run one tool",
+            session_id: None,
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("turn ok");
+    assert_eq!(res.response, "KV_CACHE_SAFE");
+
+    server.join().expect("server");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sse_deep_reasoning_wire_framing_past_16mib_succeeds_while_content_cap_aborts() {
+    let dir = temp_dir("sse-wire-vs-content-cap");
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = thread::spawn(move || {
+        let drain_http_req = |stream: &std::net::TcpStream| {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let mut content_len = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body);
+        };
+
+        // Request 0: 45,000 tiny 1-token reasoning SSE frames (~17.5 MiB raw wire JSON framing,
+        // only ~180 KiB of decoded reasoning_content!) -> MUST SUCCEED!
+        if let Ok((mut s, _)) = listener.accept() {
+            drain_http_req(&s);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            let frame = concat!(
+                "data: {\"id\":\"chatcmpl-0123456789abcdef0123456789abcdef\",",
+                "\"object\":\"chat.completion.chunk\",\"created\":1797369000,",
+                "\"model\":\"deepseek-flash\",\"system_fingerprint\":\"fp_0123456789abcdef0123456789\",",
+                "\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"reasoning_content\":\"abcd\"},",
+                "\"logprobs\":null,\"finish_reason\":null,\"extra_meta\":\"",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}\n\n"
+            );
+            let batch = frame.repeat(500);
+            for _ in 0..90 {
+                if s.write_all(batch.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            let _ = s.write_all(
+                b"data: {\"model\":\"deepseek-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"DEEP_REASONING_OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            );
+            let _ = s.flush();
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        }
+        // Request 1: 450 x 40 KiB actual decoded content (~18 MiB RAM) -> MUST ABORT!
+        if let Ok((mut s, _)) = listener.accept() {
+            drain_http_req(&s);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            let chunk = "X".repeat(40_000);
+            let frame = format!(
+                "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{chunk}\"}}}}]}}\n\n"
+            );
+            for _ in 0..450 {
+                if s.write_all(frame.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            let _ = s.flush();
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        }
+    });
+
+    let cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        format!("http://{addr}/v1"),
+        "k",
+        "deepseek-flash",
+        layout,
+    );
+    let engine = ApiEngine::new(cfg);
+
+    let r1 = engine
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Think deeply",
+            session_id: None,
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("45k small reasoning frames (>16 MiB wire, <200 KiB content) must succeed");
+    assert_eq!(r1.response, "DEEP_REASONING_OK");
+
+    let err = engine
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Hostile storm",
+            session_id: None,
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect_err("18 MiB decoded content storm must still abort");
+    assert!(
+        err.to_string().contains("16 MiB safety limit"),
+        "unexpected error: {err}"
+    );
+
+    server.join().expect("server");
+    let _ = fs::remove_dir_all(&dir);
+}

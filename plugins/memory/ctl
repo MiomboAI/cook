@@ -129,6 +129,94 @@ def _is_index_current(log_path: Path, db_path: Path) -> bool:
         return False
 
 
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _parse_event_row(raw: bytes) -> tuple[str, tuple[Any, ...] | None]:
+    """Strictly parse one newline-terminated events.jsonl line into a 12-column SQLite row."""
+    line = raw.decode("utf-8", errors="replace").strip()
+    if not line:
+        return "blank", None
+    try:
+        rec = json.loads(line)
+    except json.JSONDecodeError:
+        return "bad", None
+    if not isinstance(rec, dict):
+        return "bad", None
+    seq_raw = rec.get("seq")
+    ts_raw = rec.get("ts_ms")
+    if not _is_strict_int(seq_raw) or not _is_strict_int(ts_raw):
+        return "bad", None
+    trust_val = rec.get("trust")
+    ev_id_val = str(rec["event_id"]) if rec.get("event_id") is not None else None
+    return "ok", (
+        int(seq_raw),
+        int(ts_raw),
+        str(rec.get("iso_utc", "")),
+        str(rec.get("addr", "")),
+        str(rec.get("direction", rec.get("dir", ""))),
+        str(rec.get("kind", "message")),
+        str(rec.get("sender", "")),
+        str(trust_val) if trust_val is not None else None,
+        rec.get("session_id"),
+        rec.get("model"),
+        str(rec.get("text", "")),
+        ev_id_val,
+    )
+
+
+def _flush_events_batch(con: sqlite3.Connection, rows_batch: list[tuple[Any, ...]]) -> int:
+    if not rows_batch:
+        return 0
+    insert_sql = (
+        "INSERT OR IGNORE INTO events "
+        "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text, event_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    cur = con.executemany(insert_sql, rows_batch)
+    if cur.rowcount == len(rows_batch):
+        return 0
+    # At least one row conflicted on `seq`: distinguish idempotent duplicates
+    # from true sequence collisions carrying different payload OR identity/trust.
+    collisions = 0
+    seen_in_batch: dict[int, tuple[Any, ...]] = {}
+    for row in rows_batch:
+        seq_val = int(row[0])
+        full_sig = (
+            int(row[1]),
+            str(row[3]),
+            str(row[4]),
+            str(row[6]),
+            str(row[7]) if row[7] is not None else "",
+            str(row[10]),
+            str(row[11] or ""),
+        )
+        prev_batch_sig = seen_in_batch.get(seq_val)
+        if prev_batch_sig is not None:
+            if prev_batch_sig != full_sig:
+                collisions += 1
+            continue
+        seen_in_batch[seq_val] = full_sig
+        existing = con.execute(
+            "SELECT ts_ms, addr, direction, sender, COALESCE(trust, ''), text, COALESCE(event_id, '') FROM events WHERE seq = ?",
+            (seq_val,),
+        ).fetchone()
+        if existing is not None:
+            existing_sig = (
+                int(existing[0]),
+                str(existing[1]),
+                str(existing[2]),
+                str(existing[3]),
+                str(existing[4]),
+                str(existing[5]),
+                str(existing[6]),
+            )
+            if existing_sig != full_sig:
+                collisions += 1
+    return collisions
+
+
 def sync_index(root: Path, force_rebuild: bool = False) -> Path:
     import fcntl
 
@@ -171,6 +259,7 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                 p.unlink(missing_ok=True)
 
         con = sqlite3.connect(str(target_path), timeout=15.0)
+        con_open = True
         try:
             try:
                 os.chmod(target_path, 0o600)
@@ -179,7 +268,8 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
             con.execute("PRAGMA journal_mode = WAL")
             con.execute("PRAGMA busy_timeout = 15000")
 
-            # Upgrade schema cleanly (e.g. v1 unicode61 -> v2 porter unicode61) by recreating FTS table.
+            # Upgrade schema cleanly (e.g. v1 unicode61 -> v2 porter unicode61) by staging a complete
+            # validated replacement DB and atomically swapping it only after full replay succeeds.
             need_upgrade = False
             try:
                 ver_row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
@@ -199,37 +289,107 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                 con.commit()
                 return db_path
             if need_upgrade:
-                # Validate source log BEFORE dropping any existing schema/history: if any complete
-                # non-empty line is malformed JSON or missing required fields, abort the upgrade
-                # and preserve the readable previous index untouched!
+                # Validate EVERY complete line from one consistent open FD snapshot BEFORE touching
+                # the working pre-upgrade index. Any malformed line, non-integer seq/ts_ms, or empty
+                # replacement for a non-empty prior index aborts and preserves the old index intact.
+                try:
+                    prev_row = con.execute("SELECT COUNT(*) FROM events").fetchone()
+                    prev_count = int(prev_row[0]) if prev_row is not None else 0
+                except sqlite3.OperationalError:
+                    prev_count = 0
+
                 bad_lines = 0
-                valid_lines = 0
-                with log_path.open("rb") as vf:
-                    for raw in vf:
-                        if not raw.endswith(b"\n"):
-                            break
-                        line = raw.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        try:
-                            rec = json.loads(line)
-                        except json.JSONDecodeError:
-                            bad_lines += 1
-                            continue
-                        if isinstance(rec, dict) and "seq" in rec and "ts_ms" in rec:
-                            valid_lines += 1
-                        else:
-                            bad_lines += 1
-                if bad_lines > 0 and valid_lines == 0:
+                staged_rows: list[tuple[Any, ...]] = []
+                staged_offset = 0
+                staged_inode = ""
+                try:
+                    with log_path.open("rb") as vf:
+                        st = os.fstat(vf.fileno())
+                        staged_inode = str(st.st_ino)
+                        for raw in vf:
+                            if not raw.endswith(b"\n"):
+                                break
+                            staged_offset += len(raw)
+                            kind_res, parsed_row = _parse_event_row(raw)
+                            if kind_res == "blank":
+                                continue
+                            if kind_res == "ok" and parsed_row is not None:
+                                staged_rows.append(parsed_row)
+                            else:
+                                bad_lines += 1
+                except OSError:
+                    bad_lines += 1
+
+                if bad_lines > 0 or (prev_count > 0 and not staged_rows):
                     con.execute("BEGIN IMMEDIATE")
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'corrupt')")
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'corrupt')")
                     con.commit()
                     return db_path
-                con.executescript(
-                    "DROP TRIGGER IF EXISTS events_ai; DROP TRIGGER IF EXISTS events_ad; "
-                    "DROP TABLE IF EXISTS events_fts; DROP TABLE IF EXISTS events; DELETE FROM meta;"
-                )
+
+                staged_path = db_path.with_name(f".index.sqlite.upgrade.{os.getpid()}")
+                for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+                    p.unlink(missing_ok=True)
+                staged_con = sqlite3.connect(str(staged_path), timeout=15.0)
+                try:
+                    try:
+                        os.chmod(staged_path, 0o600)
+                    except OSError:
+                        pass
+                    staged_con.execute("PRAGMA journal_mode = WAL")
+                    staged_con.execute("PRAGMA busy_timeout = 15000")
+                    staged_con.executescript(SCHEMA_SQL)
+                    staged_con.execute("BEGIN IMMEDIATE")
+                    staged_con.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
+                        (SCHEMA_VERSION,),
+                    )
+                    seq_collisions = 0
+                    for start in range(0, len(staged_rows), 2000):
+                        seq_collisions += _flush_events_batch(
+                            staged_con, staged_rows[start : start + 2000]
+                        )
+                    status_val = "degraded_collision" if seq_collisions > 0 else "ok"
+                    staged_con.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)",
+                        (str(staged_offset),),
+                    )
+                    staged_con.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)",
+                        (staged_inode,),
+                    )
+                    staged_con.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', ?)",
+                        (str(seq_collisions),),
+                    )
+                    staged_con.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', ?)",
+                        (status_val,),
+                    )
+                    staged_con.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES('status', ?)",
+                        (status_val,),
+                    )
+                    staged_con.commit()
+                    staged_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    staged_con.execute("PRAGMA journal_mode = DELETE")
+                except Exception:
+                    staged_con.close()
+                    for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+                        p.unlink(missing_ok=True)
+                    raise
+                else:
+                    staged_con.close()
+
+                con.close()
+                con_open = False
+                for sidecar in (Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+                    sidecar.unlink(missing_ok=True)
+                os.chmod(staged_path, 0o600)
+                os.replace(staged_path, db_path)
+                for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+                    old_sidecar.unlink(missing_ok=True)
+                return db_path
 
             con.executescript(SCHEMA_SQL)
             # Ensure older v4 databases without the `event_id` column gain it smoothly in place.
@@ -270,57 +430,6 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                     seq_collisions = 0
 
                 if size > offset or prev_inode != cur_inode:
-                    insert_sql = (
-                        "INSERT OR IGNORE INTO events "
-                        "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text, event_id) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                    )
-
-                    def _flush_batch(rows_batch: list[tuple[Any, ...]]) -> int:
-                        if not rows_batch:
-                            return 0
-                        cur = con.executemany(insert_sql, rows_batch)
-                        if cur.rowcount == len(rows_batch):
-                            return 0
-                        # At least one row conflicted on `seq`: distinguish idempotent duplicates
-                        # from true sequence collisions carrying different payload OR identity/trust.
-                        collisions = 0
-                        seen_in_batch: dict[int, tuple[Any, ...]] = {}
-                        for row in rows_batch:
-                            seq_val = int(row[0])
-                            full_sig = (
-                                int(row[1]),
-                                str(row[3]),
-                                str(row[4]),
-                                str(row[6]),
-                                str(row[7]) if row[7] is not None else "",
-                                str(row[10]),
-                                str(row[11] or ""),
-                            )
-                            prev_batch_sig = seen_in_batch.get(seq_val)
-                            if prev_batch_sig is not None:
-                                if prev_batch_sig != full_sig:
-                                    collisions += 1
-                                continue
-                            seen_in_batch[seq_val] = full_sig
-                            existing = con.execute(
-                                "SELECT ts_ms, addr, direction, sender, COALESCE(trust, ''), text, COALESCE(event_id, '') FROM events WHERE seq = ?",
-                                (seq_val,),
-                            ).fetchone()
-                            if existing is not None:
-                                existing_sig = (
-                                    int(existing[0]),
-                                    str(existing[1]),
-                                    str(existing[2]),
-                                    str(existing[3]),
-                                    str(existing[4]),
-                                    str(existing[5]),
-                                    str(existing[6]),
-                                )
-                                if existing_sig != full_sig:
-                                    collisions += 1
-                        return collisions
-
                     with log_path.open("rb") as f:
                         f.seek(offset)
                         batch: list[tuple[Any, ...]] = []
@@ -329,36 +438,15 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                             if not raw.endswith(b"\n"):
                                 break
                             new_offset += len(raw)
-                            line = raw.decode("utf-8", errors="replace").strip()
-                            if not line:
+                            kind_res, parsed_row = _parse_event_row(raw)
+                            if kind_res != "ok" or parsed_row is None:
                                 continue
-                            try:
-                                rec = json.loads(line)
-                            except json.JSONDecodeError:
-                                continue
-                            if "seq" not in rec or "ts_ms" not in rec:
-                                continue
-                            trust_val = rec.get("trust")
-                            ev_id_val = str(rec["event_id"]) if rec.get("event_id") is not None else None
-                            batch.append((
-                                int(rec["seq"]),
-                                int(rec["ts_ms"]),
-                                str(rec.get("iso_utc", "")),
-                                str(rec.get("addr", "")),
-                                str(rec.get("direction", rec.get("dir", ""))),
-                                str(rec.get("kind", "message")),
-                                str(rec.get("sender", "")),
-                                str(trust_val) if trust_val is not None else None,
-                                rec.get("session_id"),
-                                rec.get("model"),
-                                str(rec.get("text", "")),
-                                ev_id_val,
-                            ))
+                            batch.append(parsed_row)
                             if len(batch) >= 2000:
-                                seq_collisions += _flush_batch(batch)
+                                seq_collisions += _flush_events_batch(con, batch)
                                 batch.clear()
                     if batch:
-                        seq_collisions += _flush_batch(batch)
+                        seq_collisions += _flush_events_batch(con, batch)
                         batch.clear()
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)", (str(new_offset),))
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)", (cur_inode,))
@@ -372,7 +460,8 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                 con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 con.execute("PRAGMA journal_mode = DELETE")
         finally:
-            con.close()
+            if con_open:
+                con.close()
 
         if force_rebuild:
             for sidecar in (Path(f"{target_path}-wal"), Path(f"{target_path}-shm")):

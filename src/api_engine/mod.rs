@@ -798,9 +798,11 @@ mod tests {
         );
         assert!(msgs[4]["content"][0].get("cache_control").is_none());
 
-        let trim_ant = trim_history_low_water(&mut msgs, 200, ApiProtocol::Anthropic, None);
+        let trim_ant =
+            trim_history_low_water(&mut msgs, 200, ApiProtocol::Anthropic, 4, true, None);
         assert_eq!(trim_ant.dropped_messages, 4);
         assert!(!trim_ant.pinned_root);
+        assert_eq!(trim_ant.new_active_turn_start, 0);
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0]["content"][0]["text"], "turn 2");
 
@@ -816,8 +818,14 @@ mod tests {
             json!({ "role": "assistant", "content": "a2" }),
         ];
         let hint = PathBuf::from("/tmp/s1.archive.jsonl");
-        let trim_oa_compact =
-            trim_history_low_water(&mut oa, 1_200, ApiProtocol::OpenAi, Some(hint.as_path()));
+        let trim_oa_compact = trim_history_low_water(
+            &mut oa,
+            1_200,
+            ApiProtocol::OpenAi,
+            4,
+            true,
+            Some(hint.as_path()),
+        );
         assert_eq!(trim_oa_compact.compacted_outputs, 1);
         assert_eq!(trim_oa_compact.dropped_messages, 0);
         assert!(!trim_oa_compact.pinned_root);
@@ -829,14 +837,15 @@ mod tests {
             .contains("/tmp/s1.archive.jsonl"));
 
         // When still over budget even after tool compaction, Stage 2 drops oldest prior turns cleanly.
-        let trim_oa_drop = trim_history_low_water(&mut oa, 200, ApiProtocol::OpenAi, None);
+        let trim_oa_drop = trim_history_low_water(&mut oa, 200, ApiProtocol::OpenAi, 4, true, None);
         assert_eq!(trim_oa_drop.dropped_messages, 4);
         assert!(!trim_oa_drop.pinned_root);
+        assert_eq!(trim_oa_drop.new_active_turn_start, 0);
         assert_eq!(oa.len(), 2);
         assert_eq!(oa[0]["content"], "u2");
 
         // Latest tiny turn is never dropped even if it alone exceeds the budget.
-        let trim_latest = trim_history_low_water(&mut oa, 10, ApiProtocol::OpenAi, None);
+        let trim_latest = trim_history_low_water(&mut oa, 10, ApiProtocol::OpenAi, 0, true, None);
         assert!(!trim_latest.did_work());
         assert_eq!(oa.len(), 2);
 
@@ -855,7 +864,8 @@ mod tests {
                 "content": format!("HEAD_{i}_{}_TAIL_{i}", "M".repeat(3_500)),
             }));
         }
-        let trim_cmp = trim_history_low_water(&mut big_tools, 15_000, ApiProtocol::OpenAi, None);
+        let trim_cmp =
+            trim_history_low_water(&mut big_tools, 15_000, ApiProtocol::OpenAi, 0, true, None);
         assert!(trim_cmp.compacted_outputs >= 2);
         assert_eq!(trim_cmp.dropped_messages, 0);
         assert_eq!(big_tools.len(), 11);
@@ -892,7 +902,7 @@ mod tests {
             "content": "[harness] 2 tool step(s) left before wrap-up"
         }));
         let trim_single =
-            trim_history_low_water(&mut long_single, 2_500, ApiProtocol::OpenAi, None);
+            trim_history_low_water(&mut long_single, 2_500, ApiProtocol::OpenAi, 0, true, None);
         assert!(trim_single.pinned_root);
         assert!(trim_single.dropped_messages > 0);
         assert_eq!(long_single[0]["content"], "ROOT_TASK_PROMPT");
@@ -911,10 +921,11 @@ mod tests {
             json!({ "role": "user", "content": "turn 2" }),
         ];
         assert!(
-            session::history_wire_char_len(&prior_rc, ApiProtocol::OpenAi, 2) < 1_000,
+            session::history_wire_char_len(&prior_rc, ApiProtocol::OpenAi, 2, true) < 1_000,
             "prior turn reasoning_content must not bloat wire char estimate"
         );
-        let trim_prior = trim_history_low_water(&mut prior_rc, 5_000, ApiProtocol::OpenAi, None);
+        let trim_prior =
+            trim_history_low_water(&mut prior_rc, 5_000, ApiProtocol::OpenAi, 2, true, None);
         assert!(
             !trim_prior.did_work(),
             "prior turn reasoning_content must not trigger trim"
@@ -936,7 +947,8 @@ mod tests {
                 "content": format!("SOURCE_FILE_{i}_{}", "S".repeat(2_500)),
             }));
         }
-        let trim_rc = trim_history_low_water(&mut active_rc, 20_000, ApiProtocol::OpenAi, None);
+        let trim_rc =
+            trim_history_low_water(&mut active_rc, 20_000, ApiProtocol::OpenAi, 0, true, None);
         assert_eq!(trim_rc.stripped_reasoning, 1);
         assert_eq!(
             trim_rc.compacted_outputs, 0,
@@ -949,6 +961,18 @@ mod tests {
             .unwrap()
             .contains(&"S".repeat(2_500)));
         assert_eq!(trim_rc.archived.len(), 1);
+
+        // When send_active_reasoning is false (downgraded model caps), active reasoning must NOT
+        // bloat wire char len or trigger avoidable trimming!
+        let mut no_rc = vec![
+            json!({ "role": "user", "content": "hello" }),
+            json!({ "role": "assistant", "content": "ok", "reasoning_content": "T".repeat(30_000) }),
+        ];
+        assert!(session::history_wire_char_len(&no_rc, ApiProtocol::OpenAi, 0, false) < 500);
+        assert!(
+            !trim_history_low_water(&mut no_rc, 5_000, ApiProtocol::OpenAi, 0, false, None)
+                .did_work()
+        );
     }
 
     #[test]
@@ -1103,8 +1127,9 @@ mod tests {
             json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "r1" }] }),
         ];
         // Stage 2 trims old turn 1 and inserts trim notice onto Anthropic messages[0].
-        let r1 = trim_history_low_water(&mut msgs, 2_000, ApiProtocol::Anthropic, None);
+        let r1 = trim_history_low_water(&mut msgs, 2_000, ApiProtocol::Anthropic, 2, true, None);
         assert!(r1.dropped_messages > 0);
+        assert_eq!(r1.new_active_turn_start, 0);
         session::insert_trim_notice(
             &mut msgs,
             ApiProtocol::Anthropic,
@@ -1120,7 +1145,14 @@ mod tests {
             msgs.push(json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": format!("t{i}"), "name": "bash", "input": {} }] }));
             msgs.push(json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": format!("t{i}"), "content": "y".repeat(1_500) }] }));
         }
-        let r2 = trim_history_low_water(&mut msgs, 3_500, ApiProtocol::Anthropic, None);
+        let r2 = trim_history_low_water(
+            &mut msgs,
+            3_500,
+            ApiProtocol::Anthropic,
+            r1.new_active_turn_start,
+            true,
+            None,
+        );
         assert!(
             r2.pinned_root,
             "Stage 3 must still pin the original root prompt"
@@ -1130,5 +1162,76 @@ mod tests {
             root_json.contains("ROOT_TASK_INSTRUCTION_MUST_SURVIVE"),
             "root instruction lost after Stage 2 -> Stage 3 trim: {root_json}"
         );
+    }
+
+    #[test]
+    fn literal_harness_second_turn_root_survives_stage2_and_stage3_on_both_protocols() {
+        for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+            let mk_user = |txt: &str| match proto {
+                ApiProtocol::OpenAi => json!({ "role": "user", "content": txt }),
+                ApiProtocol::Anthropic => {
+                    json!({ "role": "user", "content": [{ "type": "text", "text": txt }] })
+                }
+            };
+            let mk_asst_text = |txt: &str| match proto {
+                ApiProtocol::OpenAi => json!({ "role": "assistant", "content": txt }),
+                ApiProtocol::Anthropic => {
+                    json!({ "role": "assistant", "content": [{ "type": "text", "text": txt }] })
+                }
+            };
+            let mut msgs = vec![
+                mk_user("PRIOR_ROOT"),
+                mk_asst_text("done prior"),
+                mk_user("[harness] CURRENT_ROOT"),
+            ];
+            let mut active = 2usize;
+            for i in 0..5 {
+                match proto {
+                    ApiProtocol::OpenAi => {
+                        msgs.push(json!({
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{ "id": format!("c{i}"), "type": "function", "function": { "name": "bash", "arguments": "{}" } }]
+                        }));
+                        msgs.push(json!({
+                            "role": "tool",
+                            "tool_call_id": format!("c{i}"),
+                            "content": "A".repeat(1_600),
+                        }));
+                    }
+                    ApiProtocol::Anthropic => {
+                        msgs.push(json!({
+                            "role": "assistant",
+                            "content": [{ "type": "tool_use", "id": format!("c{i}"), "name": "bash", "input": {} }]
+                        }));
+                        msgs.push(json!({
+                            "role": "user",
+                            "content": [{ "type": "tool_result", "tool_use_id": format!("c{i}"), "content": "A".repeat(1_600) }]
+                        }));
+                    }
+                }
+                let r = trim_history_low_water(&mut msgs, 4_500, proto, active, true, None);
+                active = r.new_active_turn_start;
+                if r.dropped_messages > 0 {
+                    let (ins, added) = session::insert_trim_notice(
+                        &mut msgs,
+                        proto,
+                        "[harness] trimmed older messages",
+                        r.pinned_root,
+                    );
+                    if added > 0 && ins <= active {
+                        active += added;
+                    }
+                }
+                assert!(
+                    msgs[active].to_string().contains("[harness] CURRENT_ROOT"),
+                    "step {i} ({proto:?}): literal active root lost! active={active} msgs={msgs:?}"
+                );
+            }
+            assert!(
+                !msgs.iter().any(|m| m.to_string().contains("PRIOR_ROOT")),
+                "({proto:?}): PRIOR_ROOT should have been evicted before CURRENT_ROOT"
+            );
+        }
     }
 }

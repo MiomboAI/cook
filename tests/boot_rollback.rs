@@ -719,3 +719,149 @@ fn ctl_check_catches_missing_configured_engine_binary_and_standalone_kernel_relo
     let _ = k_child.wait();
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promotion() {
+    use cook::store::{fnv1a_hex, write_json_atomic, Address, Event, PromoteMeta};
+
+    let bin = agent_bin();
+
+    // Subcase A: Precreated `state/inbox/key-<occurrence>.json` with matching id+addr but
+    // WRONG_CONTENT must refuse to retire `pending_verify`; repairing it delivers real note!
+    {
+        let layout = temp_layout("r5-k3-wrong-key");
+        layout.ensure_dirs().expect("dirs");
+        let rel = layout.releases_dir().join("cook-r5-k3a");
+        fs::copy(&bin, &rel).expect("copy release");
+        fs::set_permissions(&rel, fs::Permissions::from_mode(0o755)).expect("chmod");
+        cook::store::replace_symlink_atomic(&layout.current_bin(), &rel).expect("link current");
+
+        let occ_id = "prom-r5-k3a-occ".to_string();
+        let meta = PromoteMeta {
+            promoted_ms: cook::store::now_ms(),
+            release_path: rel.display().to_string(),
+            notify_addr: Address::try_new("cli:promo").expect("addr"),
+            pending_verify: true,
+            continuation_note: Some("MY_TEST_R5_REAL_NOTE".into()),
+            occurrence_id: Some(occ_id.clone()),
+        };
+        write_json_atomic(&layout.promote_meta_path(), &meta).expect("write promote meta");
+
+        // Precreate forged keyed inbox event with matching id + addr but WRONG_CONTENT!
+        let forged_path = layout.inbox_dir().join(format!("key-{occ_id}.json"));
+        let forged = Event::signal(
+            occ_id.clone(),
+            Address::try_new("cli:promo").expect("addr"),
+            "promote",
+            "WRONG_CONTENT",
+            cook::store::now_ms(),
+        );
+        write_json_atomic(&forged_path, &forged).expect("write forged");
+
+        let child = Command::new(&bin)
+            .args(["boot", "--mock"])
+            .env("COOK_ROOT", layout.root())
+            .env("COOK_MIN_UPTIME_SECS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn boot");
+        let _guard = ChildGuard(child);
+        let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1_400));
+
+        // Promotion MUST remain unretired while the forged payload conflicts.
+        let meta_after: PromoteMeta = serde_json::from_str(
+            &fs::read_to_string(layout.promote_meta_path()).expect("read meta"),
+        )
+        .expect("parse meta");
+        assert!(
+            meta_after.pending_verify,
+            "forged keyed inbox payload must NOT retire pending_verify"
+        );
+        assert_eq!(
+            meta_after.continuation_note.as_deref(),
+            Some("MY_TEST_R5_REAL_NOTE")
+        );
+        drop(_guard);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase B: Directory placed at `state/.promote-enqueued-<hash>.done` must NOT retire
+    // `pending_verify`; removing the directory allows real continuation delivery and retirement!
+    {
+        let layout = temp_layout("r5-k3-dir-receipt");
+        layout.ensure_dirs().expect("dirs");
+        let rel = layout.releases_dir().join("cook-r5-k3b");
+        fs::copy(&bin, &rel).expect("copy release");
+        fs::set_permissions(&rel, fs::Permissions::from_mode(0o755)).expect("chmod");
+        cook::store::replace_symlink_atomic(&layout.current_bin(), &rel).expect("link current");
+
+        let occ_id = "prom-r5-k3b-occ".to_string();
+        let meta = PromoteMeta {
+            promoted_ms: cook::store::now_ms(),
+            release_path: rel.display().to_string(),
+            notify_addr: Address::try_new("cli:promo-b").expect("addr"),
+            pending_verify: true,
+            continuation_note: Some("MY_TEST_R5_DIR_RECOVERY".into()),
+            occurrence_id: Some(occ_id.clone()),
+        };
+        write_json_atomic(&layout.promote_meta_path(), &meta).expect("write promote meta");
+
+        let receipt_dir = layout
+            .promote_meta_path()
+            .parent()
+            .expect("state dir")
+            .join(format!(".promote-enqueued-{}.done", fnv1a_hex(&occ_id)));
+        fs::create_dir_all(&receipt_dir).expect("create fake receipt dir");
+
+        let child = Command::new(&bin)
+            .args(["boot", "--mock"])
+            .env("COOK_ROOT", layout.root())
+            .env("COOK_MIN_UPTIME_SECS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn boot");
+        let _guard = ChildGuard(child);
+        let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1_400));
+
+        let meta_blocked: PromoteMeta = serde_json::from_str(
+            &fs::read_to_string(layout.promote_meta_path()).expect("read meta"),
+        )
+        .expect("parse meta");
+        assert!(
+            meta_blocked.pending_verify,
+            "directory at receipt marker path must NOT silently retire promotion"
+        );
+        assert_eq!(
+            meta_blocked.continuation_note.as_deref(),
+            Some("MY_TEST_R5_DIR_RECOVERY")
+        );
+
+        // Remove the bogus directory while boot is running -> live recovery delivers note & retires!
+        fs::remove_dir_all(&receipt_dir).expect("repair receipt dir");
+        let dl = Instant::now() + Duration::from_secs(8);
+        let mut retired = false;
+        while Instant::now() < dl {
+            if let Ok(raw) = fs::read_to_string(layout.promote_meta_path()) {
+                if let Ok(m) = serde_json::from_str::<PromoteMeta>(&raw) {
+                    if !m.pending_verify && m.continuation_note.is_none() {
+                        retired = true;
+                        break;
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+        assert!(
+            retired,
+            "expected promotion to recover and retire after receipt dir removed"
+        );
+        drop(_guard);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}

@@ -27,13 +27,18 @@ use std::time::{Duration, Instant};
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum aggregate `data:` bytes accumulated across a single multi-line SSE event (8 MiB).
 const MAX_SSE_EVENT_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum aggregate decoded content bytes (`text` + `reasoning`/`thinking` + tool arguments)
+/// Maximum `data:` lines allowed inside a single SSE event.
+const MAX_SSE_EVENT_LINES: usize = 65_536;
+/// Maximum aggregate decoded content bytes (`text` + `reasoning`/`thinking` + tool ids/names/args)
 /// retained in RAM for one model step (16 MiB).
 const MAX_SSE_CONTENT_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum raw SSE `data:` wire framing bytes read across one model step (128 MiB).
-/// Streaming reasoning models wrap each 1-token delta (~4 B) in a ~400-500 B JSON envelope, so a
-/// legitimate 50k-token reasoning step transfers >20 MiB on the wire for only ~200 KiB in RAM.
+/// Maximum raw SSE wire bytes read across one model step including comments, event names, and
+/// delimiters (128 MiB). Streaming reasoning models wrap each 1-token delta (~4 B) in a ~400-500 B
+/// JSON envelope, so a legitimate 50k-token step transfers >20 MiB on the wire for ~200 KiB RAM.
 const MAX_SSE_WIRE_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum distinct tool calls / content blocks retained in a single model step.
+const MAX_SSE_TOOL_CALLS: usize = 256;
+const MAX_SSE_BLOCKS: usize = 256;
 
 /// Exact reversible edit record for an uncommitted live steer appended to `messages`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -837,26 +842,49 @@ struct SseEvent {
 }
 
 /// Bounded WHATWG-compliant SSE frame reader supporting `\r\n`, `\n`, bare `\r`, comments,
-/// `event:` fields, and multi-line `data:` concatenation.
+/// `event:` fields, multi-line `data:` concatenation, and total raw wire-byte accounting.
 struct SseReader<R: Read> {
     reader: BufReader<R>,
     line_buf: Vec<u8>,
+    wire_bytes: usize,
+    proto: &'static str,
 }
 
 impl<R: Read> SseReader<R> {
-    fn new(inner: R) -> Self {
+    fn new(inner: R, proto: &'static str) -> Self {
         Self {
             reader: BufReader::with_capacity(16 * 1024, inner),
             line_buf: Vec::with_capacity(512),
+            wire_bytes: 0,
+            proto,
         }
     }
 
-    /// Read one physical line terminated by `\n`, `\r\n`, or bare `\r` up to `MAX_SSE_LINE_BYTES`.
-    /// Returns `Ok(None)` on clean EOF.
-    fn read_line(&mut self) -> std::io::Result<Option<String>> {
+    fn charge_wire(&mut self, n: usize) -> Result<()> {
+        self.wire_bytes = self.wire_bytes.saturating_add(n);
+        if self.wire_bytes > MAX_SSE_WIRE_BYTES {
+            return Err(Error::invalid_input(format!(
+                "{} SSE step wire stream exceeded {} MiB safety limit",
+                self.proto,
+                MAX_SSE_WIRE_BYTES / (1024 * 1024)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Read one physical line terminated by `\n`, `\r\n`, or bare `\r` up to `MAX_SSE_LINE_BYTES`,
+    /// charging EVERY consumed socket byte (including comments, event headers, and delimiters)
+    /// against `MAX_SSE_WIRE_BYTES`. Returns `Ok(None)` on clean EOF.
+    fn read_line(
+        &mut self,
+        abort_check: &dyn Fn() -> Option<StreamAbort>,
+    ) -> Result<Option<String>> {
         self.line_buf.clear();
         loop {
-            let available = self.reader.fill_buf()?;
+            let available = self
+                .reader
+                .fill_buf()
+                .map_err(|err| map_stream_io_err("reading SSE stream", err, abort_check))?;
             if available.is_empty() {
                 if self.line_buf.is_empty() {
                     return Ok(None);
@@ -866,19 +894,21 @@ impl<R: Read> SseReader<R> {
             if let Some(pos) = available.iter().position(|&b| b == b'\n' || b == b'\r') {
                 let delim = available[pos];
                 let take = pos;
+                let consumed = pos + 1;
                 if self.line_buf.len() + take > MAX_SSE_LINE_BYTES {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
+                    return Err(Error::invalid_input(
                         "SSE line exceeded maximum allowed size",
                     ));
                 }
                 self.line_buf.extend_from_slice(&available[..take]);
-                self.reader.consume(pos + 1);
+                self.reader.consume(consumed);
+                self.charge_wire(consumed)?;
                 if delim == b'\r' {
                     // Consume paired '\n' of a CRLF sequence if immediately buffered/available.
                     if let Ok(next) = self.reader.fill_buf() {
                         if next.first() == Some(&b'\n') {
                             self.reader.consume(1);
+                            self.charge_wire(1)?;
                         }
                     }
                 }
@@ -886,13 +916,13 @@ impl<R: Read> SseReader<R> {
             }
             let avail_len = available.len();
             if self.line_buf.len() + avail_len > MAX_SSE_LINE_BYTES {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
+                return Err(Error::invalid_input(
                     "SSE line exceeded maximum allowed size",
                 ));
             }
             self.line_buf.extend_from_slice(available);
             self.reader.consume(avail_len);
+            self.charge_wire(avail_len)?;
         }
         Ok(Some(String::from_utf8_lossy(&self.line_buf).into_owned()))
     }
@@ -906,10 +936,7 @@ impl<R: Read> SseReader<R> {
         let mut event_name: Option<String> = None;
         let mut data_lines: Vec<String> = Vec::new();
         let mut event_bytes = 0usize;
-        while let Some(line) = self
-            .read_line()
-            .map_err(|err| map_stream_io_err("reading SSE stream", err, abort_check))?
-        {
+        while let Some(line) = self.read_line(abort_check)? {
             if let Some(reason) = abort_check() {
                 return Err(stream_abort_error(reason));
             }
@@ -936,12 +963,13 @@ impl<R: Read> SseReader<R> {
                 "data" => {
                     event_bytes = event_bytes.saturating_add(raw_val.len() + 1);
                     if event_bytes > MAX_SSE_EVENT_BYTES {
-                        return Err(Error::io(
-                            "reading SSE stream",
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "SSE event exceeded maximum allowed size",
-                            ),
+                        return Err(Error::invalid_input(
+                            "SSE event exceeded maximum allowed size",
+                        ));
+                    }
+                    if data_lines.len() >= MAX_SSE_EVENT_LINES {
+                        return Err(Error::invalid_input(
+                            "SSE event line count exceeded safety limit",
                         ));
                     }
                     data_lines.push(raw_val.to_string());
@@ -1052,6 +1080,105 @@ fn build_openai_assistant_message(text: &str, reasoning: &str, tool_calls: &[Too
     Value::Object(obj)
 }
 
+fn charge_content(content_bytes: &mut usize, add: usize, proto: &str) -> Result<()> {
+    *content_bytes = content_bytes.saturating_add(add);
+    if *content_bytes > MAX_SSE_CONTENT_BYTES {
+        return Err(Error::invalid_input(format!(
+            "{proto} SSE step payload exceeded {} MiB safety limit",
+            MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
+/// Read a non-SSE JSON response body up to `MAX_SSE_CONTENT_BYTES`, returning a terminal
+/// `InvalidInput` error on oversize (never retried as transport I/O) and verifying `abort_check`
+/// both during and immediately after reading so past-deadline replies never sneak through.
+fn read_bounded_json_body(
+    resp: ureq::Response,
+    proto: &str,
+    abort_check: &dyn Fn() -> Option<StreamAbort>,
+) -> Result<String> {
+    if let Some(reason) = abort_check() {
+        return Err(stream_abort_error(reason));
+    }
+    let mut reader = resp.into_reader();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Some(reason) = abort_check() {
+                    return Err(stream_abort_error(reason));
+                }
+                if buf.len().saturating_add(n) > MAX_SSE_CONTENT_BYTES {
+                    return Err(Error::invalid_input(format!(
+                        "{proto} JSON response exceeded {} MiB safety limit",
+                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
+                    )));
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) => {
+                return Err(map_stream_io_err(
+                    &format!("reading {proto} JSON response"),
+                    err,
+                    abort_check,
+                ));
+            }
+        }
+    }
+    if let Some(reason) = abort_check() {
+        return Err(stream_abort_error(reason));
+    }
+    String::from_utf8(buf).map_err(|err| {
+        Error::invalid_input(format!("{proto} JSON response was not valid UTF-8: {err}"))
+    })
+}
+
+/// Strip all tool-call / `tool_use` entries from an assistant message so a `max_tokens`-truncated
+/// tool batch never persists orphaned calls without matching tool results in session history.
+pub(super) fn strip_tool_calls_from_assistant_message(
+    protocol: ApiProtocol,
+    assistant_msg: &Value,
+    text: &str,
+    reasoning: &str,
+) -> Option<Value> {
+    match protocol {
+        ApiProtocol::OpenAi => {
+            if text.is_empty() {
+                None
+            } else {
+                Some(build_openai_assistant_message(text, reasoning, &[]))
+            }
+        }
+        ApiProtocol::Anthropic => {
+            let mut filtered: Vec<Value> = assistant_msg
+                .get("content")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|b| b.get("type").and_then(Value::as_str) != Some("tool_use"))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has_text_block = filtered
+                .iter()
+                .any(|b| b.get("type").and_then(Value::as_str) == Some("text"));
+            if !has_text_block && !text.is_empty() {
+                filtered.push(json!({ "type": "text", "text": text }));
+            }
+            if filtered.is_empty() {
+                None
+            } else {
+                Some(json!({ "role": "assistant", "content": filtered }))
+            }
+        }
+    }
+}
+
 fn classify_openai_stop(
     saw_done: bool,
     finish_reason: Option<&str>,
@@ -1081,14 +1208,12 @@ fn read_openai_response(
     abort_check: &dyn Fn() -> Option<StreamAbort>,
 ) -> Result<StepOutput> {
     if !is_sse_response(&resp) {
-        let text = resp
-            .into_string()
-            .map_err(|err| map_stream_io_err("reading OpenAI JSON response", err, abort_check))?;
+        let text = read_bounded_json_body(resp, "OpenAI", abort_check)?;
         let val: Value = serde_json::from_str(&text)?;
         return parse_openai_json(&val, on_delta);
     }
 
-    let mut sse = SseReader::new(resp.into_reader());
+    let mut sse = SseReader::new(resp.into_reader(), "OpenAI");
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut served_model: Option<String> = None;
@@ -1102,7 +1227,6 @@ fn read_openai_response(
     // Map tool call stream index -> (id, name, arguments_buf)
     let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut last_tc_idx: Option<usize> = None;
-    let mut wire_bytes: usize = 0;
     let mut content_bytes: usize = 0;
 
     loop {
@@ -1112,13 +1236,6 @@ fn read_openai_response(
         let Some(ev) = sse.next_event(abort_check)? else {
             break;
         };
-        wire_bytes = wire_bytes.saturating_add(ev.data.len());
-        if wire_bytes > MAX_SSE_WIRE_BYTES {
-            return Err(Error::msg(format!(
-                "OpenAI SSE step wire stream exceeded {} MiB safety limit",
-                MAX_SSE_WIRE_BYTES / (1024 * 1024)
-            )));
-        }
         let data = ev.data.trim();
         if data.is_empty() {
             continue;
@@ -1185,13 +1302,7 @@ fn read_openai_response(
                 .and_then(Value::as_str)
             {
                 if !rc.is_empty() {
-                    content_bytes = content_bytes.saturating_add(rc.len());
-                    if content_bytes > MAX_SSE_CONTENT_BYTES {
-                        return Err(Error::msg(format!(
-                            "OpenAI SSE step payload exceeded {} MiB safety limit",
-                            MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                        )));
-                    }
+                    charge_content(&mut content_bytes, rc.len(), "OpenAI")?;
                     reasoning.push_str(rc);
                 }
             }
@@ -1206,7 +1317,17 @@ fn read_openai_response(
                         None if has_new_id => tc_acc.keys().next_back().map_or(0, |k| k + 1),
                         None => last_tc_idx.unwrap_or(0),
                     };
+                    if !tc_acc.contains_key(&idx) && tc_acc.len() >= MAX_SSE_TOOL_CALLS {
+                        return Err(Error::invalid_input(
+                            "OpenAI SSE tool call count exceeded safety limit",
+                        ));
+                    }
                     last_tc_idx = Some(idx);
+                    if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                        if !id.is_empty() {
+                            charge_content(&mut content_bytes, id.len(), "OpenAI")?;
+                        }
+                    }
                     let entry = tc_acc
                         .entry(idx)
                         .or_insert_with(|| (String::new(), String::new(), String::new()));
@@ -1217,23 +1338,11 @@ fn read_openai_response(
                     }
                     if let Some(func) = tc.get("function") {
                         if let Some(name) = func.get("name").and_then(Value::as_str) {
-                            content_bytes = content_bytes.saturating_add(name.len());
-                            if content_bytes > MAX_SSE_CONTENT_BYTES {
-                                return Err(Error::msg(format!(
-                                    "OpenAI SSE step payload exceeded {} MiB safety limit",
-                                    MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                                )));
-                            }
+                            charge_content(&mut content_bytes, name.len(), "OpenAI")?;
                             entry.1.push_str(name);
                         }
                         if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                            content_bytes = content_bytes.saturating_add(args.len());
-                            if content_bytes > MAX_SSE_CONTENT_BYTES {
-                                return Err(Error::msg(format!(
-                                    "OpenAI SSE step payload exceeded {} MiB safety limit",
-                                    MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                                )));
-                            }
+                            charge_content(&mut content_bytes, args.len(), "OpenAI")?;
                             entry.2.push_str(args);
                         }
                     }
@@ -1242,13 +1351,7 @@ fn read_openai_response(
 
             if let Some(piece) = delta.get("content").and_then(Value::as_str) {
                 if !piece.is_empty() {
-                    content_bytes = content_bytes.saturating_add(piece.len());
-                    if content_bytes > MAX_SSE_CONTENT_BYTES {
-                        return Err(Error::msg(format!(
-                            "OpenAI SSE step payload exceeded {} MiB safety limit",
-                            MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                        )));
-                    }
+                    charge_content(&mut content_bytes, piece.len(), "OpenAI")?;
                     text.push_str(piece);
                     if tc_acc.is_empty() {
                         if let Some(cb) = on_delta {
@@ -1258,6 +1361,9 @@ fn read_openai_response(
                 }
             }
         }
+    }
+    if let Some(reason) = abort_check() {
+        return Err(stream_abort_error(reason));
     }
 
     let tool_calls: Vec<ToolCall> = tc_acc
@@ -1340,6 +1446,11 @@ fn parse_openai_json(resp: &Value, on_delta: Option<StreamCallback<'_>>) -> Resu
         .unwrap_or("")
         .to_string();
     let tool_calls = parse_openai_tool_calls(msg.get("tool_calls"));
+    if tool_calls.len() > MAX_SSE_TOOL_CALLS {
+        return Err(Error::invalid_input(
+            "OpenAI JSON tool call count exceeded safety limit",
+        ));
+    }
     if tool_calls.is_empty() && !text.is_empty() {
         if let Some(cb) = on_delta {
             cb(&text);
@@ -1395,9 +1506,7 @@ fn read_anthropic_response(
     abort_check: &dyn Fn() -> Option<StreamAbort>,
 ) -> Result<StepOutput> {
     if !is_sse_response(&resp) {
-        let text = resp.into_string().map_err(|err| {
-            map_stream_io_err("reading Anthropic JSON response", err, abort_check)
-        })?;
+        let text = read_bounded_json_body(resp, "Anthropic", abort_check)?;
         let val: Value = serde_json::from_str(&text)?;
         return parse_anthropic_json(&val, on_delta);
     }
@@ -1417,7 +1526,7 @@ fn read_anthropic_response(
         Ignored,
     }
 
-    let mut sse = SseReader::new(resp.into_reader());
+    let mut sse = SseReader::new(resp.into_reader(), "Anthropic");
     let mut served_model: Option<String> = None;
     let mut usage = StepUsage {
         accounting: TokenAccounting::Exclusive,
@@ -1428,7 +1537,6 @@ fn read_anthropic_response(
     let mut saw_tool = false;
     let mut saw_message_stop = false;
     let mut stop_reason_raw: Option<String> = None;
-    let mut wire_bytes: usize = 0;
     let mut content_bytes: usize = 0;
 
     loop {
@@ -1438,13 +1546,6 @@ fn read_anthropic_response(
         let Some(frame) = sse.next_event(abort_check)? else {
             break;
         };
-        wire_bytes = wire_bytes.saturating_add(frame.data.len());
-        if wire_bytes > MAX_SSE_WIRE_BYTES {
-            return Err(Error::msg(format!(
-                "Anthropic SSE step wire stream exceeded {} MiB safety limit",
-                MAX_SSE_WIRE_BYTES / (1024 * 1024)
-            )));
-        }
         let data = frame.data.trim();
         if data.is_empty() {
             continue;
@@ -1508,6 +1609,11 @@ fn read_anthropic_response(
             }
             Some("content_block_start") => {
                 let idx = ev.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if !blocks.contains_key(&idx) && blocks.len() >= MAX_SSE_BLOCKS {
+                    return Err(Error::invalid_input(
+                        "Anthropic SSE content block count exceeded safety limit",
+                    ));
+                }
                 let cb = ev.get("content_block");
                 let acc = match cb.and_then(|b| b.get("type")).and_then(Value::as_str) {
                     Some("text") => {
@@ -1516,7 +1622,7 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        content_bytes = content_bytes.saturating_add(init.len());
+                        charge_content(&mut content_bytes, init.len(), "Anthropic")?;
                         if !init.is_empty() {
                             cumulative_text.push_str(&init);
                             if !saw_tool {
@@ -1538,9 +1644,11 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        content_bytes = content_bytes
-                            .saturating_add(thinking.len())
-                            .saturating_add(signature.len());
+                        charge_content(
+                            &mut content_bytes,
+                            thinking.len().saturating_add(signature.len()),
+                            "Anthropic",
+                        )?;
                         BlockAcc::Thinking {
                             thinking,
                             signature,
@@ -1552,7 +1660,7 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        content_bytes = content_bytes.saturating_add(data.len());
+                        charge_content(&mut content_bytes, data.len(), "Anthropic")?;
                         BlockAcc::RedactedThinking(data)
                     }
                     Some("tool_use") => {
@@ -1568,21 +1676,27 @@ fn read_anthropic_response(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        content_bytes = content_bytes.saturating_add(name.len());
+                        let init_json = cb
+                            .and_then(|b| b.get("input"))
+                            .and_then(Value::as_object)
+                            .filter(|obj| !obj.is_empty())
+                            .and_then(|obj| serde_json::to_string(obj).ok())
+                            .unwrap_or_default();
+                        charge_content(
+                            &mut content_bytes,
+                            id.len()
+                                .saturating_add(name.len())
+                                .saturating_add(init_json.len()),
+                            "Anthropic",
+                        )?;
                         BlockAcc::Tool {
                             id,
                             name,
-                            json_buf: String::new(),
+                            json_buf: init_json,
                         }
                     }
                     _ => BlockAcc::Ignored,
                 };
-                if content_bytes > MAX_SSE_CONTENT_BYTES {
-                    return Err(Error::msg(format!(
-                        "Anthropic SSE step payload exceeded {} MiB safety limit",
-                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                    )));
-                }
                 blocks.insert(idx, acc);
             }
             Some("content_block_delta") => {
@@ -1594,13 +1708,7 @@ fn read_anthropic_response(
                     match (acc, delta.get("type").and_then(Value::as_str)) {
                         (BlockAcc::Text(buf), Some("text_delta")) => {
                             if let Some(piece) = delta.get("text").and_then(Value::as_str) {
-                                content_bytes = content_bytes.saturating_add(piece.len());
-                                if content_bytes > MAX_SSE_CONTENT_BYTES {
-                                    return Err(Error::msg(format!(
-                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
-                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                                    )));
-                                }
+                                charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 buf.push_str(piece);
                                 cumulative_text.push_str(piece);
                                 if !saw_tool {
@@ -1612,37 +1720,19 @@ fn read_anthropic_response(
                         }
                         (BlockAcc::Thinking { thinking, .. }, Some("thinking_delta")) => {
                             if let Some(piece) = delta.get("thinking").and_then(Value::as_str) {
-                                content_bytes = content_bytes.saturating_add(piece.len());
-                                if content_bytes > MAX_SSE_CONTENT_BYTES {
-                                    return Err(Error::msg(format!(
-                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
-                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                                    )));
-                                }
+                                charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 thinking.push_str(piece);
                             }
                         }
                         (BlockAcc::Thinking { signature, .. }, Some("signature_delta")) => {
                             if let Some(piece) = delta.get("signature").and_then(Value::as_str) {
-                                content_bytes = content_bytes.saturating_add(piece.len());
-                                if content_bytes > MAX_SSE_CONTENT_BYTES {
-                                    return Err(Error::msg(format!(
-                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
-                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                                    )));
-                                }
+                                charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 signature.push_str(piece);
                             }
                         }
                         (BlockAcc::Tool { json_buf, .. }, Some("input_json_delta")) => {
                             if let Some(piece) = delta.get("partial_json").and_then(Value::as_str) {
-                                content_bytes = content_bytes.saturating_add(piece.len());
-                                if content_bytes > MAX_SSE_CONTENT_BYTES {
-                                    return Err(Error::msg(format!(
-                                        "Anthropic SSE step payload exceeded {} MiB safety limit",
-                                        MAX_SSE_CONTENT_BYTES / (1024 * 1024)
-                                    )));
-                                }
+                                charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 json_buf.push_str(piece);
                             }
                         }
@@ -1652,6 +1742,9 @@ fn read_anthropic_response(
             }
             _ => {}
         }
+    }
+    if let Some(reason) = abort_check() {
+        return Err(stream_abort_error(reason));
     }
 
     let mut assistant_blocks = Vec::new();
@@ -1750,6 +1843,11 @@ fn parse_anthropic_json(resp: &Value, on_delta: Option<StreamCallback<'_>>) -> R
                 truncate_chars(&resp.to_string(), 260)
             ))
         })?;
+    if blocks.len() > MAX_SSE_BLOCKS {
+        return Err(Error::invalid_input(
+            "Anthropic JSON content block count exceeded safety limit",
+        ));
+    }
     let mut text_parts = Vec::new();
     let mut thinking_parts = Vec::new();
     let mut tool_calls = Vec::new();

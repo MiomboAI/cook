@@ -4956,5 +4956,222 @@ class TestSlackSandboxLinks(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class TestAstraRound5Gates(unittest.TestCase):
+    def test_d1_memory_v3_upgrade_preserves_index_on_partial_empty_and_bad_seq_logs(self) -> None:
+        import sqlite3
+
+        mem_ctl = str(REPO / "plugins" / "memory" / "ctl")
+        row1 = json.dumps({
+            "seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-15T00:00:01Z",
+            "addr": "sim:dm:D1", "direction": "in", "kind": "message",
+            "sender": "alice", "trust": "owner", "event_id": "e1", "text": "alpha survivor token",
+        })
+        row2 = json.dumps({
+            "seq": 2, "ts_ms": 2000, "iso_utc": "2026-12-15T00:00:02Z",
+            "addr": "sim:dm:D1", "direction": "out", "kind": "message",
+            "sender": "agent", "trust": None, "event_id": "e1", "text": "beta survivor token",
+        })
+        cases = [
+            ("mixed_valid_and_corrupt", row1 + "\n{not valid json\n"),
+            ("empty_file", ""),
+            ("unterminated_only", row1),
+            ("bad_seq_string", json.dumps({"seq": "bad", "ts_ms": 1}) + "\n"),
+            ("bad_seq_bool", json.dumps({"seq": True, "ts_ms": 1}) + "\n"),
+        ]
+        for label, bad_payload in cases:
+            with self.subTest(case=label):
+                tmp = Path(tempfile.mkdtemp(prefix=f"cook-r5-d1-{label}-"))
+                try:
+                    mem_dir = tmp / "state" / "memory"
+                    mem_dir.mkdir(parents=True, exist_ok=True)
+                    ev_log = mem_dir / "events.jsonl"
+                    ev_log.write_text(row1 + "\n" + row2 + "\n", encoding="utf-8")
+                    env = {**os.environ, "COOK_ROOT": str(tmp), "COOK_PLUGINS_DIR": str(REPO / "plugins")}
+                    subprocess.run([sys.executable, mem_ctl, "describe"], env=env, check=True, capture_output=True)
+                    # Simulate a v3 index on disk before replacing events.jsonl with bad content.
+                    con = sqlite3.connect(str(mem_dir / "index.sqlite"))
+                    con.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+                    con.commit()
+                    con.close()
+
+                    ev_log.write_text(bad_payload, encoding="utf-8")
+                    sr = json.loads(subprocess.check_output(
+                        [sys.executable, mem_ctl, "search", "survivor"], env=env, text=True
+                    ))
+                    self.assertEqual(len(sr.get("matches", [])), 2, f"{label}: both v3 rows must survive: {sr}")
+                    self.assertEqual(sr.get("source_status"), "corrupt", f"{label}: {sr}")
+                    con = sqlite3.connect(str(mem_dir / "index.sqlite"))
+                    sv = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+                    con.close()
+                    self.assertEqual(sv[0], "3", f"{label}: schema_version must remain v3 on aborted upgrade")
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+
+        # Positive control: clean valid log atomically upgrades v3 -> v4!
+        tmp = Path(tempfile.mkdtemp(prefix="cook-r5-d1-clean-"))
+        try:
+            mem_dir = tmp / "state" / "memory"
+            mem_dir.mkdir(parents=True, exist_ok=True)
+            ev_log = mem_dir / "events.jsonl"
+            ev_log.write_text(row1 + "\n" + row2 + "\n", encoding="utf-8")
+            env = {**os.environ, "COOK_ROOT": str(tmp), "COOK_PLUGINS_DIR": str(REPO / "plugins")}
+            subprocess.run([sys.executable, mem_ctl, "describe"], env=env, check=True, capture_output=True)
+            con = sqlite3.connect(str(mem_dir / "index.sqlite"))
+            con.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+            con.commit()
+            con.close()
+            ev_log.write_text(row1 + "\n", encoding="utf-8")
+            sr = json.loads(subprocess.check_output(
+                [sys.executable, mem_ctl, "search", "survivor"], env=env, text=True
+            ))
+            self.assertEqual(len(sr.get("matches", [])), 1, sr)
+            desc = json.loads(subprocess.check_output(
+                [sys.executable, mem_ctl, "describe"], env=env, text=True
+            ))
+            self.assertEqual(desc.get("source_status"), "ok", desc)
+            self.assertEqual(desc.get("schema_version"), "4", desc)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_p2_worker_outcome_rejects_false_null_and_empty_present_outcomes(self) -> None:
+        sys.path.insert(0, str(REPO / "plugins" / "workers"))
+        import runner  # type: ignore
+
+        for raw_json in (
+            '{"response":"answer","outcome":false}',
+            '{"response":"answer","outcome":null}',
+            '{"response":"answer","outcome":""}',
+            '{"response":"answer","outcome":123}',
+            '{"response":"answer","outcome":"refusal"}',
+        ):
+            parsed = runner.parse_engine_stdout(raw_json, None)
+            ok, status, err = runner.evaluate_worker_result("openai", 0, parsed, "")
+            self.assertFalse(ok, f"expected rejection for {raw_json}, got {(ok, status, err)}")
+            self.assertIsNotNone(err)
+
+        ok_done, st_done, _ = runner.evaluate_worker_result(
+            "openai", 0, runner.parse_engine_stdout('{"response":"answer","outcome":"completed"}', None), ""
+        )
+        self.assertTrue(ok_done and st_done == "completed")
+        # Legacy envelope without `"outcome"` key remains accepted.
+        ok_leg, st_leg, _ = runner.evaluate_worker_result(
+            "codex", 0, runner.parse_engine_stdout('{"response":"answer"}', None), ""
+        )
+        self.assertTrue(ok_leg and st_leg == "completed")
+
+    def test_e1_and_e3_resilience_and_harbor_collectors_reject_forged_inputs(self) -> None:
+        import asyncio
+        import types
+
+        sys.path.insert(0, str(REPO / "eval"))
+        from harness_bench import runners as hb_runners  # type: ignore
+
+        # E1: Reject bogus role, reject `trim_count: 0` + "[trimmed my garden]", accept real legacy nested record!
+        tmp = Path(tempfile.mkdtemp(prefix="cook-r5-e1-"))
+        try:
+            sdir = tmp / "state" / "sessions"
+            sdir.mkdir(parents=True)
+            (sdir / "x.archive.jsonl").write_text('{"role":"bogus"}\n', encoding="utf-8")
+            self.assertEqual(hb_runners.collect_cook_resilience_meta(tmp)["trim_events"], 0)
+
+            (sdir / "x.archive.jsonl").unlink()
+            (sdir / "s1.json").write_text(
+                json.dumps({"trim_count": 0, "messages": [{"role": "user", "content": "[trimmed my garden]"}]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(hb_runners.collect_cook_resilience_meta(tmp)["trim_events"], 0)
+
+            # Real nested legacy archive (session without trim_count) counts as 1 trim.
+            (sdir / "s1.json").write_text(json.dumps({"messages": []}), encoding="utf-8")
+            (sdir / "s1.archive.jsonl").write_text(
+                json.dumps({"archived_ms": 1000, "message": {"role": "user", "content": "hello"}}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hb_runners.collect_cook_resilience_meta(tmp)["trim_events"], 1)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        # E3: Harbor collector rejects string `"false"` usage_complete, negative input_tokens,
+        # and inclusive cache_read_tokens > input_tokens!
+        fake_harbor = types.ModuleType("harbor")
+        fake_harbor_agents = types.ModuleType("harbor.agents")
+        fake_harbor_base = types.ModuleType("harbor.agents.base")
+        fake_harbor_env = types.ModuleType("harbor.environments")
+        fake_harbor_env_base = types.ModuleType("harbor.environments.base")
+        fake_harbor_models = types.ModuleType("harbor.models")
+        fake_harbor_models_agent = types.ModuleType("harbor.models.agent")
+        fake_harbor_models_ctx = types.ModuleType("harbor.models.agent.context")
+
+        class _BaseAgent:
+            def __init__(self, logs_dir: Path, model_name: str | None = None, *args: Any, **kwargs: Any) -> None:
+                self.logs_dir = logs_dir
+                self.model_name = model_name
+
+        class _AgentContext:
+            n_input_tokens: int | None = None
+            n_cache_tokens: int | None = None
+            n_output_tokens: int | None = None
+            metadata: dict[str, Any] = {}
+
+        fake_harbor_base.BaseAgent = _BaseAgent  # type: ignore
+        fake_harbor_env_base.BaseEnvironment = object  # type: ignore
+        fake_harbor_models_ctx.AgentContext = _AgentContext  # type: ignore
+        saved_mods = {
+            name: sys.modules.get(name)
+            for name in (
+                "harbor", "harbor.agents", "harbor.agents.base",
+                "harbor.environments", "harbor.environments.base",
+                "harbor.models", "harbor.models.agent", "harbor.models.agent.context",
+            )
+        }
+        try:
+            sys.modules.update({
+                "harbor": fake_harbor,
+                "harbor.agents": fake_harbor_agents,
+                "harbor.agents.base": fake_harbor_base,
+                "harbor.environments": fake_harbor_env,
+                "harbor.environments.base": fake_harbor_env_base,
+                "harbor.models": fake_harbor_models,
+                "harbor.models.agent": fake_harbor_models_agent,
+                "harbor.models.agent.context": fake_harbor_models_ctx,
+            })
+            import importlib
+            ha = importlib.import_module("harness_bench.harbor_adapter")
+            ha = importlib.reload(ha)
+
+            for bad_usage in (
+                {"input_tokens": 2, "output_tokens": 7, "usage_complete": "false"},
+                {"input_tokens": -2, "output_tokens": 7, "usage_complete": True},
+                {"input_tokens": 5, "output_tokens": 7, "cache_read_tokens": 10, "accounting": "inclusive", "usage_complete": True},
+            ):
+                tmp2 = Path(tempfile.mkdtemp(prefix="cook-r5-e3-"))
+                try:
+                    agent = ha.CookHarborAgent(logs_dir=tmp2, model_name="openai/test")
+                    agent._t0 = time.time()
+                    payload = json.dumps({"outcome": "completed", "response": "ok", "usage": bad_usage})
+
+                    class _FakeEnv:
+                        async def exec(self, cmd: str, **_kw: Any) -> Any:
+                            if "result.json" in cmd:
+                                return types.SimpleNamespace(return_code=0, stdout=payload)
+                            return types.SimpleNamespace(return_code=0, stdout="")
+
+                        async def download_dir(self, _src: str, _dst: Path) -> None:
+                            return None
+
+                    ctx = _AgentContext()
+                    asyncio.run(agent._collect(_FakeEnv(), ctx, exit_code=0))
+                    self.assertFalse(ctx.metadata["usage_known"], f"must reject {bad_usage}: {ctx.metadata}")
+                    self.assertIsNone(ctx.n_input_tokens)
+                finally:
+                    shutil.rmtree(tmp2, ignore_errors=True)
+        finally:
+            for name, prev in saved_mods.items():
+                if prev is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev
+
+
 if __name__ == "__main__":
     unittest.main()

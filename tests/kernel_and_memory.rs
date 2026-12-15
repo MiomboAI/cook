@@ -1564,7 +1564,8 @@ fn kernel_recovers_abandoned_timers_repairs_event_log_and_quarantines_panicking_
     };
     wait_ready(&layout);
 
-    // Push poison event that panics on every attempt -> caught, retried up to 3, then quarantined!
+    // Push event that panics after admission -> caught, held in `.uncertain/` immediately after
+    // 1 attempt with ZERO automatic replay (at-most-once execution safety)!
     InboxSpool::new(layout.inbox_dir())
         .push(&Event {
             id: "poison-1".into(),
@@ -1585,19 +1586,25 @@ fn kernel_recovers_abandoned_timers_repairs_event_log_and_quarantines_panicking_
     stop.store(true, Ordering::Relaxed);
     assert_eq!(k.join().expect("join").expect("ok"), KernelExit::Shutdown);
 
-    assert_eq!(panic_attempts.load(Ordering::SeqCst), 3);
-    assert!(seen_retry_note.load(Ordering::SeqCst));
+    assert_eq!(
+        panic_attempts.load(Ordering::SeqCst),
+        1,
+        "post-admission panic must NEVER auto-replay side effects"
+    );
+    assert!(!seen_retry_note.load(Ordering::SeqCst));
     assert!(
         replies.iter().any(|r| r.text.contains("recovered wake")),
         "expected abandoned timer to fire: {replies:?}"
     );
     assert!(
-        replies.iter().any(|r| r.text.contains("quarantined")),
-        "expected quarantine notice: {replies:?}"
+        replies
+            .iter()
+            .any(|r| r.text.contains("quarantined") && r.text.contains("poison-1")),
+        "expected uncertain quarantine notice naming event ID: {replies:?}"
     );
     assert_eq!(
-        fs::read_dir(layout.inbox_dir().join(".poison"))
-            .expect("poison dir")
+        fs::read_dir(layout.inbox_dir().join(".uncertain"))
+            .expect("uncertain dir")
             .count(),
         1
     );
@@ -2644,19 +2651,27 @@ fn timer_cancel_while_claimed_never_resurrects_and_ignores_partial_suffix() {
         "cancelled in-flight recurring timer must not resurrect a successor"
     );
 
-    // InboxSpool::push_with_key deduplicates across distinct timestamps!
+    // InboxSpool::push_with_key deduplicates identical semantic payloads across distinct timestamps
+    // AND rejects mismatched payload content even when id + addr match (K3)!
     let inbox = InboxSpool::new(layout.inbox_dir());
     let ev_a = Event::signal("k1", addr.clone(), "timer", "a", 2_000);
-    let ev_b = Event::signal("k1", addr, "timer", "b", 3_000);
+    let ev_a_later = Event::signal("k1", addr.clone(), "timer", "a", 3_000);
+    let ev_wrong_body = Event::signal("k1", addr, "timer", "WRONG_CONTENT", 3_500);
     let p_a = inbox
         .push_with_key("timer-rec-0-2000", &ev_a)
         .expect("push a");
     let p_b = inbox
-        .push_with_key("timer-rec-0-2000", &ev_b)
-        .expect("push b");
+        .push_with_key("timer-rec-0-2000", &ev_a_later)
+        .expect("push identical payload later ts");
     assert_eq!(
         p_a, p_b,
         "push_with_key must produce identical path regardless of ts_ms"
+    );
+    assert!(
+        inbox
+            .push_with_key("timer-rec-0-2000", &ev_wrong_body)
+            .is_err(),
+        "push_with_key must reject mismatched payload text even when id/addr match"
     );
 
     // Precreated directory or corrupt JSON at keyed path MUST return Err, never Ok!
@@ -2949,6 +2964,653 @@ fn fallback_catchup_hands_off_result_to_next_primary_turn() {
     assert!(
         final_rec.fallback_catchup.is_none(),
         "fallback_catchup must be cleared after successful primary turn"
+    );
+    let _ = fs::remove_dir_all(layout.root());
+}
+
+#[test]
+fn astra_r5_k1_symlink_corrupt_prepared_and_panic_never_replay() {
+    use std::os::unix::fs::symlink;
+
+    let mk_sys_msg = |id: &str, text: &str, ts: u64| Event {
+        id: id.into(),
+        addr: Address::try_new("system:boot").expect("addr"),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        text: text.into(),
+        ts_ms: ts,
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+    };
+
+    // Subcase 1: Mid-turn symlink to `{broken` at scoped prepared JSON path + blocked sink.
+    // Engine runs ONCE (effect=1), prepared disk save fails, `.inflight` MUST survive (never
+    // fooled by `is_file()` following the symlink!), and after repair+restart the event holds in
+    // `.uncertain/` with ZERO second effect!
+    {
+        let layout = temp_layout("r5-k1-symlink");
+        layout.ensure_dirs().expect("dirs");
+        let ev = mk_sys_msg("ev-sym-1", "RUN_ONCE_SYM", 10_000);
+        let scope_hex = cook::store::fnv1a_hex(&format!("{}|msg|{}", ev.addr.as_str(), ev.id));
+        let prep_json = layout.prepared_dir().join(format!("{scope_hex}.json"));
+        let broken_target = layout.root().join("broken_target.json");
+        fs::write(&broken_target, "{broken").expect("broken target");
+
+        // Block system:boot sink with a directory.
+        let sink_path = layout.threads_dir().join(format!(
+            "{}.last_reply.txt",
+            cook::store::fnv1a_hex("system:boot")
+        ));
+        fs::create_dir_all(&sink_path).expect("block sink");
+
+        let effects = Arc::new(AtomicUsize::new(0));
+        let engine: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+            let effects = Arc::clone(&effects);
+            let prep_json = prep_json.clone();
+            let broken_target = broken_target.clone();
+            move |_req| {
+                let n = effects.fetch_add(1, Ordering::SeqCst) + 1;
+                // Place symlink right before save_prepared runs (also blocks disk persistence).
+                if !prep_json.exists() && fs::symlink_metadata(&prep_json).is_err() {
+                    symlink(&broken_target, &prep_json).expect("symlink");
+                }
+                Ok(TurnResult {
+                    response: format!("OK_{n}"),
+                    session_id: Some("s-sym".into()),
+                    served_model: Some("mock".into()),
+                    ..TurnResult::default()
+                })
+            }
+        }));
+
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        inbox.push(&ev).expect("push");
+
+        let stop1 = Arc::new(AtomicBool::new(false));
+        let k1 = {
+            let layout = layout.clone();
+            let eng: Arc<dyn Engine> = Arc::clone(&engine);
+            let stop = Arc::clone(&stop1);
+            thread::spawn(move || run_kernel(layout, eng, stop))
+        };
+        wait_ready(&layout);
+        let dl1 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl1 && effects.load(Ordering::SeqCst) < 1 {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(120));
+        stop1.store(true, Ordering::Relaxed);
+        let _ = k1.join();
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(
+            fs::symlink_metadata(layout.prepared_dir().join(format!("{scope_hex}.inflight")))
+                .is_ok(),
+            ".inflight claim must remain on disk when scoped prepared path is a symlink to broken target"
+        );
+
+        // Repair both symlink and sink, then restart without re-injecting -> MUST NOT replay!
+        let _ = fs::remove_file(&prep_json);
+        let _ = fs::remove_dir_all(&sink_path);
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let eng: Arc<dyn Engine> = Arc::clone(&engine);
+            let stop = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, eng, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl2 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl2 {
+            if unc_dir.is_dir()
+                && fs::read_dir(&unc_dir)
+                    .map(|mut d| d.next().is_some())
+                    .unwrap_or(false)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+        assert_eq!(
+            effects.load(Ordering::SeqCst),
+            1,
+            "symlinked prepared receipt must never replay a second effect after repair+restart"
+        );
+        assert!(unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().count() == 1);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 2: Valid pending prepared JSON saved cleanly (`.inflight` cleared), then corrupted on
+    // disk to `{broken` before restart -> MUST hold in `.uncertain/`, NEVER replay!
+    {
+        let layout = temp_layout("r5-k1-corrupt-prepared");
+        layout.ensure_dirs().expect("dirs");
+        let ev = mk_sys_msg("ev-corrupt-1", "RUN_ONCE_CORRUPT", 11_000);
+        let scope_hex = cook::store::fnv1a_hex(&format!("{}|msg|{}", ev.addr.as_str(), ev.id));
+        let prep_json = layout.prepared_dir().join(format!("{scope_hex}.json"));
+        let sink_path = layout.threads_dir().join(format!(
+            "{}.last_reply.txt",
+            cook::store::fnv1a_hex("system:boot")
+        ));
+        fs::create_dir_all(&sink_path).expect("block sink");
+
+        let effects = Arc::new(AtomicUsize::new(0));
+        let engine: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+            let effects = Arc::clone(&effects);
+            move |_req| {
+                let n = effects.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(TurnResult {
+                    response: format!("OK_{n}"),
+                    session_id: Some("s-cor".into()),
+                    served_model: Some("mock".into()),
+                    ..TurnResult::default()
+                })
+            }
+        }));
+        InboxSpool::new(layout.inbox_dir()).push(&ev).expect("push");
+        let stop1 = Arc::new(AtomicBool::new(false));
+        let k1 = {
+            let layout = layout.clone();
+            let eng: Arc<dyn Engine> = Arc::clone(&engine);
+            let stop = Arc::clone(&stop1);
+            thread::spawn(move || run_kernel(layout, eng, stop))
+        };
+        wait_ready(&layout);
+        let dl1 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl1 && !prep_json.is_file() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(120));
+        stop1.store(true, Ordering::Relaxed);
+        let _ = k1.join();
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(prep_json.is_file());
+
+        // Corrupt the valid prepared JSON and unblock sink before restarting.
+        fs::write(&prep_json, "{broken").expect("corrupt prepared");
+        let _ = fs::remove_dir_all(&sink_path);
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let eng: Arc<dyn Engine> = Arc::clone(&engine);
+            let stop = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, eng, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl2 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl2 {
+            if unc_dir.is_dir()
+                && fs::read_dir(&unc_dir)
+                    .map(|mut d| d.next().is_some())
+                    .unwrap_or(false)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+        assert_eq!(
+            effects.load(Ordering::SeqCst),
+            1,
+            "corrupted prepared JSON must quarantine as uncertain and never replay"
+        );
+        assert!(unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().count() == 1);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 3: Engine increments effect counter, panics on call 1, and would succeed on call 2 ->
+    // single signal MUST produce at most 1 effect and quarantine in `.uncertain/`.
+    {
+        let layout = temp_layout("r5-k1-panic-once");
+        layout.ensure_dirs().expect("dirs");
+        let effects = Arc::new(AtomicUsize::new(0));
+        let engine: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+            let effects = Arc::clone(&effects);
+            move |_req| {
+                let n = effects.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    panic!("post-effect unwind");
+                }
+                Ok(TurnResult {
+                    response: "SECOND_SHOULD_NEVER_RUN".into(),
+                    ..TurnResult::default()
+                })
+            }
+        }));
+        InboxSpool::new(layout.inbox_dir())
+            .push(&Event::signal(
+                "sig-panic-1",
+                Address::try_new("system:boot").expect("addr"),
+                "boot",
+                "trigger once",
+                12_000,
+            ))
+            .expect("push signal");
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl {
+            if unc_dir.is_dir()
+                && fs::read_dir(&unc_dir)
+                    .map(|mut d| d.next().is_some())
+                    .unwrap_or(false)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(150));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert_eq!(
+            effects.load(Ordering::SeqCst),
+            1,
+            "caught unwind must NEVER re-execute a second time in the same kernel"
+        );
+        assert!(unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().count() == 1);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}
+
+#[test]
+fn astra_r5_k2_live_steer_midturn_error_crash_and_positive_rollback() {
+    use cook::engine::{InterruptMask, TurnInterrupt};
+
+    struct SteerTestEngine {
+        mode: &'static str,
+        effects: Arc<AtomicUsize>,
+        steer_seen: Arc<AtomicBool>,
+        steer_gate: Arc<AtomicBool>,
+        prompts_seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Engine for SteerTestEngine {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            self.prompts_seen
+                .lock()
+                .unwrap()
+                .push(req.prompt.to_string());
+            if req.prompt.lines().last().unwrap_or("").contains("ROOT_A") {
+                // Signal test harness to inject live steer B, then poll until steer arrives.
+                self.steer_gate.store(true, Ordering::SeqCst);
+                let dl = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < dl {
+                    if let Some(poll) = req.poll_interrupt {
+                        if let Some(TurnInterrupt::Steer(_)) = poll(InterruptMask::CancelOrSteer) {
+                            self.steer_seen.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(
+                    self.steer_seen.load(Ordering::SeqCst),
+                    "steer B never arrived"
+                );
+                match self.mode {
+                    "applied_401" => {
+                        // Steer B was applied to step 2 and executed a side effect, then step 3 got 401.
+                        self.effects.fetch_add(1, Ordering::SeqCst);
+                        return Err(cook::error::Error::msg("HTTP 401 unauthorized")
+                            .with_side_effects()
+                            .with_applied_steers(1));
+                    }
+                    "rollback_401" => {
+                        // Steer B arrived right before step 2 failed with 401 (rolled back, applied_steers=0).
+                        return Err(
+                            cook::error::Error::msg("HTTP 401 unauthorized").with_applied_steers(0)
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            // Standalone execution of B (must NOT run in `applied_401`, MUST run in `rollback_401`!).
+            self.effects.fetch_add(1, Ordering::SeqCst);
+            Ok(TurnResult {
+                response: "STANDALONE_B_RAN".into(),
+                session_id: Some("s-k2".into()),
+                served_model: Some("mock".into()),
+                applied_steers: Some(0),
+                ..TurnResult::default()
+            })
+        }
+        fn supports_steer(&self) -> bool {
+            true
+        }
+        fn info(&self) -> serde_json::Value {
+            serde_json::json!({"kind": "mock", "engine": "mock-steer"})
+        }
+    }
+
+    let mk_msg = |addr: &Address, id: &str, text: &str, ts: u64| Event {
+        id: id.into(),
+        addr: addr.clone(),
+        kind: EventKind::Message,
+        sender: "derek".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        text: text.into(),
+        ts_ms: ts,
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+    };
+
+    // Subcase 1 (K2 same-process HTTP 401 after steer B applied):
+    // B MUST quarantine in `.uncertain/`, total effects MUST stay 1, B must NOT run standalone!
+    {
+        let layout = temp_layout("r5-k2-applied-401");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("cli:k2-401").expect("addr");
+        let effects = Arc::new(AtomicUsize::new(0));
+        let steer_seen = Arc::new(AtomicBool::new(false));
+        let steer_gate = Arc::new(AtomicBool::new(false));
+        let prompts_seen = Arc::new(Mutex::new(Vec::new()));
+        let engine: Arc<dyn Engine> = Arc::new(SteerTestEngine {
+            mode: "applied_401",
+            effects: Arc::clone(&effects),
+            steer_seen: Arc::clone(&steer_seen),
+            steer_gate: Arc::clone(&steer_gate),
+            prompts_seen: Arc::clone(&prompts_seen),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        inbox
+            .push(&mk_msg(&addr, "ev-root-a", "ROOT_A", 1_000))
+            .expect("push A");
+        let dl = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl && !steer_gate.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let b_ev = mk_msg(&addr, "ev-steer-b", "STEER_B", 2_000);
+        inbox.push(&b_ev).expect("push B");
+
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl2 = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl2 {
+            if unc_dir.is_dir()
+                && fs::read_dir(&unc_dir)
+                    .map(|mut d| d.next().is_some())
+                    .unwrap_or(false)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        assert_eq!(
+            effects.load(Ordering::SeqCst),
+            1,
+            "applied live steer B must NEVER run a second standalone effect after parent 401"
+        );
+        assert_eq!(prompts_seen.lock().unwrap().len(), 1);
+        assert!(unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().count() == 1);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 2 (K2 positive rollback control: steer B rolled back with applied_steers=0):
+    // B's durable claim MUST be cleared on rollback so unseen B runs cleanly standalone next!
+    {
+        let layout = temp_layout("r5-k2-rollback-401");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("cli:k2-rb").expect("addr");
+        let effects = Arc::new(AtomicUsize::new(0));
+        let steer_seen = Arc::new(AtomicBool::new(false));
+        let steer_gate = Arc::new(AtomicBool::new(false));
+        let prompts_seen = Arc::new(Mutex::new(Vec::new()));
+        let engine: Arc<dyn Engine> = Arc::new(SteerTestEngine {
+            mode: "rollback_401",
+            effects: Arc::clone(&effects),
+            steer_seen: Arc::clone(&steer_seen),
+            steer_gate: Arc::clone(&steer_gate),
+            prompts_seen: Arc::clone(&prompts_seen),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        inbox
+            .push(&mk_msg(&addr, "ev-root-rb", "ROOT_A", 1_000))
+            .expect("push A");
+        let dl = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl && !steer_gate.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        inbox
+            .push(&mk_msg(&addr, "ev-steer-rb", "STEER_B", 2_000))
+            .expect("push B");
+
+        let replies = wait_outbox(&layout, "cli", 2, Duration::from_secs(5));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        assert_eq!(
+            effects.load(Ordering::SeqCst),
+            1,
+            "positively rolled-back steer B must execute standalone once"
+        );
+        assert!(
+            replies.iter().any(|r| r.text.contains("STANDALONE_B_RAN")),
+            "expected standalone reply for rolled-back steer B: {replies:?}"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 3 (K2 durable steer claim on disk carries parent_event_id -> simulated SIGKILL +
+    // restart holds BOTH root A and claimed steer B in `.uncertain/` with ZERO replay!).
+    {
+        let layout = temp_layout("r5-k2-crash-restart");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("cli:k2-crash").expect("addr");
+        let ev_a = mk_msg(&addr, "ev-crash-a", "CRASH_A", 1_000);
+        let ev_b = mk_msg(&addr, "ev-crash-b", "CRASH_B", 2_000);
+        let scope_a = cook::store::fnv1a_hex(&format!("{}|msg|{}", ev_a.addr.as_str(), ev_a.id));
+        let scope_b = cook::store::fnv1a_hex(&format!("{}|msg|{}", ev_b.addr.as_str(), ev_b.id));
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        inbox.push(&ev_a).expect("push A");
+        inbox.push(&ev_b).expect("push B");
+        // Both root A and live-steered B have durable `.inflight` claims left by SIGKILL.
+        fs::write(
+            layout.prepared_dir().join(format!("{scope_a}.inflight")),
+            r#"{"addr":"cli:k2-crash","event_id":"ev-crash-a","started_ms":1000}"#,
+        )
+        .expect("claim A");
+        fs::write(
+            layout.prepared_dir().join(format!("{scope_b}.inflight")),
+            r#"{"addr":"cli:k2-crash","event_id":"ev-crash-b","parent_event_id":"ev-crash-a","started_ms":2000}"#,
+        )
+        .expect("claim B");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+            let calls = Arc::clone(&calls);
+            move |_req| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(TurnResult::default())
+            }
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl {
+            if unc_dir.is_dir() && fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0) >= 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "neither root A nor claimed steer B may replay after crash+restart"
+        );
+        assert_eq!(fs::read_dir(&unc_dir).expect("unc").count(), 2);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}
+
+#[test]
+fn astra_r5_m3_fallback_catchup_overflow_keeps_newest_outcomes() {
+    let layout = temp_layout("r5-m3-fb-overflow");
+    layout.ensure_dirs().expect("dirs");
+    let addr = Address::try_new("cli:m3-fb").expect("addr");
+    let threads = cook::store::ThreadStore::new(layout.threads_dir());
+    threads
+        .save(&cook::store::ThreadRecord {
+            addr: addr.clone(),
+            session_id: Some("pri-sid-m3".into()),
+            engine: Some("mock".into()),
+            last_model: Some("primary-m".into()),
+            updated_ms: 1_000,
+            prompt_hash: Some(7),
+            usage: None,
+            revision: 1,
+            fallback_catchup: None,
+        })
+        .expect("seed primary");
+
+    let pri_calls = Arc::new(AtomicUsize::new(0));
+    let pri_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let primary: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+        let pri_calls = Arc::clone(&pri_calls);
+        let pri_prompts = Arc::clone(&pri_prompts);
+        move |req| {
+            let n = pri_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            pri_prompts.lock().unwrap().push(req.prompt.to_string());
+            if n <= 8 {
+                return Err(cook::error::Error::msg("HTTP 401 unauthorized"));
+            }
+            Ok(TurnResult {
+                response: "PRIMARY_RESTORED".into(),
+                session_id: Some("pri-sid-m3".into()),
+                served_model: Some("primary-m".into()),
+                ..TurnResult::default()
+            })
+        }
+    }));
+    let fb_calls = Arc::new(AtomicUsize::new(0));
+    let fallback: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+        let fb_calls = Arc::clone(&fb_calls);
+        move |_req| {
+            let n = fb_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(TurnResult {
+                response: format!("FB_OUT_{n}_{}", "R".repeat(490)),
+                session_id: Some(format!("fb-{n}")),
+                served_model: Some("fb-m".into()),
+                ..TurnResult::default()
+            })
+        }
+    }));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            cook::kernel::run_kernel_with_fallback(layout, primary, Some(fallback), stop)
+        })
+    };
+    wait_ready(&layout);
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    let outbox_dir = layout.outbox_dir("cli");
+    for i in 1..=8u64 {
+        inbox
+            .push(&Event {
+                id: format!("ev-fb-{i}"),
+                addr: addr.clone(),
+                kind: EventKind::Message,
+                sender: "owner".into(),
+                sender_id: None,
+                trust: Some(TrustTier::Owner),
+                text: format!("FB_IN_{i}_{}", "I".repeat(290)),
+                ts_ms: 1_000 * i,
+                from_bot: false,
+                ambient: false,
+                addressed_to_other: false,
+            })
+            .expect("push fb");
+        let dl = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl {
+            if fs::read_dir(&outbox_dir).map(|d| d.count()).unwrap_or(0) >= i as usize {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+    inbox
+        .push(&Event {
+            id: "ev-pri-restore".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: None,
+            trust: Some(TrustTier::Owner),
+            text: "RESTORE_CHECK".into(),
+            ts_ms: 20_000,
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+        })
+        .expect("push restore");
+    let dl = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < dl {
+        if fs::read_dir(&outbox_dir).map(|d| d.count()).unwrap_or(0) >= 9 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = k.join();
+
+    let prompts = pri_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 9);
+    let restored = &prompts[8];
+    assert!(
+        restored.contains("[earlier fallback outcomes omitted;"),
+        "expected omitted-earlier header on overflow: {restored}"
+    );
+    for tag in ["FB_OUT_8_", "FB_OUT_7_", "FB_OUT_6_"] {
+        assert!(
+            restored.contains(tag),
+            "newest fallback outcome {tag} must be preserved on overflow, got: {restored}"
+        );
+    }
+    assert!(
+        !restored.contains("FB_OUT_1_"),
+        "oldest fallback outcome should be evicted before newest: {restored}"
     );
     let _ = fs::remove_dir_all(layout.root());
 }

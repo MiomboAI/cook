@@ -119,13 +119,30 @@ def main() -> int:
         while not stop_ev.is_set():
             try:
                 res_tip = in_client.call("read", {"limit": 1})
-                msgs_tip = res_tip.get("messages") or []
-                tid = int(res_tip.get("tip_id") or 0)
-                tedit = int(
-                    res_tip.get("tip_updated_ms")
-                    or max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
-                )
-                return tid, tedit
+                if not isinstance(res_tip, dict):
+                    raise ValueError(f"invalid board read snapshot type: {type(res_tip).__name__}")
+                raw_tip_id = res_tip.get("tip_id")
+                if not isinstance(raw_tip_id, int) or isinstance(raw_tip_id, bool) or raw_tip_id < 0:
+                    raise ValueError(f"board read snapshot missing valid tip_id: {res_tip!r}")
+                msgs_tip = res_tip.get("messages")
+                if msgs_tip is None:
+                    msgs_tip = []
+                elif not isinstance(msgs_tip, list):
+                    raise ValueError("board read snapshot has non-list messages")
+                raw_tip_upd = res_tip.get("tip_updated_ms")
+                if raw_tip_upd is not None:
+                    if (
+                        not isinstance(raw_tip_upd, int)
+                        or isinstance(raw_tip_upd, bool)
+                        or raw_tip_upd < 0
+                    ):
+                        raise ValueError(
+                            f"board read snapshot has invalid tip_updated_ms: {raw_tip_upd!r}"
+                        )
+                    tedit = int(raw_tip_upd)
+                else:
+                    tedit = max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
+                return int(raw_tip_id), tedit
             except Exception as exc:
                 sys.stderr.write(f"board listen: initial tip snapshot failed (retrying in {delay:.1f}s): {exc}\n")
                 sys.stderr.flush()

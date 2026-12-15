@@ -13,9 +13,9 @@ pub(crate) use self::fs::next_seq;
 pub use self::fs::{
     build_fresh_child_env, build_path_with_shim, create_private_dirs, fnv1a_hex, fnv1a_u64,
     is_executable_file, is_safe_identifier, iso_utc, next_id, now_ms, parse_env_file,
-    replace_symlink_atomic, sanitize_endpoint_url, sanitize_session_id, write_json_atomic,
-    write_json_atomic_ephemeral, write_json_compact_atomic, write_private_atomic,
-    write_private_atomic_ephemeral, COOK_ENV_FRESH_VAR,
+    read_regular_file_nofollow, replace_symlink_atomic, sanitize_endpoint_url, sanitize_session_id,
+    write_json_atomic, write_json_atomic_ephemeral, write_json_compact_atomic,
+    write_private_atomic, write_private_atomic_ephemeral, COOK_ENV_FRESH_VAR,
 };
 pub use self::os::{host_name, is_pid_alive, signal_pgid, signal_pid, DirWatcher, FileLock};
 pub use self::plugins::{

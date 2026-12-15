@@ -297,24 +297,45 @@ class CookHarborAgent(BaseAgent):
             if isinstance(val, bool) or val is None:
                 return None
             if isinstance(val, int):
-                return val
-            if isinstance(val, str) and val.strip().isdigit():
-                return int(val.strip())
+                return val if val >= 0 else None
+            if isinstance(val, str):
+                s = val.strip()
+                if s.isdigit():
+                    return int(s)
             return None
 
         in_tok = _opt_int(usage.get("input_tokens")) if usage is not None else None
         out_tok = _opt_int(usage.get("output_tokens")) if usage is not None else None
+        cache_present = usage is not None and usage.get("cache_read_tokens") is not None
         cache_tok = _opt_int(usage.get("cache_read_tokens")) if usage is not None else None
-        usage_complete = (
-            bool(usage.get("usage_complete"))
-            if (usage is not None and "usage_complete" in usage)
-            else True
-        )
+        cache_valid = (not cache_present) or (cache_tok is not None)
+        accounting = usage.get("accounting") if isinstance(usage, dict) else None
+        if accounting is None and self.protocol == "openai":
+            accounting = "inclusive"
+        cache_consistent = True
+        if accounting == "inclusive" and in_tok is not None and cache_tok is not None:
+            cache_consistent = cache_tok <= in_tok
+
+        usage_complete: bool | None = None
+        if usage is not None:
+            if "usage_complete" in usage:
+                raw_uc = usage.get("usage_complete")
+                usage_complete = raw_uc if isinstance(raw_uc, bool) else False
+            elif "api_calls" in usage and "usage_steps" in usage:
+                ac = _opt_int(usage.get("api_calls"))
+                su = _opt_int(usage.get("usage_steps"))
+                usage_complete = (ac is not None and su is not None and ac == su)
+            else:
+                # Versioned legacy Cook envelope lacking `usage_complete` / `usage_steps`.
+                usage_complete = None
+
         usage_known = bool(
             usage is not None
-            and usage_complete
+            and (usage_complete is True or usage_complete is None)
             and in_tok is not None
             and out_tok is not None
+            and cache_valid
+            and cache_consistent
         )
         if usage_known:
             context.n_input_tokens = in_tok

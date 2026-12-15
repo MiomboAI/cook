@@ -2,8 +2,8 @@
 //! [`TurnGovernor`] (step/wall-clock limits, lossless live steering, and cancellation).
 
 use crate::api_engine::session::{
-    format_trim_note, insert_trim_notice, message_char_len, trim_history_low_water, SessionStore,
-    StoredSession, TrimReport, TurnStepStats, IMAGE_BUDGET_CHARS,
+    format_trim_note, history_wire_char_len, insert_trim_notice, trim_history_low_water,
+    SessionStore, StoredSession, TrimReport, TurnStepStats, IMAGE_BUDGET_CHARS,
 };
 use crate::api_engine::tools::{execute_tool_batch, truncate_chars, ToolContext, ToolOutput};
 use crate::api_engine::wire::{
@@ -299,12 +299,24 @@ impl TurnRuntime<'_> {
                     });
                 }
                 Err(ureq::Error::Transport(tr)) => {
+                    gov.poll_cancel_only();
+                    if gov.is_cancelled() {
+                        return Err(ApiCallError::Cancelled);
+                    }
+                    if Instant::now() >= gov.deadline {
+                        return Err(ApiCallError::Other(Error::timeout("turn deadline reached")));
+                    }
                     if is_transient_transport(&tr) && attempt + 1 < MAX_HTTP_ATTEMPTS {
                         let wait_ms =
                             jitter_backoff_ms(backoff_ms, attempt).min(MAX_RETRY_AFTER_MS);
                         Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov)?;
                         backoff_ms = (backoff_ms * 2).min(MAX_RETRY_AFTER_MS);
                         continue;
+                    }
+                    if is_timeout_transport(&tr) {
+                        return Err(ApiCallError::Other(Error::timeout(format!(
+                            "calling LLM API: {tr}"
+                        ))));
                     }
                     return Err(ApiCallError::Other(Error::io(
                         "calling LLM API",
@@ -527,11 +539,12 @@ impl TurnRuntime<'_> {
             let step_out = match read_step_response(self.cfg.protocol, resp, on_delta, &abort_check)
             {
                 Ok(out) => out,
-                Err(err) if err.is_cancelled() || err.kind() == ErrorKind::Timeout => {
+                Err(err) if err.is_cancelled() => return Err(err),
+                Err(err) if err.kind() == ErrorKind::Timeout && Instant::now() >= gov.deadline => {
                     return Err(err);
                 }
                 Err(err)
-                    if err.kind() == ErrorKind::Io
+                    if matches!(err.kind(), ErrorKind::Io | ErrorKind::Timeout)
                         && !gov.is_cancelled()
                         && Instant::now() < gov.deadline
                         && eof_retries < MAX_EOF_RETRIES =>
@@ -592,7 +605,11 @@ impl TurnRuntime<'_> {
     /// lossless `.archive.jsonl` archival. Returns `true` if any messages were trimmed or compacted.
     fn enforce_context_budget(&self, state: &mut TurnState<'_>, max_chars: usize) -> bool {
         // Fast path (Cut #2): avoid deep-cloning JSON/image history on every normal under-budget step.
-        let cur_chars: usize = state.session.messages.iter().map(message_char_len).sum();
+        let cur_chars = history_wire_char_len(
+            &state.session.messages,
+            self.cfg.protocol,
+            state.active_turn_start,
+        );
         if cur_chars <= max_chars {
             return false;
         }
@@ -956,7 +973,11 @@ pub(super) fn run_unified_turn(
                 });
             }
             Err(err) if overflow_retries < 2 && is_context_overflow_err(&err.to_string()) => {
-                let cur_chars: usize = state.session.messages.iter().map(message_char_len).sum();
+                let cur_chars = history_wire_char_len(
+                    &state.session.messages,
+                    rt.cfg.protocol,
+                    state.active_turn_start,
+                );
                 let tighter = (cur_chars * 65 / 100).max(MIN_MAX_HISTORY_CHARS);
                 if rt.enforce_context_budget(&mut state, tighter) {
                     overflow_retries += 1;
@@ -1211,7 +1232,11 @@ pub(super) fn run_unified_turn(
         // compute context % AFTER counting the newly produced tool outputs so budget awareness
         // reflects the actual next-step payload rather than lagging by one step.
         let elapsed_secs = gov.started.elapsed().as_secs();
-        let existing_chars: usize = state.session.messages.iter().map(message_char_len).sum();
+        let existing_chars = history_wire_char_len(
+            &state.session.messages,
+            rt.cfg.protocol,
+            state.active_turn_start,
+        );
         let new_out_chars: usize = outputs
             .iter()
             .map(|o| {
@@ -1265,18 +1290,35 @@ pub(super) fn run_unified_turn(
             .deadline
             .saturating_duration_since(Instant::now())
             .as_secs();
+        let low_time_warn_secs = (gov.turn_budget_secs / 4).max(LOW_TIME_WARN_SECS);
         if !cancelled_after_tools
             && !time_warned
             && gov.turn_budget_secs >= MIN_BUDGET_FOR_TIME_WARN_SECS
             && rem_secs > 0
-            && rem_secs <= LOW_TIME_WARN_SECS
+            && rem_secs <= low_time_warn_secs
         {
             time_warned = true;
             note_parts.push(format!(
                 "[harness] ~{rem_secs}s left in turn budget; finalize required files and verification now"
             ));
         }
-        let note = (!note_parts.is_empty()).then(|| note_parts.join("\n"));
+        // Inline harness warnings directly into the last tool output rather than pushing a
+        // synthetic mid-turn `role: "user"` message, which breaks KV prompt caching and resets
+        // active-turn reasoning on OpenAI-compatible reasoning models (DeepSeek, xAI, etc.).
+        let note = if note_parts.is_empty() {
+            None
+        } else {
+            let joined = note_parts.join("\n");
+            if let Some(last_out) = outputs.last_mut() {
+                if !last_out.text.is_empty() && !last_out.text.ends_with('\n') {
+                    last_out.text.push('\n');
+                }
+                last_out.text.push_str(&joined);
+                None
+            } else {
+                Some(joined)
+            }
+        };
 
         let post_steer_undo = append_tool_results(
             rt.cfg.protocol,
@@ -1338,6 +1380,22 @@ fn is_transient_transport(tr: &ureq::Transport) -> bool {
             | ureq::ErrorKind::BadHeader
             | ureq::ErrorKind::InsecureRequestHttpsOnly
     )
+}
+
+fn is_timeout_transport(tr: &ureq::Transport) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(tr);
+    while let Some(err) = cur {
+        if let Some(io_err) = err.downcast_ref::<io::Error>() {
+            if matches!(
+                io_err.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) {
+                return true;
+            }
+        }
+        cur = err.source();
+    }
+    tr.to_string().to_ascii_lowercase().contains("timed out")
 }
 
 fn tail_chars(s: &str, max_bytes: usize) -> &str {

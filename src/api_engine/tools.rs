@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_BASH_TIMEOUT_SECS: u64 = 60;
 const TURN_TIMEOUT_HEADROOM_SECS: u64 = 15;
-const INLINE_OUTPUT_CAP_BYTES: usize = 24 * 1024;
-const INLINE_HEAD_BYTES: usize = 10 * 1024;
-const INLINE_TAIL_BYTES: usize = 12 * 1024;
+const INLINE_OUTPUT_CAP_BYTES: usize = 64 * 1024;
+const INLINE_HEAD_BYTES: usize = 28 * 1024;
+const INLINE_TAIL_BYTES: usize = 32 * 1024;
 const SPOOL_MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 4_096;
@@ -1281,9 +1281,13 @@ mod tests {
         // Multi-byte UTF-8 boundary snapping in OutputSpool
         let mut spool = OutputSpool::new(dir.clone());
         let unit = "🦀日本語"; // 13 bytes
-        let big = unit.repeat(2_500); // > 32 KiB
+        let big = unit.repeat(6_000); // > 64 KiB inline cap
         spool.write_chunk(big.as_bytes());
         let rendered = spool.render_for_model();
+        assert!(
+            rendered.contains("truncated"),
+            "expected UTF-8 spool truncation above inline cap"
+        );
         assert!(
             !rendered.contains('\u{FFFD}'),
             "UTF-8 boundary snapping must prevent replacement chars"

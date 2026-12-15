@@ -891,8 +891,8 @@ def r2_bet5_spool_32mib_straddle_and_unspooled_truncation(cook_bin: Path) -> Che
             cmd = "python3 -c 'import sys; b=b\"A\"*65536; [sys.stdout.buffer.write(b) for _ in range(511)]; sys.stdout.buffer.write(b\"A\"*(65536-8)); sys.stdout.buffer.write(b\"END_STRADDLE=XYZ987\\n\")'"
             base.send_openai_tool_call(h, [("c_strad", "bash", {"command": cmd})])
         else:
-            # Emit 48 KiB with tail token when state/spools is blocked!
-            cmd = "python3 -c 'print(\"B\"*48000); print(\"UNSPOOLED_TAIL_99\")'"
+            # Emit 96 KiB (> 64 KiB inline cap) with tail token when state/sessions is blocked!
+            cmd = "python3 -c 'print(\"B\"*96000); print(\"UNSPOOLED_TAIL_99\")'"
             base.send_openai_tool_call(h, [("c_unsp", "bash", {"command": cmd})])
 
     srv = base.MockOpenAIServer(handler)

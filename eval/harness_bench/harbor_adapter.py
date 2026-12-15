@@ -100,7 +100,7 @@ class CookHarborAgent(BaseAgent):
             else None
         )
         self.http_timeout_ms = int(self.overrides.pop("http_timeout_ms", 180_000))
-        self.max_history_chars = int(self.overrides.pop("max_history_chars", 400_000))
+        self.max_history_chars = int(self.overrides.pop("max_history_chars", 480_000))
         self._user = "root"
         self._workdir = "/app"
         self._t0 = 0.0

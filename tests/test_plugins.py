@@ -3075,6 +3075,9 @@ class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
                 model = str(body.get("model") or "")
                 seen_models.append(model)
                 user_msg = next((m.get("content", "") for m in reversed(body.get("messages", [])) if m.get("role") == "user"), "")
+                if user_msg == "ping-sync-wait":
+                    # Give `workers wait nat1` deterministic time to attach before completion on slow CI VMs.
+                    time.sleep(0.4)
                 chunk = {
                     "id": "chatcmpl-mock",
                     "object": "chat.completion.chunk",

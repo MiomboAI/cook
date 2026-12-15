@@ -1051,6 +1051,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
             revision: 0,
             engine: Some("claude".into()),
             prompt_hash: None,
+            fallback_catchup: None,
         })
         .expect("save cli thread");
     let err = dispatch_ctl(
@@ -1703,6 +1704,7 @@ fn kernel_auto_recovers_stale_cli_session_with_fresh_session_and_system_prompt()
             prompt_hash: Some(12345),
             usage: None,
             revision: 1,
+            fallback_catchup: None,
         })
         .expect("seed thread");
 
@@ -1836,6 +1838,7 @@ fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
             prompt_hash: Some(999),
             usage: None,
             revision: 3,
+            fallback_catchup: None,
         })
         .expect("seed dm thread");
 
@@ -1924,6 +1927,7 @@ fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
             prompt_hash: Some(555),
             usage: None,
             revision: 2,
+            fallback_catchup: None,
         })
         .expect("seed primary thread");
 
@@ -2653,6 +2657,298 @@ fn timer_cancel_while_claimed_never_resurrects_and_ignores_partial_suffix() {
     assert_eq!(
         p_a, p_b,
         "push_with_key must produce identical path regardless of ts_ms"
+    );
+
+    // Precreated directory or corrupt JSON at keyed path MUST return Err, never Ok!
+    let bad_dir = layout.inbox_dir().join("key-bad-dir.json");
+    fs::create_dir_all(&bad_dir).expect("bad dir");
+    let ev_bad = Event::signal(
+        "bad-dir",
+        Address::try_new("sim:dm:D1").unwrap(),
+        "promote",
+        "x",
+        4_000,
+    );
+    assert!(
+        inbox.push_with_key("bad-dir", &ev_bad).is_err(),
+        "push_with_key must reject existing directory"
+    );
+    let bad_json = layout.inbox_dir().join("key-bad-json.json");
+    fs::write(&bad_json, "{not valid json").expect("bad json");
+    let ev_bad2 = Event::signal(
+        "bad-json",
+        Address::try_new("sim:dm:D1").unwrap(),
+        "promote",
+        "x",
+        4_000,
+    );
+    assert!(
+        inbox.push_with_key("bad-json", &ev_bad2).is_err(),
+        "push_with_key must reject corrupt existing JSON"
+    );
+    let _ = fs::remove_dir_all(layout.root());
+}
+
+#[test]
+fn dual_fault_outage_and_uncertain_restart_never_replay_finished_work() {
+    let layout = temp_layout("dual-fault-uncertain");
+    layout.ensure_dirs().expect("dirs");
+    let addr = Address::try_new("system:boot").expect("addr");
+    let threads = cook::store::ThreadStore::new(layout.threads_dir());
+    let sink = threads.last_reply_path(&addr);
+
+    // Phase 1: Dual fault — system sink is a dir AND, after readiness, state/prepared is replaced
+    // with a regular file (exact Astra R4 §3 dual-write outage reproduction)!
+    fs::create_dir_all(&sink).expect("block sink");
+    let prep_dir = layout.prepared_dir();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let engine: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+        let calls = Arc::clone(&calls);
+        move |_req| {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(TurnResult {
+                response: format!("OK_{n}"),
+                session_id: Some("sid-dual".into()),
+                served_model: Some("mock".into()),
+                usage: None,
+                outcome: cook::engine::TurnOutcome::Completed,
+                applied_steers: None,
+            })
+        }
+    }));
+
+    let mk_msg = |id: &str, text: &str, ts: u64| Event {
+        id: id.into(),
+        addr: addr.clone(),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        text: text.into(),
+        ts_ms: ts,
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+    };
+
+    let stop1 = Arc::new(AtomicBool::new(false));
+    let k1 = {
+        let layout = layout.clone();
+        let eng: Arc<dyn Engine> = Arc::clone(&engine);
+        let stop = Arc::clone(&stop1);
+        thread::spawn(move || run_kernel(layout, eng, stop))
+    };
+    wait_ready(&layout);
+    let _ = fs::remove_dir_all(&prep_dir);
+    fs::write(&prep_dir, b"BLOCKED_FILE").expect("block prepared dir");
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    inbox
+        .push(&mk_msg("ev-dual-1", "run once", 10_000))
+        .expect("push ev-dual-1");
+    thread::sleep(Duration::from_millis(350));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "kernel must not execute before durable prepared storage is writable"
+    );
+    stop1.store(true, Ordering::Relaxed);
+    let _ = k1.join();
+
+    // Repair BOTH paths and restart -> event executes EXACTLY ONCE and delivers OK_1!
+    fs::remove_dir_all(&sink).expect("repair sink");
+    fs::remove_file(&prep_dir).expect("remove prepared blocker");
+    fs::create_dir_all(&prep_dir).expect("recreate prepared dir");
+
+    let stop2 = Arc::new(AtomicBool::new(false));
+    let k2 = {
+        let layout = layout.clone();
+        let eng: Arc<dyn Engine> = Arc::clone(&engine);
+        let stop = Arc::clone(&stop2);
+        thread::spawn(move || run_kernel(layout, eng, stop))
+    };
+    wait_ready(&layout);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut delivered = String::new();
+    while Instant::now() < deadline {
+        if sink.is_file() {
+            delivered = fs::read_to_string(&sink).unwrap_or_default();
+            if delivered.contains("OK_1") {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    stop2.store(true, Ordering::Relaxed);
+    let _ = k2.join();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "dual-fault recovery must execute once"
+    );
+    assert!(
+        delivered.contains("OK_1"),
+        "sink should hold OK_1, got {delivered:?}"
+    );
+
+    // Phase 2: Pre-existing .inflight claim without PreparedDelivery (simulates crash after
+    // durable claim + mid-turn save_prepared failure) -> MUST hold in .uncertain/, ZERO replay!
+    let ev_unc = mk_msg("ev-uncertain-2", "do not replay", 20_000);
+    let scope_hex = cook::store::fnv1a_hex(&format!("{}|msg|{}", ev_unc.addr.as_str(), ev_unc.id));
+    fs::write(prep_dir.join(format!("{scope_hex}.inflight")), b"{}").expect("seed inflight");
+    inbox.push(&ev_unc).expect("push ev-uncertain-2");
+
+    let stop3 = Arc::new(AtomicBool::new(false));
+    let k3 = {
+        let layout = layout.clone();
+        let eng: Arc<dyn Engine> = Arc::clone(&engine);
+        let stop = Arc::clone(&stop3);
+        thread::spawn(move || run_kernel(layout, eng, stop))
+    };
+    wait_ready(&layout);
+    let deadline3 = Instant::now() + Duration::from_secs(4);
+    let unc_dir = layout.inbox_dir().join(".uncertain");
+    while Instant::now() < deadline3 {
+        if unc_dir.is_dir()
+            && fs::read_dir(&unc_dir)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    stop3.store(true, Ordering::Relaxed);
+    let _ = k3.join();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "uncertain prior attempt must NEVER automatically re-execute"
+    );
+    assert!(
+        unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().next().is_some(),
+        "uncertain event must be held in state/inbox/.uncertain/"
+    );
+    let _ = fs::remove_dir_all(layout.root());
+}
+
+#[test]
+fn fallback_catchup_hands_off_result_to_next_primary_turn() {
+    let layout = temp_layout("fallback-catchup");
+    layout.ensure_dirs().expect("dirs");
+    let addr = Address::try_new("cli:fb-catchup").expect("addr");
+    let threads = cook::store::ThreadStore::new(layout.threads_dir());
+    threads
+        .save(&cook::store::ThreadRecord {
+            addr: addr.clone(),
+            session_id: Some("pri-sid-1".into()),
+            engine: Some("mock".into()),
+            last_model: Some("primary-m".into()),
+            updated_ms: 1_000,
+            prompt_hash: Some(42),
+            usage: None,
+            revision: 1,
+            fallback_catchup: None,
+        })
+        .expect("seed primary");
+
+    let pri_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let pri_calls = Arc::new(AtomicUsize::new(0));
+    let primary: Arc<dyn Engine> = Arc::new(MockEngine::from_fn({
+        let pri_prompts = Arc::clone(&pri_prompts);
+        let pri_calls = Arc::clone(&pri_calls);
+        move |req| {
+            let n = pri_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            pri_prompts.lock().unwrap().push(req.prompt.to_string());
+            if n == 1 {
+                return Err(cook::error::Error::msg("HTTP 401 unauthorized"));
+            }
+            Ok(TurnResult {
+                response: "PRIMARY_RESUMED_OK".into(),
+                session_id: Some("pri-sid-1".into()),
+                served_model: Some("primary-m".into()),
+                usage: None,
+                outcome: cook::engine::TurnOutcome::Completed,
+                applied_steers: None,
+            })
+        }
+    }));
+    let fallback: Arc<dyn Engine> = Arc::new(MockEngine::from_fn(|_req| {
+        Ok(TurnResult {
+            response: "FB_RESULT_HANDLED_B".into(),
+            session_id: Some("fb-ephemeral".into()),
+            served_model: Some("fb-m".into()),
+            usage: None,
+            outcome: cook::engine::TurnOutcome::Completed,
+            applied_steers: None,
+        })
+    }));
+
+    let mk_msg = |id: &str, text: &str, ts: u64| Event {
+        id: id.into(),
+        addr: addr.clone(),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        text: text.into(),
+        ts_ms: ts,
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            cook::kernel::run_kernel_with_fallback(layout, primary, Some(fallback), stop)
+        })
+    };
+    wait_ready(&layout);
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    inbox
+        .push(&mk_msg("ev-fb-1", "INTENT_A_FB", 1_000))
+        .expect("push 1");
+    let outbox_dir = layout.outbox_dir("cli");
+    let dl1 = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < dl1 {
+        let count = fs::read_dir(&outbox_dir).map(|d| d.count()).unwrap_or(0);
+        if count >= 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    inbox
+        .push(&mk_msg("ev-pri-2", "INTENT_C_PRI", 2_000))
+        .expect("push 2");
+    let dl2 = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < dl2 {
+        let count = fs::read_dir(&outbox_dir).map(|d| d.count()).unwrap_or(0);
+        if count >= 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = k.join();
+
+    let prompts = pri_prompts.lock().unwrap();
+    assert_eq!(
+        prompts.len(),
+        2,
+        "expected 2 primary calls (fail + resumed)"
+    );
+    assert!(
+        prompts[1].contains("FB_RESULT_HANDLED_B") && prompts[1].contains("INTENT_A_FB"),
+        "resumed primary turn must include fallback catchup, got: {}",
+        prompts[1]
+    );
+    let final_rec = threads.load(&addr).expect("load").expect("record");
+    assert!(
+        final_rec.fallback_catchup.is_none(),
+        "fallback_catchup must be cleared after successful primary turn"
     );
     let _ = fs::remove_dir_all(layout.root());
 }

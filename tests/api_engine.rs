@@ -741,6 +741,7 @@ fn sse_usage_telemetry_mid_turn_steer_cancel_and_session_surgery() {
             revision: 0,
             engine: Some("anthropic".into()),
             prompt_hash: None,
+            fallback_catchup: None,
         })
         .expect("save thread");
 

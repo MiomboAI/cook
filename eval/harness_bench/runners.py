@@ -50,7 +50,10 @@ def match_turn_outbox_reply(
     if not isinstance(msg_addr, str) or not msg_addr or msg_addr != addr:
         return None
     disp = msg.get("disposition")
-    if disp is not None:
+    if require_causal_id:
+        if not isinstance(disp, str) or disp not in allowed_dispositions:
+            return None
+    elif disp is not None:
         if not isinstance(disp, str) or disp not in allowed_dispositions:
             return None
     in_reply_to = msg.get("in_reply_to")
@@ -104,12 +107,20 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                 except Exception:
                     pass
     if trim_events == 0 and archive_files:
-        # Count archive entries across archive JSONL files if explicit counter absent
+        # Count archive files containing genuine archived turn messages (dict with `role`),
+        # rejecting bare `{}` or empty placeholder files.
         for p in sorted(sess_dir.rglob("*archive*")):
             if p.is_file():
                 try:
-                    lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-                    if lines:
+                    valid_msgs = 0
+                    for ln in p.read_text(encoding="utf-8").splitlines():
+                        ln = ln.strip()
+                        if not ln:
+                            continue
+                        obj = json.loads(ln)
+                        if isinstance(obj, dict) and isinstance(obj.get("role"), str) and obj.get("role"):
+                            valid_msgs += 1
+                    if valid_msgs > 0:
                         trim_events += 1
                 except Exception:
                     pass

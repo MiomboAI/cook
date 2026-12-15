@@ -128,6 +128,7 @@ pub(super) struct TurnStepStats {
     pub(super) accounting: TokenAccounting,
     pub(super) observed: bool,
     pub(super) api_calls: u64,
+    pub(super) usage_steps: u64,
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
     pub(super) cache_read_tokens: u64,
@@ -143,6 +144,7 @@ impl TurnStepStats {
             return;
         }
         self.observed = true;
+        self.usage_steps += 1;
         self.accounting = u.accounting;
         self.input_tokens = self.input_tokens.saturating_add(u.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(u.output_tokens);
@@ -161,6 +163,8 @@ impl TurnStepStats {
         Some(json!({
             "accounting": self.accounting,
             "api_calls": self.api_calls,
+            "usage_steps": self.usage_steps,
+            "usage_complete": self.api_calls > 0 && self.usage_steps == self.api_calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,
@@ -774,7 +778,16 @@ pub(super) fn trim_history_low_water(
     // always preserving at least the last 2 assistant step groups.
     if cur_total > max_chars && messages.len() > 4 {
         let cur_sizes: Vec<usize> = messages.iter().map(message_char_len).collect();
-        let pin_root = is_clean_turn_start(&messages[0], protocol);
+        // Always pin messages[0] when it is a non-tool_result user message (even if the user's
+        // literal text happens to begin with "[harness]").
+        let pin_root = messages[0].get("role").and_then(Value::as_str) == Some("user")
+            && !messages[0]
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                });
         let prefix_len = usize::from(pin_root);
         let asst_starts: Vec<usize> = (prefix_len..messages.len())
             .filter(|&i| messages[i].get("role").and_then(Value::as_str) == Some("assistant"))

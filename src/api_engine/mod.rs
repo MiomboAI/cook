@@ -643,6 +643,8 @@ mod tests {
         oa.record_step(StepUsage {
             accounting: TokenAccounting::Inclusive,
             observed: true,
+            saw_input: true,
+            saw_output: true,
             input_tokens: 100,
             output_tokens: 20,
             cache_read_tokens: 80,
@@ -656,6 +658,8 @@ mod tests {
         ant.record_step(StepUsage {
             accounting: TokenAccounting::Exclusive,
             observed: true,
+            saw_input: true,
+            saw_output: true,
             input_tokens: 100,
             output_tokens: 20,
             cache_read_tokens: 800,
@@ -670,6 +674,8 @@ mod tests {
         zero.record_step(StepUsage {
             accounting: TokenAccounting::Inclusive,
             observed: true,
+            saw_input: true,
+            saw_output: true,
             input_tokens: 500,
             output_tokens: 10,
             cache_read_tokens: 0,

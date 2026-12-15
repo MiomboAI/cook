@@ -113,6 +113,27 @@ def main() -> int:
     signal.signal(signal.SIGINT, _on_stop)
     signal.signal(signal.SIGTERM, _on_stop)
 
+    def _read_initial_tip() -> tuple[int, int]:
+        """Fetch board-wide tip_id and tip_updated_ms, retrying transient errors before subscribing."""
+        delay = 0.2
+        while not stop_ev.is_set():
+            try:
+                res_tip = in_client.call("read", {"limit": 1})
+                msgs_tip = res_tip.get("messages") or []
+                tid = int(res_tip.get("tip_id") or 0)
+                tedit = int(
+                    res_tip.get("tip_updated_ms")
+                    or max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
+                )
+                return tid, tedit
+            except Exception as exc:
+                sys.stderr.write(f"board listen: initial tip snapshot failed (retrying in {delay:.1f}s): {exc}\n")
+                sys.stderr.flush()
+                if stop_ev.wait(delay):
+                    break
+                delay = min(delay * 2.0, 3.0)
+        raise SystemExit(0)
+
     # Initialize cursor (skip ancient history on first boot unless COOK_BOARD_BACKFILL=1).
     saved_cursor = load_board_cursor(cursor_path)
     if saved_cursor is None:
@@ -120,17 +141,7 @@ def main() -> int:
             last_id = 0
             last_edit_ms = 0
         else:
-            try:
-                res_tip = in_client.call("read", {"limit": 1})
-                last_id = int(res_tip.get("tip_id") or 0)
-                msgs_tip = res_tip.get("messages") or []
-                last_edit_ms = int(
-                    res_tip.get("tip_updated_ms")
-                    or max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
-                )
-            except Exception:
-                last_id = 0
-                last_edit_ms = 0
+            last_id, last_edit_ms = _read_initial_tip()
         consumed_order: collections.deque[int] = collections.deque(maxlen=CONSUMED_RING_CAP)
         save_board_cursor(cursor_path, last_id=last_id, last_edit_ms=last_edit_ms, consumed_ids=consumed_order)
     else:
@@ -139,15 +150,7 @@ def main() -> int:
         if saved_cursor["last_edit_ms"] is None:
             # Upgrading a legacy cursor lacking `last_edit_ms`: seed watermark from board-wide
             # `tip_updated_ms` so historical finalized drafts are never replayed as fresh wakes.
-            try:
-                res_tip = in_client.call("read", {"limit": 1})
-                msgs_tip = res_tip.get("messages") or []
-                last_edit_ms = int(
-                    res_tip.get("tip_updated_ms")
-                    or max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
-                )
-            except Exception:
-                last_edit_ms = 0
+            _, last_edit_ms = _read_initial_tip()
             save_board_cursor(cursor_path, last_id=last_id, last_edit_ms=last_edit_ms, consumed_ids=consumed_order)
         else:
             last_edit_ms = int(saved_cursor["last_edit_ms"])

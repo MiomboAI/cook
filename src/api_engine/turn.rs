@@ -1004,13 +1004,12 @@ pub(super) fn run_unified_turn(
             });
         }
 
-        // 5) Final assistant message (no tool calls), OR a max_tokens cutoff with truncated/corrupt
-        //    tool arguments (never dispatch partial tool batches truncated by max_tokens).
-        let truncated_tool_batch = step_out.stop_reason == StopReason::MaxTokens
-            && step_out
-                .tool_calls
-                .iter()
-                .any(|tc| tc.parse_error.is_some());
+        // 5) Final assistant message (no tool calls), OR ANY max_tokens cutoff with tool calls
+        //    (never dispatch a tool batch whose generation ended at finish_reason=length/max_tokens,
+        //    even if the first tool call happened to close its JSON object, because later tool calls
+        //    in the batch may have been truncated).
+        let truncated_tool_batch =
+            step_out.stop_reason == StopReason::MaxTokens && !step_out.tool_calls.is_empty();
         if step_out.tool_calls.is_empty() || truncated_tool_batch {
             if step_out.stop_reason == StopReason::MaxTokens
                 && max_tokens_retries < MAX_TRUNCATED_RETRIES

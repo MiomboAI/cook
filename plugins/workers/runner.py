@@ -56,6 +56,7 @@ def parse_engine_stdout(raw: str, fallback_session: str | None, *, truncated: bo
             return {
                 "response": val["response"],
                 "outcome": val.get("outcome"),
+                "parse_ok": True,
                 "session_id": val.get("session_id") or fallback_session,
                 "served_model": val.get("served_model"),
                 "usage": val.get("usage") if isinstance(val.get("usage"), dict) else None,
@@ -64,6 +65,7 @@ def parse_engine_stdout(raw: str, fallback_session: str | None, *, truncated: bo
         return {
             "response": "",
             "outcome": "failed",
+            "parse_ok": False,
             "parse_truncated": True,
             "session_id": fallback_session,
             "served_model": None,
@@ -72,10 +74,39 @@ def parse_engine_stdout(raw: str, fallback_session: str | None, *, truncated: bo
     return {
         "response": trimmed,
         "outcome": None,
+        "parse_ok": False,
         "session_id": fallback_session,
         "served_model": None,
         "usage": None,
     }
+
+
+def evaluate_worker_result(
+    engine: str,
+    rc: int,
+    parsed: dict[str, Any],
+    stderr_text: str = "",
+) -> tuple[bool, str, str | None]:
+    """Single positive success predicate shared by detached `_run_worker` and sync `workers run`."""
+    if engine in ("shell", "pty"):
+        if rc == 0:
+            return True, "completed", None
+        err = stderr_text[-1000:] if stderr_text else f"{engine} exited with status {rc}"
+        return False, "failed", err
+
+    turn_outcome = str(parsed.get("outcome") or "").strip().lower() or None
+    parse_truncated = bool(parsed.get("parse_truncated"))
+    parse_ok = bool(parsed.get("parse_ok"))
+    if parse_truncated:
+        return False, "failed", "structured engine stdout exceeded capture buffer and was truncated"
+    if rc != 0:
+        err = stderr_text[-1000:] if stderr_text else f"engine exited with status {rc}"
+        return False, turn_outcome or "failed", err
+    if not parse_ok:
+        return False, "failed", "engine exited 0 without a valid structured JSON response envelope"
+    if turn_outcome not in (None, "completed"):
+        return False, turn_outcome, f"turn ended with outcome={turn_outcome}"
+    return True, "completed", None
 
 
 def _append_capped(buf: bytearray, chunk: bytes) -> bool:

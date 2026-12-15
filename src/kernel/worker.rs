@@ -80,6 +80,12 @@ enum SystemPromptNeed {
     OnlyIfChanged,
 }
 
+enum ExecutionClaim {
+    Claimed,
+    UncertainPriorAttempt,
+    StorageUnavailable(String),
+}
+
 #[derive(Clone, serde::Serialize)]
 struct ActiveTurn {
     addr: Address,
@@ -445,10 +451,12 @@ impl KernelCore {
                 // computed/published reply BEFORE charging execution attempts or poison limits.
                 if let Some(mut prep) = self.load_prepared(&spooled.event) {
                     if prep.state == "published" {
+                        self.clear_inflight_claim(&spooled.event);
                         self.inbox.complete(&spooled.path);
                     } else {
                         match self.publish_prepared(&spooled.event, &mut prep) {
                             Ok(()) => {
+                                self.clear_inflight_claim(&spooled.event);
                                 self.inbox.complete(&spooled.path);
                             }
                             Err(retry_at_ms) => {
@@ -460,61 +468,107 @@ impl KernelCore {
                         }
                     }
                 } else {
-                    let attempt = self.inbox.record_attempt(&spooled.path);
-                    if attempt > MAX_EVENT_ATTEMPTS {
-                        eprintln!(
-                            "kernel: quarantining poison event {} on {} after {} attempts",
-                            spooled.event.id,
-                            addr,
-                            attempt - 1
-                        );
-                        self.inbox.quarantine_poison(&spooled.path);
-                        if spooled.event.kind == EventKind::Message && !spooled.event.ambient {
-                            self.deliver_failure_notice(
-                                &spooled.event,
-                                "(event quarantined after repeated crashes/interruptions; check kernel logs)",
-                                None,
-                                None,
+                    match self.claim_execution_durable(&spooled.event) {
+                        ExecutionClaim::UncertainPriorAttempt => {
+                            eprintln!(
+                                "kernel: holding uncertain prior attempt {} on {} in state/inbox/.uncertain/ without automatic replay",
+                                spooled.event.id, addr
                             );
-                        }
-                    } else {
-                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            self.process_one(&spooled, turn_started_ms, attempt)
-                        }));
-                        match res {
-                            Ok(true) => self.inbox.complete(&spooled.path),
-                            Ok(false) => {
-                                // Prepared reply is pending retry; schedule bounded in-process
-                                // delivery backoff and release in_flight_files + scheduling slot.
-                                let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
-                                let mut guard = self.state.lock().expect("queue lock poisoned");
-                                guard
-                                    .delivery_retry_at
-                                    .insert(spooled.path.clone(), retry_at);
+                            if self.inbox.quarantine_uncertain(&spooled.path).is_ok() {
+                                self.clear_inflight_claim(&spooled.event);
                             }
-                            Err(payload) => {
-                                let panic_msg = payload
-                                    .downcast_ref::<&str>()
-                                    .copied()
-                                    .or_else(|| {
-                                        payload.downcast_ref::<String>().map(String::as_str)
-                                    })
-                                    .unwrap_or("unknown panic");
-                                eprintln!(
-                                    "kernel: turn worker panicked on {} (attempt {attempt}/{MAX_EVENT_ATTEMPTS}): {panic_msg}",
-                                    addr
+                            if spooled.event.kind == EventKind::Message && !spooled.event.ambient {
+                                self.deliver_failure_notice(
+                                    &spooled.event,
+                                    "(prior attempt stopped with uncertain delivery state; held in state/inbox/.uncertain/ for manual reconciliation without automatic replay)",
+                                    None,
+                                    None,
                                 );
-                                if attempt >= MAX_EVENT_ATTEMPTS {
-                                    self.inbox.quarantine_poison(&spooled.path);
-                                    if spooled.event.kind == EventKind::Message
-                                        && !spooled.event.ambient
-                                    {
-                                        self.deliver_failure_notice(
-                                            &spooled.event,
-                                            "(turn panicked repeatedly and was quarantined; check kernel logs)",
-                                            None,
-                                            None,
+                            }
+                        }
+                        ExecutionClaim::StorageUnavailable(err) => {
+                            eprintln!(
+                                "kernel: deferring execution of {} on {} until durable prepared storage is writable: {err}",
+                                spooled.event.id, addr
+                            );
+                            let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
+                            let mut guard = self.state.lock().expect("queue lock poisoned");
+                            guard
+                                .delivery_retry_at
+                                .insert(spooled.path.clone(), retry_at);
+                        }
+                        ExecutionClaim::Claimed => {
+                            let attempt = self.inbox.record_attempt(&spooled.path);
+                            if attempt > MAX_EVENT_ATTEMPTS {
+                                eprintln!(
+                                    "kernel: quarantining poison event {} on {} after {} attempts",
+                                    spooled.event.id,
+                                    addr,
+                                    attempt - 1
+                                );
+                                self.clear_inflight_claim(&spooled.event);
+                                self.inbox.quarantine_poison(&spooled.path);
+                                if spooled.event.kind == EventKind::Message
+                                    && !spooled.event.ambient
+                                {
+                                    self.deliver_failure_notice(
+                                        &spooled.event,
+                                        "(event quarantined after repeated crashes/interruptions; check kernel logs)",
+                                        None,
+                                        None,
+                                    );
+                                }
+                            } else {
+                                let res =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        self.process_one(&spooled, turn_started_ms, attempt)
+                                    }));
+                                match res {
+                                    Ok(true) => {
+                                        self.clear_inflight_claim(&spooled.event);
+                                        self.inbox.complete(&spooled.path);
+                                    }
+                                    Ok(false) => {
+                                        // Prepared reply is pending retry; clear .inflight ONLY if
+                                        // PreparedDelivery persisted cleanly on disk (if RAM-only,
+                                        // keep .inflight so restart holds it uncertain instead of replaying).
+                                        if self.prepared_reply_path(&spooled.event).is_file() {
+                                            self.clear_inflight_claim(&spooled.event);
+                                        }
+                                        let retry_at =
+                                            now_ms().saturating_add(delivery_backoff_ms(1));
+                                        let mut guard =
+                                            self.state.lock().expect("queue lock poisoned");
+                                        guard
+                                            .delivery_retry_at
+                                            .insert(spooled.path.clone(), retry_at);
+                                    }
+                                    Err(payload) => {
+                                        let panic_msg = payload
+                                            .downcast_ref::<&str>()
+                                            .copied()
+                                            .or_else(|| {
+                                                payload.downcast_ref::<String>().map(String::as_str)
+                                            })
+                                            .unwrap_or("unknown panic");
+                                        eprintln!(
+                                            "kernel: turn worker panicked on {} (attempt {attempt}/{MAX_EVENT_ATTEMPTS}): {panic_msg}",
+                                            addr
                                         );
+                                        self.clear_inflight_claim(&spooled.event);
+                                        if attempt >= MAX_EVENT_ATTEMPTS {
+                                            self.inbox.quarantine_poison(&spooled.path);
+                                            if spooled.event.kind == EventKind::Message
+                                                && !spooled.event.ambient
+                                            {
+                                                self.deliver_failure_notice(
+                                                    &spooled.event,
+                                                    "(turn panicked repeatedly and was quarantined; check kernel logs)",
+                                                    None,
+                                                    None,
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -553,7 +607,7 @@ impl KernelCore {
         turn_started_ms: u64,
         session_id: Option<&str>,
         policy: SteerPolicy,
-        steered_paths: &Mutex<Vec<PathBuf>>,
+        steered_paths: &Mutex<Vec<(PathBuf, String, String)>>,
     ) -> Option<TurnInterrupt> {
         let cancel_path = self.layout.cancel_marker_path(addr);
         if consume_fresh_cancel_marker(&cancel_path, turn_started_ms) {
@@ -576,9 +630,10 @@ impl KernelCore {
                     if is_reset_command(&sp.event.text) {
                         return None;
                     }
-                    // Never allow an already-computed/published delivery retry to be swallowed
-                    // as a live steer into a later turn!
-                    if self.load_prepared(&sp.event).is_some() {
+                    // Never allow an already-computed/published delivery retry or an uncertain
+                    // prior attempt to be swallowed as a live steer into a later turn!
+                    if self.load_prepared(&sp.event).is_some() || self.has_inflight_claim(&sp.event)
+                    {
                         continue;
                     }
                     if is_steerable_event(&sp.event) {
@@ -598,7 +653,11 @@ impl KernelCore {
         steered_paths
             .lock()
             .expect("steered paths lock poisoned")
-            .push(steered.path.clone());
+            .push((
+                steered.path.clone(),
+                steered.event.id.clone(),
+                steered.event.text.clone(),
+            ));
         self.write_active_snapshot();
         let ev = &steered.event;
         if let Err(err) = self.event_log.append(NewMemoryEntry {
@@ -646,6 +705,36 @@ impl KernelCore {
         self.layout
             .prepared_dir()
             .join(format!("{}.json", fnv1a_hex(event_id)))
+    }
+
+    fn inflight_claim_path(&self, event: &Event) -> PathBuf {
+        self.layout
+            .prepared_dir()
+            .join(format!("{}.inflight", Self::prepared_scope_key(event)))
+    }
+
+    fn has_inflight_claim(&self, event: &Event) -> bool {
+        self.inflight_claim_path(event).is_file()
+    }
+
+    fn clear_inflight_claim(&self, event: &Event) {
+        let _ = fs::remove_file(self.inflight_claim_path(event));
+    }
+
+    fn claim_execution_durable(&self, event: &Event) -> ExecutionClaim {
+        let path = self.inflight_claim_path(event);
+        if fs::symlink_metadata(&path).is_ok() {
+            return ExecutionClaim::UncertainPriorAttempt;
+        }
+        let claim = serde_json::json!({
+            "addr": event.addr.as_str(),
+            "event_id": event.id,
+            "started_ms": now_ms(),
+        });
+        match write_json_atomic(&path, &claim) {
+            Ok(()) => ExecutionClaim::Claimed,
+            Err(err) => ExecutionClaim::StorageUnavailable(err.to_string()),
+        }
     }
 
     fn load_prepared(&self, event: &Event) -> Option<PreparedDelivery> {
@@ -902,7 +991,7 @@ impl KernelCore {
         }
         let include_continuity =
             session_id.is_none() && !stateless_heartbeat && event.kind == EventKind::Message;
-        let (system, prompt, prompt_hash) = self.build_turn_prompts_for_engine(
+        let (system, mut prompt, prompt_hash) = self.build_turn_prompts_for_engine(
             self.engine.as_ref(),
             event,
             prompt_need,
@@ -912,6 +1001,18 @@ impl KernelCore {
             include_continuity,
             inbound_seq,
         );
+        if !stateless_heartbeat {
+            if let Some(catchup) = existing
+                .as_ref()
+                .and_then(|r| r.fallback_catchup.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                prompt = format!(
+                    "[harness: intervening 1-hop fallback turn(s) completed while primary session was paused]\n{catchup}\n\n{prompt}"
+                );
+            }
+        }
         let base_env = vec![
             ("COOK_ROOT".into(), self.layout.root().display().to_string()),
             ("COOK_WORKDIR".into(), workdir.display().to_string()),
@@ -1043,7 +1144,7 @@ impl KernelCore {
             } else {
                 SteerPolicy::CancelOnly
             };
-        let steered_paths = Mutex::new(Vec::<PathBuf>::new());
+        let steered_paths = Mutex::new(Vec::<(PathBuf, String, String)>::new());
         let interrupt_cb = |mask: InterruptMask| {
             let effective = match (base_steer_policy, mask) {
                 (SteerPolicy::Allow, InterruptMask::CancelOrSteer) => SteerPolicy::Allow,
@@ -1210,7 +1311,7 @@ impl KernelCore {
                 );
                 if !primary_failed_steers.is_empty() {
                     let mut guard = self.state.lock().expect("queue lock poisoned");
-                    for path in primary_failed_steers {
+                    for (path, _, _) in primary_failed_steers {
                         guard.in_flight_files.remove(&path);
                     }
                 }
@@ -1273,9 +1374,11 @@ impl KernelCore {
                     None if turn.outcome == TurnOutcome::Completed => consumed_steers.len(),
                     None => 0,
                 };
-                for (idx, path) in consumed_steers.into_iter().enumerate() {
+                let mut applied_steer_notes: Vec<(String, String)> = Vec::new();
+                for (idx, (path, steer_id, steer_text)) in consumed_steers.into_iter().enumerate() {
                     if idx < applied_count {
                         self.inbox.complete(&path);
+                        applied_steer_notes.push((steer_id, steer_text));
                     }
                     self.state
                         .lock()
@@ -1349,6 +1452,47 @@ impl KernelCore {
                                 Some(prompt_hash),
                             )
                         };
+                    let next_fallback_catchup = if used_fallback && saved_sid.is_some() {
+                        let prev_catchup = if mutated_mid_turn {
+                            latest.as_ref().and_then(|r| r.fallback_catchup.as_deref())
+                        } else {
+                            existing
+                                .as_ref()
+                                .and_then(|r| r.fallback_catchup.as_deref())
+                        };
+                        let mut parts = Vec::new();
+                        if let Some(prev) = prev_catchup.filter(|s| !s.trim().is_empty()) {
+                            parts.push(prev.trim().to_string());
+                        }
+                        let mut entry = format!(
+                            "- event {}: {}",
+                            event.id,
+                            truncate_chars(event.text.trim(), 300)
+                        );
+                        for (sid, stext) in &applied_steer_notes {
+                            entry.push_str(&format!(
+                                "\n  applied steer {sid}: {}",
+                                truncate_chars(stext.trim(), 300)
+                            ));
+                        }
+                        let reply_preview =
+                            truncate_chars(strip_think_blocks(&turn.response).trim(), 500);
+                        entry.push_str(&format!(
+                            "\n  fallback outcome ({}): {}",
+                            turn.outcome.as_str(),
+                            if reply_preview.is_empty() {
+                                "(empty)"
+                            } else {
+                                &reply_preview
+                            }
+                        ));
+                        parts.push(entry);
+                        Some(truncate_chars(&parts.join("\n"), 4_000))
+                    } else if used_fallback {
+                        existing.as_ref().and_then(|r| r.fallback_catchup.clone())
+                    } else {
+                        None
+                    };
                     let record = ThreadRecord {
                         addr: event.addr.clone(),
                         session_id: saved_sid,
@@ -1359,6 +1503,7 @@ impl KernelCore {
                         engine: saved_engine,
                         // Commit prompt_hash only after a successful primary turn so failed turns never hide edits.
                         prompt_hash: saved_prompt_hash,
+                        fallback_catchup: next_fallback_catchup,
                     };
                     match self.threads.save_if_revision(&record, saved_rev) {
                         Ok(true) => {}
@@ -1483,7 +1628,7 @@ impl KernelCore {
                 // when a turn fails or is cancelled mid-flight.
                 if !consumed_steers.is_empty() {
                     let mut guard = self.state.lock().expect("queue lock poisoned");
-                    for path in consumed_steers {
+                    for (path, _, _) in consumed_steers {
                         guard.in_flight_files.remove(&path);
                     }
                 }

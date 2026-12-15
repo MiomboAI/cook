@@ -267,19 +267,24 @@ class CookHarborAgent(BaseAgent):
                     line = line.strip()
                     if line.startswith("{"):
                         parsed = json.loads(line)
-                        if isinstance(parsed, dict):
+                        if isinstance(parsed, dict) and (
+                            isinstance(parsed.get("outcome"), str)
+                            or isinstance(parsed.get("response"), str)
+                        ):
                             result_data = parsed
                             raw_result_ok = True
                         break
         except Exception:
             log.warning("cook: failed parsing result.json", exc_info=True)
 
+        stderr_collected = False
         try:
             r_err = await environment.exec(f"cat {q_root}/stderr.log 2>/dev/null")
-            if r_err.stdout:
-                (self.logs_dir / "stderr.log").write_text(r_err.stdout, encoding="utf-8")
+            if getattr(r_err, "return_code", 0) == 0:
+                (self.logs_dir / "stderr.log").write_text(r_err.stdout or "", encoding="utf-8")
+                stderr_collected = True
         except Exception:
-            pass
+            log.warning("cook: failed collecting stderr.log", exc_info=True)
 
         try:
             await environment.download_dir(f"{self.root}/state/sessions", self.logs_dir / "sessions")
@@ -287,17 +292,34 @@ class CookHarborAgent(BaseAgent):
             pass
 
         usage = result_data.get("usage") if isinstance(result_data.get("usage"), dict) else None
+
+        def _opt_int(val: Any) -> int | None:
+            if isinstance(val, bool) or val is None:
+                return None
+            if isinstance(val, int):
+                return val
+            if isinstance(val, str) and val.strip().isdigit():
+                return int(val.strip())
+            return None
+
+        in_tok = _opt_int(usage.get("input_tokens")) if usage is not None else None
+        out_tok = _opt_int(usage.get("output_tokens")) if usage is not None else None
+        cache_tok = _opt_int(usage.get("cache_read_tokens")) if usage is not None else None
+        usage_complete = (
+            bool(usage.get("usage_complete"))
+            if (usage is not None and "usage_complete" in usage)
+            else True
+        )
         usage_known = bool(
             usage is not None
-            and usage.get("input_tokens") is not None
-            and usage.get("output_tokens") is not None
+            and usage_complete
+            and in_tok is not None
+            and out_tok is not None
         )
-        if usage_known and usage is not None:
-            context.n_input_tokens = int(usage["input_tokens"])
-            context.n_cache_tokens = (
-                int(usage["cache_read_tokens"]) if usage.get("cache_read_tokens") is not None else None
-            )
-            context.n_output_tokens = int(usage["output_tokens"])
+        if usage_known:
+            context.n_input_tokens = in_tok
+            context.n_cache_tokens = cache_tok
+            context.n_output_tokens = out_tok
         else:
             context.n_input_tokens = None
             context.n_cache_tokens = None
@@ -307,13 +329,15 @@ class CookHarborAgent(BaseAgent):
             "version": self.version(),
             "exit_code": exit_code,
             "raw_result_ok": raw_result_ok,
+            "stderr_collected": stderr_collected,
             "outcome": result_data.get("outcome"),
             "usage_known": usage_known,
+            "usage_complete": usage_complete if usage is not None else None,
             "served_model": result_data.get("served_model"),
             "session_id": result_data.get("session_id"),
-            "api_calls": usage.get("api_calls") if usage else None,
-            "reasoning_tokens": usage.get("reasoning_tokens") if usage else None,
-            "last_context_tokens": usage.get("last_context_tokens") if usage else None,
+            "api_calls": _opt_int(usage.get("api_calls")) if usage else None,
+            "reasoning_tokens": _opt_int(usage.get("reasoning_tokens")) if usage else None,
+            "last_context_tokens": _opt_int(usage.get("last_context_tokens")) if usage else None,
             "turn_timeout_s": self._last_turn_timeout_s,
             "run_elapsed_s": elapsed_s,
             "response_preview": str(result_data.get("response") or result_data.get("text") or "")[:500],

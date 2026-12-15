@@ -75,7 +75,33 @@ impl InboxSpool {
     pub fn push_with_key(&self, key: &str, event: &Event) -> Result<PathBuf> {
         let filename = format!("key-{}.json", sanitize_stem(key));
         let path = self.dir.join(filename);
-        if path.exists() {
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if !meta.file_type().is_file() {
+                return Err(Error::msg(format!(
+                    "existing keyed inbox entry {} is not a regular file",
+                    path.display()
+                )));
+            }
+            let raw = fs::read_to_string(&path).map_err(|e| {
+                Error::io(
+                    format!("reading existing keyed inbox entry {}", path.display()),
+                    e,
+                )
+            })?;
+            let existing = serde_json::from_str::<Event>(&raw).map_err(|e| {
+                Error::json(
+                    format!("parsing existing keyed inbox entry {}", path.display()),
+                    e,
+                )
+            })?;
+            if existing.id != event.id || existing.addr != event.addr {
+                return Err(Error::msg(format!(
+                    "existing keyed inbox entry {} mismatches id/addr ({} vs {})",
+                    path.display(),
+                    existing.id,
+                    event.id
+                )));
+            }
             return Ok(path);
         }
         write_json_atomic(&path, event)?;
@@ -145,6 +171,25 @@ impl InboxSpool {
         let next = prev.saturating_add(1);
         let _ = write_private_atomic(&sidecar, format!("{next}\n").as_bytes());
         next
+    }
+
+    /// Quarantine an event whose prior execution outcome is uncertain (e.g. process stopped after
+    /// claiming execution and before persisting a prepared delivery) into `state/inbox/.uncertain/`.
+    pub fn quarantine_uncertain(&self, path: &Path) -> Result<()> {
+        let uncertain_dir = self.dir.join(".uncertain");
+        create_private_dirs(&uncertain_dir)?;
+        if let Some(name) = path.file_name() {
+            fs::rename(path, uncertain_dir.join(name)).map_err(|e| {
+                Error::io(
+                    format!("quarantining uncertain event {}", path.display()),
+                    e,
+                )
+            })?;
+        }
+        if let Some(sidecar) = attempt_sidecar_path(path) {
+            let _ = fs::remove_file(sidecar);
+        }
+        Ok(())
     }
 
     /// Quarantine a repeatedly failing/poison event into `state/inbox/.poison/` and clean up its attempt marker.
@@ -274,6 +319,9 @@ pub struct ThreadRecord {
     /// FNV-1a hash of the last system prompt successfully delivered to this session (persisted across restarts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_hash: Option<u64>,
+    /// Concise summary of intervening 1-hop fallback turn(s) to inject when the primary session resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_catchup: Option<String>,
 }
 
 /// Per-address conversation store (`state/threads/`).
@@ -367,6 +415,7 @@ impl ThreadStore {
                 revision: next_rev,
                 engine: prev.and_then(|r| r.engine),
                 prompt_hash: None,
+                fallback_catchup: None,
             },
         )?;
         Ok(previous_sid)

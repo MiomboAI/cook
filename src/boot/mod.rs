@@ -487,7 +487,6 @@ fn wait_until_exit(
     layout: &Layout,
     active_bin: &Path,
 ) -> Option<ExitStatus> {
-    const MAX_VERIFY_FAILURES: u32 = 5;
     let mut verified = false;
     let mut verify_failures = 0u32;
     let mut next_verify_at = ready_at + min_uptime;
@@ -498,12 +497,16 @@ fn wait_until_exit(
             Ok(None) => {}
             Err(_) => return None,
         }
-        if !verified && verify_failures < MAX_VERIFY_FAILURES && Instant::now() >= next_verify_at {
+        if !verified && Instant::now() >= next_verify_at {
             if mark_promotion_verified(layout, active_bin, &mut enqueued_occurrences) {
                 verified = true;
             } else {
-                verify_failures += 1;
-                let backoff_ms = 500u64.saturating_mul(1u64 << verify_failures.min(4));
+                verify_failures = verify_failures.saturating_add(1);
+                // Keep retrying with bounded backoff (500ms..5s) so recovery succeeds live once
+                // transient inbox/metadata storage faults are repaired, without storming.
+                let backoff_ms = 500u64
+                    .saturating_mul(1u64 << verify_failures.min(4))
+                    .min(5_000);
                 next_verify_at = Instant::now() + Duration::from_millis(backoff_ms);
             }
         }

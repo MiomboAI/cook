@@ -494,7 +494,8 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
             usage: prev.as_ref().and_then(|r| r.usage.clone()),
             revision: next_rev,
             engine: prev.as_ref().and_then(|r| r.engine.clone()),
-            prompt_hash: prev.and_then(|r| r.prompt_hash),
+            prompt_hash: prev.as_ref().and_then(|r| r.prompt_hash),
+            fallback_catchup: prev.and_then(|r| r.fallback_catchup),
         },
         expected_rev,
     )?;
@@ -560,6 +561,7 @@ fn session_fork_value(layout: &Layout, args: &[String]) -> Result<Value> {
             revision: next_rev,
             engine: src_rec.engine,
             prompt_hash: src_rec.prompt_hash,
+            fallback_catchup: src_rec.fallback_catchup,
         },
         expected_rev,
     )?;

@@ -117,6 +117,8 @@ pub(super) struct ToolCall {
 pub(super) struct StepUsage {
     pub(super) accounting: TokenAccounting,
     pub(super) observed: bool,
+    pub(super) saw_input: bool,
+    pub(super) saw_output: bool,
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
     pub(super) cache_read_tokens: u64,
@@ -139,13 +141,13 @@ impl StepUsage {
 
     fn merge_openai(&mut self, u: &Value) {
         self.accounting = TokenAccounting::Inclusive;
-        self.observed = true;
         if let Some(n) = u
             .get("prompt_tokens")
             .or_else(|| u.get("input_tokens"))
             .and_then(Value::as_u64)
         {
             self.input_tokens = n;
+            self.saw_input = true;
         }
         if let Some(n) = u
             .get("completion_tokens")
@@ -153,7 +155,9 @@ impl StepUsage {
             .and_then(Value::as_u64)
         {
             self.output_tokens = n;
+            self.saw_output = true;
         }
+        self.observed = self.saw_input && self.saw_output;
         if let Some(n) = u
             .get("prompt_tokens_details")
             .and_then(|d| d.get("cached_tokens"))
@@ -182,13 +186,15 @@ impl StepUsage {
 
     fn merge_anthropic(&mut self, u: &Value) {
         self.accounting = TokenAccounting::Exclusive;
-        self.observed = true;
         if let Some(n) = u.get("input_tokens").and_then(Value::as_u64) {
             self.input_tokens = n;
+            self.saw_input = true;
         }
         if let Some(n) = u.get("output_tokens").and_then(Value::as_u64) {
             self.output_tokens = n;
+            self.saw_output = true;
         }
+        self.observed = self.saw_input && self.saw_output;
         if let Some(n) = u.get("cache_read_input_tokens").and_then(Value::as_u64) {
             self.cache_read_tokens = n;
         }

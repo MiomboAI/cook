@@ -820,13 +820,7 @@ def cmd_internal_run(args: list[str]) -> None:
 
     finished_ms = now_ms()
     duration_ms = int((time.monotonic() - t0) * 1000)
-    turn_outcome = str(parsed.get("outcome") or "").strip().lower() or None
-    parse_truncated = bool(parsed.get("parse_truncated"))
-    ok = (
-        rc == 0
-        and not parse_truncated
-        and turn_outcome not in ("failed", "refusal", "cancelled")
-    )
+    ok, final_outcome, eval_error = runner.evaluate_worker_result(engine, rc, parsed, stderr_text)
 
     with state_lock:
         final_activity = live_state["last_activity"]
@@ -853,19 +847,9 @@ def cmd_internal_run(args: list[str]) -> None:
             "session_id": parsed.get("session_id") or cur.get("session_id"),
             "served_model": parsed.get("served_model") or cur.get("model"),
             "usage": parsed.get("usage"),
-            "outcome": turn_outcome or ("killed" if was_killed else ("completed" if ok else "failed")),
+            "outcome": "killed" if was_killed else final_outcome,
             "status": "killed" if was_killed else ("completed" if ok else "failed"),
-            "error": None
-            if (was_killed or ok)
-            else (
-                "structured engine stdout exceeded capture buffer and was truncated"
-                if parse_truncated
-                else (
-                    f"turn ended with outcome={turn_outcome}"
-                    if rc == 0 and turn_outcome
-                    else (stderr_text[-1000:] if stderr_text else f"engine exited with status {rc}")
-                )
-            ),
+            "error": None if (was_killed or ok) else eval_error,
         })
 
     atomic_write_json(wdir / "result.json", parsed)
@@ -928,7 +912,7 @@ def cmd_internal_run(args: list[str]) -> None:
         else:
             mark_worker_completion_published(wdir, "notify")
 
-    sys.exit(0 if ok else rc)
+    sys.exit(0 if ok else (rc if rc != 0 else 1))
 
 
 def cmd_preview(root: Path, args: list[str]) -> None:
@@ -985,14 +969,27 @@ def cmd_run(root: Path, args: list[str]) -> None:
     rc, parsed, stderr_text = runner.execute_engine(
         entrypoint=entrypoint, prompt=prompt, cwd=cwd, env=env, timeout_secs=opts["timeout"]
     )
-    if rc != 0:
-        sys.stderr.write(f"worker {engine} failed (rc={rc}): {stderr_text}\n")
-        sys.exit(rc)
+    ok, final_outcome, eval_error = runner.evaluate_worker_result(engine, rc, parsed, stderr_text)
+    if not ok:
+        emit_json({
+            "ok": False,
+            "engine": engine,
+            "cwd": cwd,
+            "duration_ms": int((time.monotonic() - t0) * 1000),
+            "outcome": final_outcome,
+            "error": eval_error,
+            "response": parsed.get("response", ""),
+            "session_id": parsed.get("session_id"),
+            "served_model": parsed.get("served_model") or plan["model"],
+        })
+        sys.stderr.write(f"worker {engine} failed (rc={rc}, outcome={final_outcome}): {eval_error}\n")
+        sys.exit(rc if rc != 0 else 1)
     emit_json({
         "ok": True,
         "engine": engine,
         "cwd": cwd,
         "duration_ms": int((time.monotonic() - t0) * 1000),
+        "outcome": final_outcome,
         "response": parsed.get("response", ""),
         "session_id": parsed.get("session_id"),
         "served_model": parsed.get("served_model") or plan["model"],

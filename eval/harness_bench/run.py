@@ -205,7 +205,10 @@ def aggregate_arm(
             raise ValueError(f"Unexpected task {task_id!r} outside planned grid {sorted(expected_task_set)}")
         if expected_rounds is not None and "round" not in r:
             raise ValueError(f"Missing required 'round' label for task={task_id!r} in planned grid")
-        rnd = int(r.get("round", idx + 1))
+        raw_rnd = r.get("round", idx + 1)
+        if isinstance(raw_rnd, bool) or not isinstance(raw_rnd, int):
+            raise ValueError(f"Round label must be an exact int, got {raw_rnd!r} for task={task_id!r}")
+        rnd = raw_rnd
         if expected_rounds is not None and not (1 <= rnd <= int(expected_rounds)):
             raise ValueError(
                 f"Round {rnd} out of planned range 1..{int(expected_rounds)} for task={task_id!r}"

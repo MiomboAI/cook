@@ -1410,6 +1410,198 @@ def r3_scorer_strict_grid_partial_cost_and_harbor(_cook_bin: Path) -> CheckResul
     )
 
 
+def r4_board_transient_and_worker_positive_success(_cook_bin: Path) -> CheckResult:
+    """R4 §3: Board retries transient initial read error without historical wake; worker rejects budget_stopped/truncated/malformed in detached + sync."""
+    # Subcase A: Board transient first read error -> retries, skips historical draft 1, receives new post!
+    blib = base.load_py_module(base.plugin_path("comms/board/board_lib.py"), "_eval_r4_board_lib")
+    with tempfile.TemporaryDirectory(prefix="cook-r4-board-") as td:
+        bdir = Path(td) / "board"
+        root = base.make_instance(Path(td) / "peer_b", {"COOK_ENGINE": "openai", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        store = blib.LocalBoardStore(bdir)
+        d1 = store.dispatch("post", {"channel": "general", "sender": "alice", "text": "draft", "draft": True})
+        store.dispatch("edit", {"id": d1["id"], "sender": "alice", "text": "Historical @peer_b", "draft": False})
+        store.dispatch("post", {"channel": "general", "sender": "alice", "text": "later", "draft": False})
+        (root / "board.json").write_text(
+            json.dumps({"board": str(bdir), "name": "peer_b", "owners": ["alice"], "channels": {"general": "mentions"}}),
+            encoding="utf-8",
+        )
+        # Wrapper script that injects 1 transient OSError on first BoardClient.call("read", ...)
+        runner_py = Path(td) / "run_board_transient.py"
+        runner_py.write_text(
+            f"""import sys, runpy
+sys.path.insert(0, {str(base.plugin_path('comms/board'))!r})
+sys.path.insert(0, {str(base.plugin_path('lib'))!r})
+import board_lib
+orig_call = board_lib.BoardClient.call
+calls = [0]
+def flaky_call(self, op, params):
+    if op == "read" and calls[0] == 0:
+        calls[0] += 1
+        raise OSError("transient read glitch")
+    return orig_call(self, op, params)
+board_lib.BoardClient.call = flaky_call
+runpy.run_path({str(base.plugin_path('comms/board/listen'))!r}, run_name="__main__")
+""",
+            encoding="utf-8",
+        )
+        env = {**os.environ, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)}
+        lp = subprocess.Popen([sys.executable, str(runner_py)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            time.sleep(1.0)
+            store.dispatch("post", {"channel": "general", "sender": "alice", "text": "Fresh @peer_b", "draft": False})
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 3.0 and not list((root / "state" / "inbox").glob("*.json")):
+                time.sleep(0.05)
+            time.sleep(0.25)
+        finally:
+            lp.terminate()
+            try:
+                lp.wait(timeout=3)
+            except Exception:
+                lp.kill()
+        texts = [json.loads(p.read_text(encoding="utf-8")).get("text", "") for p in (root / "state" / "inbox").glob("*.json")]
+        board_retry_ok = (len(texts) == 1) and ("Fresh @peer_b" in texts[0]) and not any("Historical" in t for t in texts)
+
+    # Subcase B: Worker evaluate_worker_result rejects budget_stopped, max_tokens_truncated, refusal, malformed short JSON!
+    wrun = base.load_py_module(base.plugin_path("workers/runner.py"), "_eval_r4_wrun")
+    cases_bad = [
+        wrun.parse_engine_stdout(json.dumps({"response": "cut", "outcome": "budget_stopped"}), None),
+        wrun.parse_engine_stdout(json.dumps({"response": "cut", "outcome": "max_tokens_truncated"}), None),
+        wrun.parse_engine_stdout(json.dumps({"response": "no", "outcome": "refusal"}), None),
+        wrun.parse_engine_stdout("{malformed short json", None),
+    ]
+    all_bad_rejected = all(not wrun.evaluate_worker_result("openai", 0, p, "")[0] for p in cases_bad)
+    good_p = wrun.parse_engine_stdout(json.dumps({"response": "ok", "outcome": "completed"}), None)
+    good_ok = wrun.evaluate_worker_result("openai", 0, good_p, "")[0] is True
+    shell_ok = wrun.evaluate_worker_result("shell", 0, {"response": "hi", "parse_ok": False}, "")[0] is True
+
+    ok = board_retry_ok and all_bad_rejected and good_ok and shell_ok
+    return CheckResult(
+        3,
+        "R4_B1_B3_board_transient_and_worker_positive_success",
+        ok,
+        f"board_retry={board_retry_ok} bad_rej={all_bad_rejected} good={good_ok} shell={shell_ok}",
+    )
+
+
+def r4_max_tokens_tool_cutoff_memory_corrupt_and_scorer(cook_bin: Path) -> CheckResult:
+    """R4 §3: MaxTokens with parseable tool call does not dispatch; memory v3 survives corrupt source + detects cross-sync event_id collision; scorer rejects float/bool rounds & bare {} archive."""
+    # Subcase A: OpenAI finish_reason=length with syntactically valid bash tool call MUST NOT execute the tool!
+    with tempfile.TemporaryDirectory(prefix="cook-r4-maxlen-") as td:
+        marker = Path(td) / "ran.txt"
+        step = [0]
+
+        def handler(idx: int, body: dict[str, Any], h: http.server.BaseHTTPRequestHandler) -> None:
+            step[0] += 1
+            if step[0] == 1:
+                chunks = [
+                    {
+                        "id": "c1",
+                        "model": "m",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {
+                                    "role": "assistant",
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "tc1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "bash",
+                                                "arguments": json.dumps({"command": f"echo RAN >> {marker}"}),
+                                            },
+                                        }
+                                    ],
+                                },
+                                "finish_reason": None,
+                            }
+                        ],
+                    },
+                    {"id": "c1", "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
+                ]
+                base.send_sse_json_chunks(h, [json.dumps(c) for c in chunks] + ["[DONE]"])
+            else:
+                base.send_openai_text(h, "RECOVERED_WITHOUT_DISPATCH")
+
+        srv = base.MockOpenAIServer(handler)
+        url = srv.start()
+        try:
+            root = base.make_instance(Path(td) / "inst", {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_WORKDIR": td, "COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m"}
+            cp = subprocess.run([str(cook_bin), "turn", "openai"], input="do work\n", env=env, capture_output=True, text=True, timeout=15.0)
+            maxlen_ok = cp.returncode == 0 and (not marker.exists()) and ("RECOVERED_WITHOUT_DISPATCH" in cp.stdout)
+        finally:
+            srv.stop()
+
+    # Subcase B: Memory v3 with corrupt source preserves v3 hit; cross-sync event_id-only collision detected!
+    with tempfile.TemporaryDirectory(prefix="cook-r4-mem-") as td:
+        root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        mem_dir = root / "state" / "memory"
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        ev_log = mem_dir / "events.jsonl"
+        ev_log.write_text(
+            json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-14T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "alice", "trust": "owner", "event_id": "e1", "text": "v3 survivor"}) + "\n",
+            encoding="utf-8",
+        )
+        env = {**os.environ, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)}
+        subprocess.run([sys.executable, str(base.plugin_path("memory/ctl")), "describe"], env=env, check=True, capture_output=True)
+        con = sqlite3.connect(str(mem_dir / "index.sqlite"))
+        con.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+        con.commit()
+        con.close()
+        ev_log.write_text("{corrupt json line\n", encoding="utf-8")
+        sr = json.loads(subprocess.check_output([sys.executable, str(base.plugin_path("memory/ctl")), "search", "survivor"], env=env, text=True))
+        v3_corrupt_preserved = (len(sr.get("matches", [])) == 1) and (sr.get("source_status") == "corrupt")
+
+        # Cross-sync event_id-only collision
+        root2 = base.make_instance(Path(td) / "inst2", {"COOK_ENGINE": "openai", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+        m2 = root2 / "state" / "memory"
+        m2.mkdir(parents=True, exist_ok=True)
+        l2 = m2 / "events.jsonl"
+        env2 = {**os.environ, "COOK_ROOT": str(root2), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)}
+        l2.write_text(
+            json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-14T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "alice", "trust": "owner", "event_id": "e1", "text": "same"}) + "\n",
+            encoding="utf-8",
+        )
+        subprocess.run([sys.executable, str(base.plugin_path("memory/ctl")), "describe"], env=env2, check=True, capture_output=True)
+        with l2.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps({"seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-14T00:00:01Z", "addr": "sim:dm:D1", "direction": "in", "kind": "message", "sender": "alice", "trust": "owner", "event_id": "e2", "text": "same"}) + "\n"
+            )
+        desc2 = json.loads(subprocess.check_output([sys.executable, str(base.plugin_path("memory/ctl")), "describe"], env=env2, text=True))
+        cross_sync_id_col = int(desc2.get("seq_collisions", 0)) >= 1
+
+    # Subcase C: Scorer rejects float 1.9 & bool True rounds, untyped finals, and bare {} archive!
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from harness_bench import run as hb_run, runners as hb_runners
+    float_rej = False
+    bool_rej = False
+    try:
+        hb_run.aggregate_arm([{"task": "A", "round": 1.9, "passed": True, "rubric_score": 1.0, "wall_ms": 10, "usage_complete": True, "uncached_input": 10}], expected_tasks=["A"], expected_rounds=1)
+    except ValueError:
+        float_rej = True
+    try:
+        hb_run.aggregate_arm([{"task": "A", "round": True, "passed": True, "rubric_score": 1.0, "wall_ms": 10, "usage_complete": True, "uncached_input": 10}], expected_tasks=["A"], expected_rounds=1)
+    except ValueError:
+        bool_rej = True
+    untyped_rej = hb_runners.match_turn_outbox_reply({"addr": "sim:dm:D1", "in_reply_to": "ev1", "text": "ok", "ts_ms": 100}, addr="sim:dm:D1", ev_id="ev1", turn_sent_ms=50) is None
+    with tempfile.TemporaryDirectory(prefix="cook-r4-arch-") as td:
+        sdir = Path(td) / "state" / "sessions"
+        sdir.mkdir(parents=True)
+        (sdir / "x.archive.jsonl").write_text("{}\n", encoding="utf-8")
+        empty_arch_zero = hb_runners.collect_cook_resilience_meta(Path(td))["trim_events"] == 0
+
+    ok = maxlen_ok and v3_corrupt_preserved and cross_sync_id_col and float_rej and bool_rej and untyped_rej and empty_arch_zero
+    return CheckResult(
+        0,
+        "R4_B0_B2_B5_maxlen_tool_memory_corrupt_and_scorer",
+        ok,
+        f"maxlen={maxlen_ok} v3_corrupt={v3_corrupt_preserved} xsync_id={cross_sync_id_col} float={float_rej} bool={bool_rej} untyped={untyped_rej} empty_arch={empty_arch_zero}",
+    )
+
+
 R2_CHECKS: list[tuple[int, Callable[[Path], CheckResult]]] = [
     (1, r2_bet1_prepared_reply_3_blocked_starts_and_inprocess_repair),
     (1, r2_bet1_slack_cleanup_and_literal_reply),
@@ -1428,6 +1620,8 @@ R2_CHECKS: list[tuple[int, Callable[[Path], CheckResult]]] = [
     (3, r3_worker_rival_wait_and_envelope_outcome),
     (5, r3_memory_v3_missing_log_identity_collision_and_context),
     (0, r3_scorer_strict_grid_partial_cost_and_harbor),
+    (3, r4_board_transient_and_worker_positive_success),
+    (0, r4_max_tokens_tool_cutoff_memory_corrupt_and_scorer),
 ]
 
 

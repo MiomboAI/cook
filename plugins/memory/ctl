@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS events (
     trust TEXT,
     session_id TEXT,
     model TEXT,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    event_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_addr_seq ON events(addr, seq);
@@ -198,12 +199,43 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                 con.commit()
                 return db_path
             if need_upgrade:
+                # Validate source log BEFORE dropping any existing schema/history: if any complete
+                # non-empty line is malformed JSON or missing required fields, abort the upgrade
+                # and preserve the readable previous index untouched!
+                bad_lines = 0
+                valid_lines = 0
+                with log_path.open("rb") as vf:
+                    for raw in vf:
+                        if not raw.endswith(b"\n"):
+                            break
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        try:
+                            rec = json.loads(line)
+                        except json.JSONDecodeError:
+                            bad_lines += 1
+                            continue
+                        if isinstance(rec, dict) and "seq" in rec and "ts_ms" in rec:
+                            valid_lines += 1
+                        else:
+                            bad_lines += 1
+                if bad_lines > 0 and valid_lines == 0:
+                    con.execute("BEGIN IMMEDIATE")
+                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'corrupt')")
+                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'corrupt')")
+                    con.commit()
+                    return db_path
                 con.executescript(
                     "DROP TRIGGER IF EXISTS events_ai; DROP TRIGGER IF EXISTS events_ad; "
                     "DROP TABLE IF EXISTS events_fts; DROP TABLE IF EXISTS events; DELETE FROM meta;"
                 )
 
             con.executescript(SCHEMA_SQL)
+            # Ensure older v4 databases without the `event_id` column gain it smoothly in place.
+            cols = {row[1] for row in con.execute("PRAGMA table_info(events)").fetchall()}
+            if "event_id" not in cols:
+                con.execute("ALTER TABLE events ADD COLUMN event_id TEXT")
             con.execute("BEGIN IMMEDIATE")
             meta_rows = dict(
                 con.execute(
@@ -240,11 +272,11 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                 if size > offset or prev_inode != cur_inode:
                     insert_sql = (
                         "INSERT OR IGNORE INTO events "
-                        "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                        "(seq, ts_ms, iso_utc, addr, direction, kind, sender, trust, session_id, model, text, event_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     )
 
-                    def _flush_batch(rows_batch: list[tuple[Any, ...]], batch_event_ids: list[str | None]) -> int:
+                    def _flush_batch(rows_batch: list[tuple[Any, ...]]) -> int:
                         if not rows_batch:
                             return 0
                         cur = con.executemany(insert_sql, rows_batch)
@@ -254,17 +286,17 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                         # from true sequence collisions carrying different payload OR identity/trust.
                         collisions = 0
                         seen_in_batch: dict[int, tuple[Any, ...]] = {}
-                        for row, ev_id in zip(rows_batch, batch_event_ids):
+                        for row in rows_batch:
                             seq_val = int(row[0])
-                            sig = (
+                            full_sig = (
                                 int(row[1]),
                                 str(row[3]),
                                 str(row[4]),
                                 str(row[6]),
                                 str(row[7]) if row[7] is not None else "",
                                 str(row[10]),
+                                str(row[11] or ""),
                             )
-                            full_sig = (*sig, str(ev_id or ""))
                             prev_batch_sig = seen_in_batch.get(seq_val)
                             if prev_batch_sig is not None:
                                 if prev_batch_sig != full_sig:
@@ -272,7 +304,7 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                                 continue
                             seen_in_batch[seq_val] = full_sig
                             existing = con.execute(
-                                "SELECT ts_ms, addr, direction, sender, COALESCE(trust, ''), text FROM events WHERE seq = ?",
+                                "SELECT ts_ms, addr, direction, sender, COALESCE(trust, ''), text, COALESCE(event_id, '') FROM events WHERE seq = ?",
                                 (seq_val,),
                             ).fetchone()
                             if existing is not None:
@@ -283,15 +315,15 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                                     str(existing[3]),
                                     str(existing[4]),
                                     str(existing[5]),
+                                    str(existing[6]),
                                 )
-                                if existing_sig != sig:
+                                if existing_sig != full_sig:
                                     collisions += 1
                         return collisions
 
                     with log_path.open("rb") as f:
                         f.seek(offset)
                         batch: list[tuple[Any, ...]] = []
-                        batch_eids: list[str | None] = []
                         new_offset = offset
                         for raw in f:
                             if not raw.endswith(b"\n"):
@@ -307,6 +339,7 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                             if "seq" not in rec or "ts_ms" not in rec:
                                 continue
                             trust_val = rec.get("trust")
+                            ev_id_val = str(rec["event_id"]) if rec.get("event_id") is not None else None
                             batch.append((
                                 int(rec["seq"]),
                                 int(rec["ts_ms"]),
@@ -319,16 +352,14 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                                 rec.get("session_id"),
                                 rec.get("model"),
                                 str(rec.get("text", "")),
+                                ev_id_val,
                             ))
-                            batch_eids.append(str(rec["event_id"]) if rec.get("event_id") is not None else None)
                             if len(batch) >= 2000:
-                                seq_collisions += _flush_batch(batch, batch_eids)
+                                seq_collisions += _flush_batch(batch)
                                 batch.clear()
-                                batch_eids.clear()
                     if batch:
-                        seq_collisions += _flush_batch(batch, batch_eids)
+                        seq_collisions += _flush_batch(batch)
                         batch.clear()
-                        batch_eids.clear()
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)", (str(new_offset),))
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)", (cur_inode,))
 

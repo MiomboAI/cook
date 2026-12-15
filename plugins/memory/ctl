@@ -189,6 +189,14 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                     need_upgrade = bool(has_events)
             except sqlite3.OperationalError:
                 pass
+            if need_upgrade and not log_path.is_file():
+                # Never drop cached searchable history during a schema upgrade if events.jsonl is
+                # missing; preserve existing rows intact and mark source_status='missing' in place.
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'missing')")
+                con.commit()
+                return db_path
             if need_upgrade:
                 con.executescript(
                     "DROP TRIGGER IF EXISTS events_ai; DROP TRIGGER IF EXISTS events_ad; "
@@ -236,31 +244,46 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     )
 
-                    def _flush_batch(rows_batch: list[tuple[Any, ...]]) -> int:
+                    def _flush_batch(rows_batch: list[tuple[Any, ...]], batch_event_ids: list[str | None]) -> int:
                         if not rows_batch:
                             return 0
                         cur = con.executemany(insert_sql, rows_batch)
                         if cur.rowcount == len(rows_batch):
                             return 0
                         # At least one row conflicted on `seq`: distinguish idempotent duplicates
-                        # from true sequence collisions carrying a different payload.
+                        # from true sequence collisions carrying different payload OR identity/trust.
                         collisions = 0
                         seen_in_batch: dict[int, tuple[Any, ...]] = {}
-                        for row in rows_batch:
+                        for row, ev_id in zip(rows_batch, batch_event_ids):
                             seq_val = int(row[0])
-                            sig = (int(row[1]), str(row[3]), str(row[4]), str(row[10]))
+                            sig = (
+                                int(row[1]),
+                                str(row[3]),
+                                str(row[4]),
+                                str(row[6]),
+                                str(row[7]) if row[7] is not None else "",
+                                str(row[10]),
+                            )
+                            full_sig = (*sig, str(ev_id or ""))
                             prev_batch_sig = seen_in_batch.get(seq_val)
                             if prev_batch_sig is not None:
-                                if prev_batch_sig != sig:
+                                if prev_batch_sig != full_sig:
                                     collisions += 1
                                 continue
-                            seen_in_batch[seq_val] = sig
+                            seen_in_batch[seq_val] = full_sig
                             existing = con.execute(
-                                "SELECT ts_ms, addr, direction, text FROM events WHERE seq = ?",
+                                "SELECT ts_ms, addr, direction, sender, COALESCE(trust, ''), text FROM events WHERE seq = ?",
                                 (seq_val,),
                             ).fetchone()
                             if existing is not None:
-                                existing_sig = (int(existing[0]), str(existing[1]), str(existing[2]), str(existing[3]))
+                                existing_sig = (
+                                    int(existing[0]),
+                                    str(existing[1]),
+                                    str(existing[2]),
+                                    str(existing[3]),
+                                    str(existing[4]),
+                                    str(existing[5]),
+                                )
                                 if existing_sig != sig:
                                     collisions += 1
                         return collisions
@@ -268,6 +291,7 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                     with log_path.open("rb") as f:
                         f.seek(offset)
                         batch: list[tuple[Any, ...]] = []
+                        batch_eids: list[str | None] = []
                         new_offset = offset
                         for raw in f:
                             if not raw.endswith(b"\n"):
@@ -296,12 +320,15 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                                 rec.get("model"),
                                 str(rec.get("text", "")),
                             ))
+                            batch_eids.append(str(rec["event_id"]) if rec.get("event_id") is not None else None)
                             if len(batch) >= 2000:
-                                seq_collisions += _flush_batch(batch)
+                                seq_collisions += _flush_batch(batch, batch_eids)
                                 batch.clear()
+                                batch_eids.clear()
                     if batch:
-                        seq_collisions += _flush_batch(batch)
+                        seq_collisions += _flush_batch(batch, batch_eids)
                         batch.clear()
+                        batch_eids.clear()
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)", (str(new_offset),))
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)", (cur_inode,))
 
@@ -532,19 +559,27 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         if context > 0 and rows:
             for row in rows[:10]:
                 seq = int(row["seq"])
+                excl_clause = " AND seq != ?" if cur_in_seq is not None else ""
+                b_params: list[object] = [row["addr"], seq]
+                a_params: list[object] = [row["addr"], seq]
+                if cur_in_seq is not None:
+                    b_params.append(cur_in_seq)
+                    a_params.append(cur_in_seq)
+                b_params.append(context)
+                a_params.append(context + 1)
                 before_rows = list(
                     reversed(
                         con.execute(
                             "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
-                            "FROM events WHERE addr = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
-                            (row["addr"], seq, context),
+                            f"FROM events WHERE addr = ? AND seq < ?{excl_clause} ORDER BY seq DESC LIMIT ?",
+                            b_params,
                         ).fetchall()
                     )
                 )
                 after_rows = con.execute(
                     "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
-                    "FROM events WHERE addr = ? AND seq >= ? ORDER BY seq ASC LIMIT ?",
-                    (row["addr"], seq, context + 1),
+                    f"FROM events WHERE addr = ? AND seq >= ?{excl_clause} ORDER BY seq ASC LIMIT ?",
+                    a_params,
                 ).fetchall()
                 row["context"] = [dict(c) for c in (*before_rows, *after_rows)]
 

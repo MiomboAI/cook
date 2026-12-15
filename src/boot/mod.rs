@@ -147,11 +147,13 @@ pub fn promote_binary(
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .map(str::to_string);
+    let occurrence_id = Some(next_id("prom"));
     write_json_atomic(
         &layout.promote_meta_path(),
         &PromoteMeta {
             notify_addr,
             release_path: release_path.display().to_string(),
+            occurrence_id,
             promoted_ms: ts,
             pending_verify: true,
             continuation_note: note_clean,
@@ -411,7 +413,11 @@ fn ready_matches_pid(ready_path: &Path, expected_pid: u32) -> bool {
         == Some(u64::from(expected_pid))
 }
 
-fn mark_promotion_verified(layout: &Layout, active_bin: &Path) -> bool {
+fn mark_promotion_verified(
+    layout: &Layout,
+    active_bin: &Path,
+    enqueued_occurrences: &mut BTreeSet<String>,
+) -> bool {
     let path = layout.promote_meta_path();
     let Ok(raw) = fs::read_to_string(&path) else {
         return true;
@@ -422,36 +428,54 @@ fn mark_promotion_verified(layout: &Layout, active_bin: &Path) -> bool {
     if !meta.pending_verify || Path::new(&meta.release_path) != active_bin {
         return true;
     }
-    // Deliver any continuation note idempotently BEFORE clearing `pending_verify` so a
-    // temporarily unwritable inbox never drops the post-reload continuation.
+    let occ_key = meta.occurrence_id.clone().unwrap_or_else(|| {
+        format!(
+            "prom-{}",
+            crate::store::fnv1a_hex(&format!("{}|{}", meta.release_path, meta.promoted_ms))
+        )
+    });
+    let state_parent = path.parent().unwrap_or_else(|| layout.root());
+    let receipt_path = state_parent.join(format!(
+        ".promote-enqueued-{}.done",
+        crate::store::fnv1a_hex(&occ_key)
+    ));
+    // Deliver any continuation note at most ONCE per promotion occurrence BEFORE clearing
+    // `pending_verify`. Both an in-memory set and a durable marker ensure that if replacing
+    // `last-promote.json` later fails, we never storm duplicate continuation events.
     if let Some(note) = meta
         .continuation_note
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
-        let key = format!("promote-{}", crate::store::fnv1a_hex(&meta.release_path));
-        let ev = Event::signal(
-            key.clone(),
-            meta.notify_addr.clone(),
-            "promote",
-            format!(
-                "Post-reload continuation (release {}):\n{note}",
-                meta.release_path
-            ),
-            now_ms(),
-        );
-        if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&key, &ev) {
-            eprintln!("boot: promotion continuation enqueue failed (will retry): {err}");
-            return false;
+        if !enqueued_occurrences.contains(&occ_key) && !receipt_path.exists() {
+            let ev = Event::signal(
+                occ_key.clone(),
+                meta.notify_addr.clone(),
+                "promote",
+                format!(
+                    "Post-reload continuation (release {}):\n{note}",
+                    meta.release_path
+                ),
+                now_ms(),
+            );
+            if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&occ_key, &ev) {
+                eprintln!("boot: promotion continuation enqueue failed (will retry): {err}");
+                return false;
+            }
+            enqueued_occurrences.insert(occ_key.clone());
+            let _ = crate::store::write_private_atomic(&receipt_path, occ_key.as_bytes());
         }
     }
     meta.continuation_note = None;
     meta.pending_verify = false;
     if let Err(err) = write_json_atomic(&path, &meta) {
-        eprintln!("boot: failed updating verified promote metadata (will retry): {err}");
+        eprintln!(
+            "boot: failed updating verified promote metadata (will retry with backoff): {err}"
+        );
         return false;
     }
+    let _ = fs::remove_file(&receipt_path);
     true
 }
 
@@ -463,16 +487,27 @@ fn wait_until_exit(
     layout: &Layout,
     active_bin: &Path,
 ) -> Option<ExitStatus> {
+    const MAX_VERIFY_FAILURES: u32 = 5;
     let mut verified = false;
+    let mut verify_failures = 0u32;
+    let mut next_verify_at = ready_at + min_uptime;
+    let mut enqueued_occurrences = BTreeSet::new();
     while !stop.load(Ordering::Relaxed) {
-        if !verified && ready_at.elapsed() >= min_uptime {
-            verified = mark_promotion_verified(layout, active_bin);
-        }
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) => thread::sleep(Duration::from_millis(80)),
+            Ok(None) => {}
             Err(_) => return None,
         }
+        if !verified && verify_failures < MAX_VERIFY_FAILURES && Instant::now() >= next_verify_at {
+            if mark_promotion_verified(layout, active_bin, &mut enqueued_occurrences) {
+                verified = true;
+            } else {
+                verify_failures += 1;
+                let backoff_ms = 500u64.saturating_mul(1u64 << verify_failures.min(4));
+                next_verify_at = Instant::now() + Duration::from_millis(backoff_ms);
+            }
+        }
+        thread::sleep(Duration::from_millis(80));
     }
     None
 }

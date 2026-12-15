@@ -820,7 +820,13 @@ def cmd_internal_run(args: list[str]) -> None:
 
     finished_ms = now_ms()
     duration_ms = int((time.monotonic() - t0) * 1000)
-    ok = rc == 0
+    turn_outcome = str(parsed.get("outcome") or "").strip().lower() or None
+    parse_truncated = bool(parsed.get("parse_truncated"))
+    ok = (
+        rc == 0
+        and not parse_truncated
+        and turn_outcome not in ("failed", "refusal", "cancelled")
+    )
 
     with state_lock:
         final_activity = live_state["last_activity"]
@@ -847,10 +853,19 @@ def cmd_internal_run(args: list[str]) -> None:
             "session_id": parsed.get("session_id") or cur.get("session_id"),
             "served_model": parsed.get("served_model") or cur.get("model"),
             "usage": parsed.get("usage"),
+            "outcome": turn_outcome or ("killed" if was_killed else ("completed" if ok else "failed")),
             "status": "killed" if was_killed else ("completed" if ok else "failed"),
             "error": None
             if (was_killed or ok)
-            else (stderr_text[-1000:] if stderr_text else f"engine exited with status {rc}"),
+            else (
+                "structured engine stdout exceeded capture buffer and was truncated"
+                if parse_truncated
+                else (
+                    f"turn ended with outcome={turn_outcome}"
+                    if rc == 0 and turn_outcome
+                    else (stderr_text[-1000:] if stderr_text else f"engine exited with status {rc}")
+                )
+            ),
         })
 
     atomic_write_json(wdir / "result.json", parsed)
@@ -1199,6 +1214,18 @@ def _consume_worker_notify(root: Path, wdir: Path, name: str, owner: str = "wait
     """
     won = claim_worker_completion(wdir, owner)
     retracted = False
+    if not won:
+        # Check whether a rival already finished publishing (`published`); NEVER scan or unlink
+        # inbox files while a rival still holds an in-flight `"claimed"` lock!
+        cur_state: str | None = None
+        try:
+            cur_meta = json.loads((wdir / "meta.json").read_text(encoding="utf-8"))
+            if isinstance(cur_meta, dict):
+                cur_state = str(cur_meta.get("completion_state") or "") or None
+        except Exception:
+            cur_state = None
+        if cur_state != "published":
+            return False
     inbox = root / "state" / "inbox"
     if inbox.is_dir():
         exact_re = re.compile(rf"^\d+(?:-\d+)?-\d+-(?:wrk|hb-done)-{re.escape(name)}-\d+\.json$")

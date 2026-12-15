@@ -2166,14 +2166,17 @@ def main() -> int:
             if "all" in requested or str(bnum) in requested:
                 checks_to_run.append((bnum, fn))
     if "all" in requested or "r2" in requested:
+        # Ensure `eval.astra_evals` aliases this exact module so `ACTIVE_PLUGINS_DIR` never splits
+        # between `__main__` and `eval.astra_evals` when run as a script!
+        sys.modules.setdefault("eval.astra_evals", sys.modules[__name__])
         try:
             from eval import astra_r2_evals  # type: ignore
+            astra_r2_evals.base.set_plugins_dir(plugins_dir)
             for bnum, fn in astra_r2_evals.R2_CHECKS:
                 checks_to_run.append((bnum, fn))
-        except ImportError:
-            if "r2" in requested:
-                print("ERROR: eval/astra_r2_evals.py not found", file=sys.stderr)
-                return 2
+        except ImportError as exc:
+            print(f"ERROR: failed importing eval/astra_r2_evals.py: {exc}", file=sys.stderr)
+            return 2
 
     if not checks_to_run:
         print(f"ERROR: --bet {args.bet!r} matched 0 checks (refusing vacuous green)", file=sys.stderr)

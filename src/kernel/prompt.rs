@@ -600,16 +600,51 @@ fn render_agents_md_paths(paths: &[PathBuf], max_chars: usize) -> Option<String>
     if blocks.is_empty() {
         return None;
     }
-    let combined = blocks.join("\n\n");
-    let mut body = String::new();
+    // Fair water-filling char budget across all discovered AGENTS.md files so a large host
+    // `~/AGENTS.md` never starves a project's workspace `AGENTS.md` to zero bytes.
+    let n = blocks.len();
+    let sep_budget = n.saturating_sub(1).saturating_mul(2);
+    let total_budget = max_chars.saturating_sub(sep_budget);
+    let mut lens: Vec<usize> = blocks.iter().map(|b| b.chars().count()).collect();
+    let total_chars: usize = lens.iter().sum();
     let mut truncated = false;
-    for (idx, ch) in combined.chars().enumerate() {
-        if idx >= max_chars {
-            truncated = true;
-            break;
+    if total_chars > total_budget {
+        truncated = true;
+        let mut caps = vec![0usize; n];
+        let mut remaining = total_budget;
+        let mut active: Vec<usize> = (0..n).collect();
+        while !active.is_empty() && remaining > 0 {
+            let share = (remaining / active.len()).max(1);
+            let mut next_active = Vec::new();
+            let mut progressed = false;
+            for &i in &active {
+                let need = lens[i].saturating_sub(caps[i]);
+                if need <= share {
+                    caps[i] += need;
+                    remaining = remaining.saturating_sub(need);
+                    progressed = true;
+                } else {
+                    caps[i] += share.min(remaining);
+                    remaining = remaining.saturating_sub(share.min(remaining));
+                    if caps[i] < lens[i] {
+                        next_active.push(i);
+                    }
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+            active = next_active;
         }
-        body.push(ch);
+        lens = caps;
     }
+    let rendered: Vec<String> = blocks
+        .into_iter()
+        .zip(lens)
+        .map(|(b, cap)| b.chars().take(cap).collect())
+        .collect();
+    let body = rendered.join("\n\n");
     let suffix = if truncated {
         "\n…(truncated; read the full AGENTS.md on disk if needed)"
     } else {

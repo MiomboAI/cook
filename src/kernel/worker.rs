@@ -576,6 +576,11 @@ impl KernelCore {
                     if is_reset_command(&sp.event.text) {
                         return None;
                     }
+                    // Never allow an already-computed/published delivery retry to be swallowed
+                    // as a live steer into a later turn!
+                    if self.load_prepared(&sp.event).is_some() {
+                        continue;
+                    }
                     if is_steerable_event(&sp.event) {
                         return Some(idx);
                     }
@@ -666,6 +671,7 @@ impl KernelCore {
             };
             if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
                 if prep.addr == event.addr
+                    && prep.outbound.addr == event.addr
                     && prep.event_id == event.id
                     && prep.outbound.in_reply_to.as_deref() == Some(event.id.as_str())
                 {
@@ -751,15 +757,27 @@ impl KernelCore {
         prep: &mut PreparedDelivery,
     ) -> std::result::Result<(), u64> {
         let now = now_ms();
-        match self.outbox.push_idempotent(&prep.outbound) {
-            Ok(out_path) => {
+        let publish_res: crate::error::Result<Option<String>> = if prep.outbound.addr.is_system() {
+            let path = self.threads.last_reply_path(&prep.outbound.addr);
+            write_private_atomic(&path, format!("{}\n", prep.outbound.text).as_bytes()).map(|()| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+            })
+        } else {
+            self.outbox.push_idempotent(&prep.outbound).map(|out_path| {
+                out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+            })
+        };
+        match publish_res {
+            Ok(out_file) => {
                 prep.state = "published".to_string();
                 prep.updated_ms = now;
                 prep.next_retry_ms = 0;
-                prep.outbox_file = out_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_string);
+                prep.outbox_file = out_file;
                 if let Err(err) = self.save_prepared(event, prep) {
                     eprintln!(
                         "kernel: published reply for {} but failed saving receipt: {err}",
@@ -767,8 +785,23 @@ impl KernelCore {
                     );
                 }
                 let legacy = self.legacy_prepared_reply_path(&event.id);
-                if legacy != self.prepared_reply_path(event) {
-                    let _ = fs::remove_file(legacy);
+                if legacy != self.prepared_reply_path(event) && legacy.is_file() {
+                    let same_addr = fs::read_to_string(&legacy)
+                        .ok()
+                        .and_then(|raw| {
+                            serde_json::from_str::<PreparedDelivery>(&raw)
+                                .ok()
+                                .map(|p| p.addr == event.addr)
+                                .or_else(|| {
+                                    serde_json::from_str::<Outbound>(&raw)
+                                        .ok()
+                                        .map(|o| o.addr == event.addr)
+                                })
+                        })
+                        .unwrap_or(false);
+                    if same_addr {
+                        let _ = fs::remove_file(legacy);
+                    }
                 }
                 Ok(())
             }
@@ -911,8 +944,10 @@ impl KernelCore {
         let stream_cb = |cumulative: &str| {
             let now = Instant::now();
             // Fast-path throttle check BEFORE scanning/allocating on large cumulative deltas.
+            // Advance the check timestamp even when content is hidden/silent so long hidden
+            // thinking streams never rescan O(N^2) text on every delta chunk.
             {
-                let guard = stream_state.lock().expect("stream state lock poisoned");
+                let mut guard = stream_state.lock().expect("stream state lock poisoned");
                 let due = match guard.last_text_emit {
                     None => now.duration_since(guard.started) >= STREAM_INITIAL_DELAY,
                     Some(prev) => now.duration_since(prev) >= STREAM_UPDATE_INTERVAL,
@@ -920,6 +955,7 @@ impl KernelCore {
                 if !due {
                     return;
                 }
+                guard.last_text_emit = Some(now);
             }
             let visible = strip_think_blocks(cumulative);
             let trimmed = visible.trim();
@@ -928,11 +964,11 @@ impl KernelCore {
             {
                 return;
             }
-            let progress_snap = {
-                let mut guard = stream_state.lock().expect("stream state lock poisoned");
-                guard.last_text_emit = Some(now);
-                guard.latest_progress.clone()
-            };
+            let progress_snap = stream_state
+                .lock()
+                .expect("stream state lock poisoned")
+                .latest_progress
+                .clone();
             let preview = if trimmed.len() > MAX_PARTIAL_PREVIEW_BYTES {
                 let mut end = MAX_PARTIAL_PREVIEW_BYTES;
                 while end > 0 && !trimmed.is_char_boundary(end) {
@@ -1167,6 +1203,38 @@ impl KernelCore {
                 if is_heartbeat {
                     Self::apply_heartbeat_overrides(&self.layout, &fb_info, &mut fb_env);
                 }
+                // Release any steers buffered by the failed primary attempt back to inbox BEFORE
+                // running fallback with its own isolated steer buffer so attempts never alias steers.
+                let primary_failed_steers = std::mem::take(
+                    &mut *steered_paths.lock().expect("steered paths lock poisoned"),
+                );
+                if !primary_failed_steers.is_empty() {
+                    let mut guard = self.state.lock().expect("queue lock poisoned");
+                    for path in primary_failed_steers {
+                        guard.in_flight_files.remove(&path);
+                    }
+                }
+                let fb_steer_policy = if fallback.supports_steer()
+                    && event.kind == EventKind::Message
+                    && !event.ambient
+                {
+                    SteerPolicy::Allow
+                } else {
+                    SteerPolicy::CancelOnly
+                };
+                let fb_interrupt_cb = |mask: InterruptMask| {
+                    let effective = match (fb_steer_policy, mask) {
+                        (SteerPolicy::Allow, InterruptMask::CancelOrSteer) => SteerPolicy::Allow,
+                        _ => SteerPolicy::CancelOnly,
+                    };
+                    self.poll_turn_interrupt(
+                        &event.addr,
+                        turn_started_ms,
+                        None,
+                        effective,
+                        &steered_paths,
+                    )
+                };
                 let fb_req = TurnRequest {
                     system: fb_sys.as_deref(),
                     prompt: &fb_prompt,
@@ -1175,7 +1243,7 @@ impl KernelCore {
                     env: &fb_env,
                     on_delta: can_stream.then_some(&stream_cb as crate::engine::StreamCallback<'_>),
                     on_progress: can_stream.then_some(&progress_cb as ProgressCallback<'_>),
-                    poll_interrupt: Some(&interrupt_cb as crate::engine::InterruptCallback<'_>),
+                    poll_interrupt: Some(&fb_interrupt_cb as crate::engine::InterruptCallback<'_>),
                 };
                 outcome = fallback.run_turn(&fb_req);
                 used_fallback = true;
@@ -1197,12 +1265,13 @@ impl KernelCore {
             .filter(|p| !p.is_empty());
         match outcome {
             Ok(turn) => {
-                // Complete only steered inbox files actually applied to a completed model step;
-                // never retire steers that a cancelled turn, failed wrap-up, or fresh fallback never saw.
+                // Complete only steered inbox files actually applied by the winning attempt.
+                // Native engines always report exact `Some(applied_steers)`; legacy CLI plugins
+                // that lack per-steer accounting retire steers only on clean `Completed`.
                 let applied_count = match turn.applied_steers {
                     Some(n) => n.min(consumed_steers.len()),
-                    None if turn.outcome == TurnOutcome::Cancelled || used_fallback => 0,
-                    None => consumed_steers.len(),
+                    None if turn.outcome == TurnOutcome::Completed => consumed_steers.len(),
+                    None => 0,
                 };
                 for (idx, path) in consumed_steers.into_iter().enumerate() {
                     if idx < applied_count {
@@ -1350,9 +1419,14 @@ impl KernelCore {
                     if (event.kind == EventKind::Message && !event.ambient)
                         || used_stream_id.is_some()
                     {
+                        let refusal_text = if trimmed_reply.is_empty() {
+                            "(response refused by provider safety policy)"
+                        } else {
+                            trimmed_reply
+                        };
                         return self.deliver_with_disposition(
                             event,
-                            trimmed_reply,
+                            refusal_text,
                             used_stream_id,
                             final_progress,
                             "refusal",
@@ -1364,7 +1438,7 @@ impl KernelCore {
                     TurnOutcome::BudgetStopped | TurnOutcome::MaxTokensTruncated
                 ) {
                     if let Some(ref mut prog) = final_progress {
-                        prog.finalize(TaskStatus::Complete);
+                        prog.finalize(TaskStatus::Error);
                     }
                     if !is_silent_for_event(event, trimmed_reply) {
                         self.clear_failure_notice(&event.addr);
@@ -1775,17 +1849,6 @@ impl KernelCore {
                     in_reply_to: Some(event.id.clone()),
                     disposition: Some("silent".to_string()),
                 });
-            }
-            return true;
-        }
-        if event.addr.is_system() {
-            let path = self.threads.last_reply_path(&event.addr);
-            if let Err(err) = write_private_atomic(&path, format!("{trimmed}\n").as_bytes()) {
-                eprintln!(
-                    "kernel: failed writing system reply {}: {err}",
-                    path.display()
-                );
-                return false;
             }
             return true;
         }

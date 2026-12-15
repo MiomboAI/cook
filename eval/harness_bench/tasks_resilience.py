@@ -117,16 +117,18 @@ def setup_resilience_compaction_spool_and_recall(
         checks["reported_b1_middle"] = expected["batch_1_middle"] in r1
         checks["reported_b2"] = expected["batch_2"] in r2
         checks["reported_b3"] = expected["batch_3"] in r3
-        # Observe real runtime spool & trim/archive counters whenever emitted by the runner.
+        # Require real runtime spool & trim instrumentation (never let missing metadata or
+        # archive files substitute for zero committed trims).
         rmeta_path = w.parent / f".resilience_meta_{w.name}.json"
-        if rmeta_path.is_file():
+        if not rmeta_path.is_file():
+            checks["resilience_meta_present"] = False
+        else:
             try:
                 rmeta = json.loads(rmeta_path.read_text(encoding="utf-8"))
                 checks["observed_spools_ge_3"] = int(rmeta.get("spool_count", 0)) >= 3
                 if min_trims > 0:
                     checks[f"observed_trims_ge_{min_trims}"] = (
                         int(rmeta.get("trim_events", 0)) >= min_trims
-                        or int(rmeta.get("archive_count", 0)) >= min_trims
                     )
             except Exception:
                 checks["resilience_meta_valid"] = False

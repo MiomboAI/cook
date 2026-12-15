@@ -246,7 +246,6 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         "{}",
         serde_json::to_string(&json!({
             "response": result.response,
-            "text": result.response,
             "outcome": result.outcome.as_str(),
             "session_id": result.session_id,
             "served_model": result.served_model,

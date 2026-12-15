@@ -42,7 +42,7 @@ def strip_ansi(text: str) -> str:
     )
 
 
-def parse_engine_stdout(raw: str, fallback_session: str | None) -> dict[str, Any]:
+def parse_engine_stdout(raw: str, fallback_session: str | None, *, truncated: bool = False) -> dict[str, Any]:
     trimmed = raw.strip()
     for line in reversed(trimmed.splitlines()):
         line = line.strip()
@@ -55,17 +55,35 @@ def parse_engine_stdout(raw: str, fallback_session: str | None) -> dict[str, Any
         if isinstance(val, dict) and isinstance(val.get("response"), str):
             return {
                 "response": val["response"],
+                "outcome": val.get("outcome"),
                 "session_id": val.get("session_id") or fallback_session,
                 "served_model": val.get("served_model"),
                 "usage": val.get("usage") if isinstance(val.get("usage"), dict) else None,
             }
-    return {"response": trimmed, "session_id": fallback_session, "served_model": None, "usage": None}
+    if truncated:
+        return {
+            "response": "",
+            "outcome": "failed",
+            "parse_truncated": True,
+            "session_id": fallback_session,
+            "served_model": None,
+            "usage": None,
+        }
+    return {
+        "response": trimmed,
+        "outcome": None,
+        "session_id": fallback_session,
+        "served_model": None,
+        "usage": None,
+    }
 
 
-def _append_capped(buf: bytearray, chunk: bytes) -> None:
+def _append_capped(buf: bytearray, chunk: bytes) -> bool:
     buf.extend(chunk)
     if len(buf) > MAX_CAPTURED_BYTES:
         del buf[: len(buf) - MAX_CAPTURED_BYTES]
+        return True
+    return False
 
 
 def execute_engine(
@@ -125,6 +143,7 @@ def execute_engine(
     prev_sighup = signal.signal(signal.SIGHUP, _on_term)
 
     stdout_buf, stderr_buf = bytearray(), bytearray()
+    stdout_truncated = [False]
     log_lock = threading.Lock()
     log_file = None
     if log_path is not None:
@@ -141,7 +160,7 @@ def execute_engine(
                 if line.strip():
                     on_activity(line.strip())
 
-    def _pump(fd: int, buf: bytearray, stream_live: bool) -> None:
+    def _pump(fd: int, buf: bytearray, stream_live: bool, trunc_flag: list[bool] | None = None) -> None:
         while True:
             try:
                 chunk = os.read(fd, 4096)
@@ -149,14 +168,15 @@ def execute_engine(
                 break
             if not chunk:
                 break
-            _append_capped(buf, chunk)
+            if _append_capped(buf, chunk) and trunc_flag is not None:
+                trunc_flag[0] = True
             if stream_live:
                 _record_live(chunk)
 
     out_fd = proc.stdout.fileno() if proc.stdout is not None else None
     err_fd = proc.stderr.fileno() if proc.stderr is not None else None
-    t_out = threading.Thread(target=_pump, args=(out_fd, stdout_buf, is_shell), daemon=True) if out_fd is not None else None
-    t_err = threading.Thread(target=_pump, args=(err_fd, stderr_buf, True), daemon=True) if err_fd is not None else None
+    t_out = threading.Thread(target=_pump, args=(out_fd, stdout_buf, is_shell, stdout_truncated), daemon=True) if out_fd is not None else None
+    t_err = threading.Thread(target=_pump, args=(err_fd, stderr_buf, True, None), daemon=True) if err_fd is not None else None
     if t_out is not None:
         t_out.start()
     if t_err is not None:
@@ -201,7 +221,7 @@ def execute_engine(
     parsed = (
         {"response": strip_ansi(stdout_text).strip(), "session_id": None, "served_model": "sh"}
         if is_shell
-        else parse_engine_stdout(stdout_text, env.get("COOK_SESSION_ID"))
+        else parse_engine_stdout(stdout_text, env.get("COOK_SESSION_ID"), truncated=stdout_truncated[0])
     )
     return rc, parsed, stderr_text
 
@@ -303,6 +323,11 @@ def execute_pty(
                 non_empty = [l.strip() for l in _tail_clean().splitlines() if l.strip()]
                 if non_empty:
                     cur["last_activity"] = non_empty[-1][:220]
+            else:
+                # Clear per-transition blocked alert marker when worker resumes active I/O
+                # so a future running -> blocked transition can alert again.
+                cur["blocked_notified_ms"] = None
+                cur.pop("blocked_notified_by", None)
 
         try:
             if update_meta is not None:

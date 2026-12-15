@@ -2510,3 +2510,149 @@ fn typed_outcomes_preserve_disposition_and_empty_cancel_never_double_calls_engin
     assert_eq!(disp_for("ev-can").as_deref(), Some("cancelled"));
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn system_sink_write_failure_retries_delivery_without_reexecuting_engine() {
+    struct CountingEngine {
+        calls: AtomicUsize,
+    }
+    impl Engine for CountingEngine {
+        fn run_turn(&self, _req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(TurnResult {
+                response: "SYS_REPLY_ONCE".into(),
+                session_id: Some("sys-s1".into()),
+                served_model: Some("mock".into()),
+                usage: None,
+                outcome: cook::engine::TurnOutcome::Completed,
+                applied_steers: Some(0),
+            })
+        }
+    }
+
+    let layout = temp_layout("sys-sink-no-replay");
+    layout.ensure_dirs().expect("dirs");
+    let sys_addr = Address::try_new("system:boot").expect("addr");
+    let threads = cook::store::ThreadStore::new(layout.threads_dir());
+    let blocker = threads.last_reply_path(&sys_addr);
+    fs::create_dir_all(&blocker).expect("block last_reply with directory");
+
+    let engine = Arc::new(CountingEngine {
+        calls: AtomicUsize::new(0),
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let eng = Arc::clone(&engine);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || run_kernel(layout, eng, stop))
+    };
+    wait_ready(&layout);
+
+    let spool = InboxSpool::new(layout.inbox_dir());
+    spool
+        .push(&Event {
+            id: "ev-sys-1".into(),
+            addr: sys_addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: None,
+            trust: Some(TrustTier::Owner),
+            text: "do side effect once".into(),
+            ts_ms: now_ms(),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+        })
+        .expect("push");
+
+    // Wait for first execution + multiple in-process delivery retry windows while sink is blocked.
+    let wait_exec = Instant::now() + Duration::from_secs(3);
+    while engine.calls.load(Ordering::SeqCst) == 0 && Instant::now() < wait_exec {
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(450));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        1,
+        "blocked system sink MUST NOT re-execute engine across delivery retries"
+    );
+
+    // Repair sink -> prepared reply delivers with ZERO additional engine calls!
+    fs::remove_dir_all(&blocker).expect("unblock sink");
+    let wait_deliver = Instant::now() + Duration::from_secs(4);
+    let mut delivered = String::new();
+    while Instant::now() < wait_deliver {
+        if blocker.is_file() {
+            delivered = fs::read_to_string(&blocker).unwrap_or_default();
+            if delivered.contains("SYS_REPLY_ONCE") {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = k.join();
+
+    assert!(
+        delivered.contains("SYS_REPLY_ONCE"),
+        "repaired system sink should receive prepared reply, got {delivered:?}"
+    );
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        1,
+        "engine must have executed exactly once total across block + repair"
+    );
+    let _ = fs::remove_dir_all(layout.root());
+}
+
+#[test]
+fn timer_cancel_while_claimed_never_resurrects_and_ignores_partial_suffix() {
+    let layout = temp_layout("timer-cancel-race");
+    layout.ensure_dirs().expect("dirs");
+    let timers = cook::store::TimerStore::new(layout.timers_dir());
+    let addr = Address::try_new("sim:dm:D1").expect("addr");
+
+    let e1 = timers
+        .schedule_with_interval(addr.clone(), 1, Some(100), "tick", 1_000)
+        .expect("schedule recurring");
+    // Partial suffix matching the final "-<digits>" segment MUST NOT cancel the full timer ID!
+    let suffix = e1.id.rsplit('-').next().unwrap_or("0");
+    assert!(
+        !timers.cancel(suffix).expect("cancel partial suffix"),
+        "cancel({suffix:?}) must not delete timer id {:?}",
+        e1.id
+    );
+    let due = timers.list_due(2_500).expect("list_due");
+    assert_eq!(due.len(), 1);
+
+    // Claim -> cancel while in-flight -> finish_fired MUST NOT resurrect successor!
+    let claimed = timers.claim(&due[0].0).expect("claim").expect("claimed");
+    assert!(
+        timers.cancel(&e1.id).expect("cancel claimed"),
+        "cancel should remove in-flight claimed timer"
+    );
+    timers
+        .finish_fired(&claimed, &due[0].1, 3_000)
+        .expect("finish_fired");
+    assert!(
+        timers.list().expect("list after cancel").is_empty(),
+        "cancelled in-flight recurring timer must not resurrect a successor"
+    );
+
+    // InboxSpool::push_with_key deduplicates across distinct timestamps!
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    let ev_a = Event::signal("k1", addr.clone(), "timer", "a", 2_000);
+    let ev_b = Event::signal("k1", addr, "timer", "b", 3_000);
+    let p_a = inbox
+        .push_with_key("timer-rec-0-2000", &ev_a)
+        .expect("push a");
+    let p_b = inbox
+        .push_with_key("timer-rec-0-2000", &ev_b)
+        .expect("push b");
+    assert_eq!(
+        p_a, p_b,
+        "push_with_key must produce identical path regardless of ts_ms"
+    );
+    let _ = fs::remove_dir_all(layout.root());
+}

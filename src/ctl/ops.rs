@@ -736,11 +736,10 @@ fn validate_configured_engine_binaries(
 ) {
     let lookup = |keys: &[&str]| layout.resolve_env_prefer_file(keys);
     let primary_raw = lookup(&["COOK_ENGINE"]).map(|s| s.trim().to_ascii_lowercase());
-    let has_primary_cmd = lookup(&["COOK_COMMAND"]).is_some();
-    if primary_raw.as_deref().is_none_or(str::is_empty) && !has_primary_cmd && !structural {
+    if primary_raw.as_deref().is_none_or(str::is_empty) && !structural {
         errors.push(json!({
             "file": layout.env_path(),
-            "error": "COOK_ENGINE is not configured (set COOK_ENGINE or COOK_COMMAND; use --structural to validate files/plugins without a primary engine)",
+            "error": "COOK_ENGINE must be set (native openai/anthropic, engine plugin name, or \"command\"; use --structural to validate files/plugins without a primary engine)",
         }));
     }
 
@@ -749,7 +748,7 @@ fn validate_configured_engine_binaries(
             continue;
         };
         let eng_low = eng_name.trim().to_ascii_lowercase();
-        if eng_low.is_empty() || eng_low == "mock" {
+        if eng_low.is_empty() {
             continue;
         }
         let is_fallback = env_key == "COOK_FALLBACK_ENGINE";

@@ -792,6 +792,7 @@ struct OutputSpool {
     /// 32 MiB spool ceiling boundary AND when disk spool creation fails.
     tail_ring: std::collections::VecDeque<u8>,
     tail_active: bool,
+    spool_write_failed: bool,
     closed: bool,
 }
 
@@ -807,6 +808,7 @@ impl OutputSpool {
             hit_ceiling: false,
             tail_ring: std::collections::VecDeque::new(),
             tail_active: false,
+            spool_write_failed: false,
             closed: false,
         }
     }
@@ -888,6 +890,8 @@ impl OutputSpool {
             let take = bytes.len().min(room);
             if f.write_all(&bytes[..take]).is_ok() {
                 self.written_bytes += take;
+            } else {
+                self.spool_write_failed = true;
             }
             if take < bytes.len() {
                 self.hit_ceiling = true;
@@ -928,7 +932,9 @@ impl OutputSpool {
                 self.total_seen_bytes
             );
         };
-        let _ = f.flush();
+        if f.flush().is_err() {
+            self.spool_write_failed = true;
+        }
         let file_len = self.written_bytes as u64;
         let head_len = (INLINE_HEAD_BYTES as u64).min(file_len) as usize;
         let mut head_bytes = vec![0u8; head_len];
@@ -959,6 +965,12 @@ impl OutputSpool {
         let head = String::from_utf8_lossy(snap_utf8_head(&head_bytes));
         let tail = String::from_utf8_lossy(snap_utf8_tail(&tail_bytes));
         let path_note = match &self.file_path {
+            Some(p) if self.spool_write_failed => format!(
+                "captured_bytes={} of total_bytes={} at {} (spool write/flush incomplete; true final tail shown below)",
+                self.written_bytes,
+                self.total_seen_bytes,
+                p.display()
+            ),
             Some(p) if self.hit_ceiling => format!(
                 "captured_bytes={} of total_bytes={} at {} (hit {} MiB spool cap; true final tail shown below)",
                 self.written_bytes,

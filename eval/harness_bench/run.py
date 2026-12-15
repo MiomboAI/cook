@@ -195,12 +195,21 @@ def aggregate_arm(
     if not records and not (expected_tasks and expected_rounds):
         return {}
 
-    # Deduplicate / validate keyed grid
+    # Deduplicate and strictly validate membership against the frozen planned grid.
+    expected_task_set = set(expected_tasks) if expected_tasks is not None else None
     seen_keys: set[tuple[str, int]] = set()
     by_task: dict[str, dict[int, bool]] = {}
     for idx, r in enumerate(records):
         task_id = str(r["task"])
+        if expected_task_set is not None and task_id not in expected_task_set:
+            raise ValueError(f"Unexpected task {task_id!r} outside planned grid {sorted(expected_task_set)}")
+        if expected_rounds is not None and "round" not in r:
+            raise ValueError(f"Missing required 'round' label for task={task_id!r} in planned grid")
         rnd = int(r.get("round", idx + 1))
+        if expected_rounds is not None and not (1 <= rnd <= int(expected_rounds)):
+            raise ValueError(
+                f"Round {rnd} out of planned range 1..{int(expected_rounds)} for task={task_id!r}"
+            )
         key = (task_id, rnd)
         if key in seen_keys:
             raise ValueError(f"Duplicate attempt record for task={task_id!r} round={rnd}")
@@ -224,9 +233,21 @@ def aggregate_arm(
     calls = sum(int(r["api_calls"]) for r in records) / observed_n if observed_n else 0.0
     tools = sum(int(r["tool_calls"]) for r in records) / observed_n if observed_n else 0.0
 
-    # Preserve censored usage rather than silently treating missing usage as zero.
+    # Preserve censored usage rather than silently treating missing usage as zero AND never
+    # discard known spend from partially-censored failed trials when reporting lower bounds.
     censored_trials = sum(
         1 for r in records if r.get("usage_censored") or r.get("prompt_tokens") is None
+    )
+    partial_or_full_known = [r for r in records if r.get("uncached_input_tokens") is not None]
+    known_uncached_total: int | None = (
+        sum(int(r["uncached_input_tokens"]) for r in partial_or_full_known)
+        if partial_or_full_known
+        else None
+    )
+    known_uncached_per_success_lb: int | None = (
+        round(known_uncached_total / passed)
+        if (known_uncached_total is not None and passed > 0)
+        else None
     )
     known_usage = [r for r in records if not r.get("usage_censored") and r.get("prompt_tokens") is not None]
     kn = len(known_usage)
@@ -237,8 +258,11 @@ def aggregate_arm(
         out = sum(int(r["completion_tokens"]) for r in known_usage)
         eff50 = sum(float(r["eff_cost_50_3"]) for r in known_usage) / kn
         eff80 = sum(float(r["eff_cost_80_4"]) for r in known_usage) / kn
-        known_passed = sum(1 for r in known_usage if r["passed"])
-        uncached_per_success = round(uncached / known_passed) if known_passed > 0 else None
+        # Only report definitive uncached_per_success when zero trials had censored usage;
+        # otherwise withhold definitive cost and expose known_uncached_per_success_lb!
+        uncached_per_success = (
+            round(uncached / passed) if (censored_trials == 0 and passed > 0) else None
+        )
         prompt_tok_avg: int | None = round(pt / kn)
         uncached_tok_avg: int | None = round(uncached / kn)
         cache_pct: float | None = round(100.0 * cached / pt, 1) if pt else 0.0
@@ -286,6 +310,8 @@ def aggregate_arm(
         "prompt_tokens": prompt_tok_avg,
         "uncached_tokens": uncached_tok_avg,
         "uncached_per_success": uncached_per_success,
+        "known_uncached_total": known_uncached_total,
+        "known_uncached_per_success_lb": known_uncached_per_success_lb,
         "cache_pct": cache_pct,
         "output_tokens": out_tok_avg,
         "eff50": eff50_val,
@@ -298,11 +324,23 @@ def paired_bootstrap_ci(
     base_by_task: dict[str, float],
     cand_by_task: dict[str, float],
     *,
+    expected_tasks: list[str] | None = None,
     n_boot: int = 2000,
     seed: int = 42,
 ) -> dict[str, float]:
-    """Task-level paired 95% bootstrap confidence interval for `mean(cand - base)`."""
-    tasks = sorted(set(base_by_task) & set(cand_by_task))
+    """Task-level paired 95% bootstrap confidence interval for `mean(cand - base)`.
+
+    When `expected_tasks` is supplied, requires every expected task to be present in both arms
+    so missing tasks cannot silently vanish from the paired distribution.
+    """
+    if expected_tasks is not None:
+        missing_base = [t for t in expected_tasks if t not in base_by_task]
+        missing_cand = [t for t in expected_tasks if t not in cand_by_task]
+        if missing_base or missing_cand:
+            raise ValueError(f"Incomplete paired tasks: missing_base={missing_base} missing_cand={missing_cand}")
+        tasks = list(dict.fromkeys(expected_tasks))
+    else:
+        tasks = sorted(set(base_by_task) & set(cand_by_task))
     if not tasks:
         return {"n_tasks": 0, "delta": 0.0, "ci_low": 0.0, "ci_high": 0.0}
     diffs = [cand_by_task[t] - base_by_task[t] for t in tasks]

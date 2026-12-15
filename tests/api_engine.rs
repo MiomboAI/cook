@@ -3208,11 +3208,30 @@ fn sse_deep_reasoning_wire_framing_past_16mib_succeeds_while_content_cap_aborts(
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     let server = thread::spawn(move || {
+        let drain_http_req = |stream: &std::net::TcpStream| {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let mut content_len = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body);
+        };
+
         // Request 0: 45,000 tiny 1-token reasoning SSE frames (~17.5 MiB raw wire JSON framing,
         // only ~180 KiB of decoded reasoning_content!) -> MUST SUCCEED!
         if let Ok((mut s, _)) = listener.accept() {
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
+            drain_http_req(&s);
             let _ = s.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             );
@@ -3234,11 +3253,11 @@ fn sse_deep_reasoning_wire_framing_past_16mib_succeeds_while_content_cap_aborts(
                 b"data: {\"model\":\"deepseek-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"DEEP_REASONING_OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
             );
             let _ = s.flush();
+            let _ = s.shutdown(std::net::Shutdown::Write);
         }
         // Request 1: 450 x 40 KiB actual decoded content (~18 MiB RAM) -> MUST ABORT!
         if let Ok((mut s, _)) = listener.accept() {
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
+            drain_http_req(&s);
             let _ = s.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             );
@@ -3252,6 +3271,7 @@ fn sse_deep_reasoning_wire_framing_past_16mib_succeeds_while_content_cap_aborts(
                 }
             }
             let _ = s.flush();
+            let _ = s.shutdown(std::net::Shutdown::Write);
         }
     });
 

@@ -9,8 +9,8 @@ use crate::api_engine::tools::{execute_tool_batch, truncate_chars, ToolContext, 
 use crate::api_engine::wire::{
     append_steer_message, append_tool_results, build_request_body, count_images_in_messages,
     evict_oldest_images_in_messages, messages_contain_images, read_step_response,
-    remove_trailing_harness_note, rollback_steer_edits, RequestOptions, SteerUndo, StepOutput,
-    StopReason, StreamAbort, ToolMode,
+    remove_trailing_harness_note, rollback_steer_edits, strip_tool_calls_from_assistant_message,
+    RequestOptions, SteerUndo, StepOutput, StopReason, StreamAbort, ToolMode,
 };
 use crate::api_engine::{
     ApiConfig, ApiProtocol, ModelCaps, ModelCapsCache, DEFAULT_ANTHROPIC_MAX_TOKENS,
@@ -20,7 +20,7 @@ use crate::engine::{InterruptMask, StreamCallback, TurnInterrupt, TurnOutcome, T
 use crate::error::{Error, ErrorKind, Result};
 use crate::store::{fnv1a_u64, now_ms, ProgressTask, TaskStatus, TurnProgress};
 use serde_json::Value;
-use std::io;
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -33,6 +33,8 @@ const MAX_EMPTY_RETRIES: usize = 2;
 const MAX_TRUNCATED_RETRIES: usize = 3;
 const MAX_EOF_RETRIES: usize = 2;
 const MAX_ACTIVE_INLINE_IMAGES: usize = 4;
+const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
+const MIN_REQUEST_TIMEOUT: Duration = Duration::from_millis(50);
 const LOW_TIME_WARN_SECS: u64 = 90;
 const MIN_BUDGET_FOR_TIME_WARN_SECS: u64 = 120;
 const BUDGET_SIGNAL_MIN_STEPS: usize = 4;
@@ -258,10 +260,13 @@ impl TurnRuntime<'_> {
             if remaining.is_zero() {
                 return Err(ApiCallError::Other(Error::timeout("turn deadline reached")));
             }
+            let req_timeout = remaining
+                .min(self.cfg.http_timeout)
+                .max(MIN_REQUEST_TIMEOUT);
             let mut req = self
                 .http
                 .post(url)
-                .timeout(remaining.max(Duration::from_secs(2)))
+                .timeout(req_timeout)
                 .set("Content-Type", "application/json");
             if !session_id.is_empty() {
                 req = req.set("x-session-affinity", session_id);
@@ -280,7 +285,29 @@ impl TurnRuntime<'_> {
                 Ok(resp) => return Ok(resp),
                 Err(ureq::Error::Status(code, resp)) => {
                     let retry_after = parse_retry_after_ms(&resp);
-                    let detail = resp.into_string().unwrap_or_default();
+                    let detail = match read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES) {
+                        Ok(s) => s,
+                        Err((partial, err)) => {
+                            gov.poll_cancel_only();
+                            if gov.is_cancelled() {
+                                return Err(ApiCallError::Cancelled);
+                            }
+                            if Instant::now() >= gov.deadline {
+                                return Err(ApiCallError::Other(Error::timeout(format!(
+                                    "HTTP {code} error body timed out at turn deadline"
+                                ))));
+                            }
+                            if partial.is_empty() {
+                                format!("(error body read failed: {err})")
+                            } else {
+                                format!("{partial} (truncated: {err})")
+                            }
+                        }
+                    };
+                    gov.poll_cancel_only();
+                    if gov.is_cancelled() {
+                        return Err(ApiCallError::Cancelled);
+                    }
                     let retryable = matches!(
                         code,
                         408 | 429 | 500 | 502 | 503 | 504 | 520 | 522 | 524 | 529
@@ -604,11 +631,13 @@ impl TurnRuntime<'_> {
     /// Keep history within `max_chars` using layered 70% low-water-mark compaction/trimming +
     /// lossless `.archive.jsonl` archival. Returns `true` if any messages were trimmed or compacted.
     fn enforce_context_budget(&self, state: &mut TurnState<'_>, max_chars: usize) -> bool {
+        let send_active_reasoning = self.model_caps().active_reasoning;
         // Fast path (Cut #2): avoid deep-cloning JSON/image history on every normal under-budget step.
         let cur_chars = history_wire_char_len(
             &state.session.messages,
             self.cfg.protocol,
             state.active_turn_start,
+            send_active_reasoning,
         );
         if cur_chars <= max_chars {
             return false;
@@ -619,6 +648,8 @@ impl TurnRuntime<'_> {
             &mut staged,
             max_chars,
             self.cfg.protocol,
+            state.active_turn_start,
+            send_active_reasoning,
             Some(archive_hint.as_path()),
         );
         if !trim.did_work() {
@@ -637,23 +668,7 @@ impl TurnRuntime<'_> {
         }
         state.session.messages = staged;
         state.session.trim_count = state.session.trim_count.saturating_add(1);
-        if trim.front_dropped > 0 {
-            state.active_turn_start = state
-                .active_turn_start
-                .saturating_sub(trim.front_dropped)
-                .min(state.session.messages.len());
-        }
-        if trim.inner_dropped > 0 && state.active_turn_start > trim.inner_cut_start {
-            let cut_end = trim.inner_cut_start.saturating_add(trim.inner_dropped);
-            let removed_before = state
-                .active_turn_start
-                .min(cut_end)
-                .saturating_sub(trim.inner_cut_start);
-            state.active_turn_start = state
-                .active_turn_start
-                .saturating_sub(removed_before)
-                .min(state.session.messages.len());
-        }
+        state.active_turn_start = trim.new_active_turn_start.min(state.session.messages.len());
         // Only insert a synthetic boundary notice when messages were actually dropped; in-place
         // tool-output compaction already marks each compacted tool result inline with its archive
         // path, leaving `messages[0]` untouched for KV-cache reuse and strict role alternation.
@@ -725,26 +740,29 @@ impl TurnRuntime<'_> {
             req.on_delta,
             &wrap_gov,
         ) {
-            Ok(out) if !out.text.trim().is_empty() => {
+            Ok(out) => {
+                // Always account for a returned model step's usage & served_model before judging
+                // whether its visible text is usable so api_calls / usage_complete stay honest.
                 state.stats.add_step(out.usage);
                 state.session.usage.record_step(out.usage);
                 if let Some(m) = out.served_model {
                     state.served_model = Some(m);
                 }
-                if out.has_assistant_content {
-                    state.session.messages.push(out.assistant_message);
+                if !out.text.trim().is_empty() {
+                    if out.has_assistant_content {
+                        state.session.messages.push(out.assistant_message);
+                    }
+                    (out.text, true)
+                } else {
+                    if let Some(op) = wrap_undo {
+                        let mut u = vec![op];
+                        rollback_steer_edits(&mut state.session.messages, &mut u);
+                    }
+                    (
+                        format!("(turn stopped cleanly: {reason}; wrap-up summary returned empty; session state was saved)"),
+                        false,
+                    )
                 }
-                (out.text, true)
-            }
-            Ok(_) => {
-                if let Some(op) = wrap_undo {
-                    let mut u = vec![op];
-                    rollback_steer_edits(&mut state.session.messages, &mut u);
-                }
-                (
-                    format!("(turn stopped cleanly: {reason}; wrap-up summary returned empty; session state was saved)"),
-                    false,
-                )
             }
             Err(err) => {
                 if let Some(op) = wrap_undo {
@@ -977,6 +995,7 @@ pub(super) fn run_unified_turn(
                     &state.session.messages,
                     rt.cfg.protocol,
                     state.active_turn_start,
+                    rt.model_caps().active_reasoning,
                 );
                 let tighter = (cur_chars * 65 / 100).max(MIN_MAX_HISTORY_CHARS);
                 if rt.enforce_context_budget(&mut state, tighter) {
@@ -985,21 +1004,19 @@ pub(super) fn run_unified_turn(
                 }
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
                 rt.store.save_checkpoint(state.session_id, state.session);
-                let err = if side_effects_executed {
-                    err.with_side_effects()
-                } else {
-                    err
-                };
+                let mut err = err.with_applied_steers(applied_steers);
+                if side_effects_executed {
+                    err = err.with_side_effects();
+                }
                 return Err(err);
             }
             Err(err) => {
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
                 rt.store.save_checkpoint(state.session_id, state.session);
-                let err = if side_effects_executed {
-                    err.with_side_effects()
-                } else {
-                    err
-                };
+                let mut err = err.with_applied_steers(applied_steers);
+                if side_effects_executed {
+                    err = err.with_side_effects();
+                }
                 return Err(err);
             }
         };
@@ -1064,14 +1081,25 @@ pub(super) fn run_unified_turn(
                     append_steer_message(rt.cfg.protocol, &mut state.session.messages, &note);
                 } else {
                     reply_prefix.push_str(&step_out.text);
-                    if step_out.has_assistant_content {
+                    if truncated_tool_batch {
+                        // Never persist discarded tool_calls/tool_use blocks without tool results!
+                        if let Some(clean_msg) = strip_tool_calls_from_assistant_message(
+                            rt.cfg.protocol,
+                            &step_out.assistant_message,
+                            &step_out.text,
+                            &step_out.thinking,
+                        ) {
+                            state.session.messages.push(clean_msg);
+                        }
+                    } else if step_out.has_assistant_content {
                         state.session.messages.push(step_out.assistant_message);
                     }
-                    append_steer_message(
-                        rt.cfg.protocol,
-                        &mut state.session.messages,
-                        "[harness] previous response was cut off at max_tokens; continue seamlessly from where you left off without repeating earlier text (or call bash if work remains).",
-                    );
+                    let cont_note = if truncated_tool_batch {
+                        "[harness] previous response was cut off at max_tokens while emitting a tool call (the truncated tool call was NOT executed); continue seamlessly with a shorter step or re-issue the tool call."
+                    } else {
+                        "[harness] previous response was cut off at max_tokens; continue seamlessly from where you left off without repeating earlier text (or call bash if work remains)."
+                    };
+                    append_steer_message(rt.cfg.protocol, &mut state.session.messages, cont_note);
                 }
                 rt.store.save_checkpoint(state.session_id, state.session);
                 continue;
@@ -1084,7 +1112,7 @@ pub(super) fn run_unified_turn(
                 continue;
             }
             let mut reply = if reply_prefix.is_empty() {
-                step_out.text
+                step_out.text.clone()
             } else {
                 let mut full = std::mem::take(&mut reply_prefix);
                 full.push_str(&step_out.text);
@@ -1095,7 +1123,16 @@ pub(super) fn run_unified_turn(
                 reply.push_str("\n\n[harness: response cut off at max_tokens limit]");
                 final_outcome = TurnOutcome::MaxTokensTruncated;
             }
-            if step_out.has_assistant_content {
+            if truncated_tool_batch {
+                if let Some(clean_msg) = strip_tool_calls_from_assistant_message(
+                    rt.cfg.protocol,
+                    &step_out.assistant_message,
+                    &step_out.text,
+                    &step_out.thinking,
+                ) {
+                    state.session.messages.push(clean_msg);
+                }
+            } else if step_out.has_assistant_content {
                 state.session.messages.push(step_out.assistant_message);
             }
             // Defense-in-depth: never silently drop a buffered steer on a final no-tool step.
@@ -1236,6 +1273,7 @@ pub(super) fn run_unified_turn(
             &state.session.messages,
             rt.cfg.protocol,
             state.active_turn_start,
+            rt.model_caps().active_reasoning,
         );
         let new_out_chars: usize = outputs
             .iter()
@@ -1345,6 +1383,23 @@ pub(super) fn run_unified_turn(
         }
         rt.store.save_checkpoint(state.session_id, state.session);
     }
+}
+
+fn read_bounded_error_body(
+    resp: ureq::Response,
+    limit: usize,
+) -> std::result::Result<String, (String, io::Error)> {
+    let mut reader = resp.into_reader().take(limit as u64);
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(err) => return Err((String::from_utf8_lossy(&buf).into_owned(), err)),
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn parse_retry_after_ms(resp: &ureq::Response) -> Option<u64> {

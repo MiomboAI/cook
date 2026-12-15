@@ -859,7 +859,7 @@ impl OutputSpool {
             return;
         }
         // Output exceeds inline cap: start rolling tail capture from buffered prefix so boundary
-        // straddles at 32 MiB and failed disk spools both preserve the unbroken final 12 KiB.
+        // straddles at 32 MiB and failed disk spools both preserve the unbroken final 32 KiB.
         self.activate_tail_ring_from_in_mem();
         // Promote to a private `0600` spool file once output exceeds inline cap.
         if self.file.is_none() && create_private_dirs(&self.sessions_dir).is_ok() {

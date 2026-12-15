@@ -1602,6 +1602,170 @@ def r4_max_tokens_tool_cutoff_memory_corrupt_and_scorer(cook_bin: Path) -> Check
     )
 
 
+def r5_ownership_migration_model_and_scorer_gates(cook_bin: Path) -> CheckResult:
+    """Round 5 gates: M1 text+tool cutoff zero orphans, M4 empty wrap-up usage, D1 mixed/bad-seq v3 preservation, P2 outcome=false, E1 fake role."""
+    def _send_json(h: Any, status: int, obj: dict[str, Any]) -> None:
+        raw = json.dumps(obj).encode("utf-8")
+        h.send_response(status)
+        h.send_header("Content-Type", "application/json")
+        h.send_header("Content-Length", str(len(raw)))
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.wfile.write(raw)
+        h.wfile.flush()
+
+    # 1) M1 + M4 via real compiled `cook turn openai` binary against strict loopback mock.
+    m1_ok = False
+    m4_ok = False
+    with tempfile.TemporaryDirectory(prefix="cook-r5-m1-") as td:
+        marker = Path(td) / "must_not_run.txt"
+
+        def handler_m1(idx: int, body: dict[str, Any], h: Any) -> None:
+            if idx == 0:
+                _send_json(h, 200, {
+                    "model": "m-r5",
+                    "choices": [{
+                        "index": 0,
+                        "finish_reason": "length",
+                        "message": {
+                            "role": "assistant",
+                            "content": "partial ",
+                            "tool_calls": [{
+                                "id": "call_r5_cut",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": json.dumps({"command": f"echo BAD >> {marker}"})},
+                            }],
+                        },
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                })
+            else:
+                has_orphan = any(
+                    isinstance(m.get("tool_calls"), list) and len(m["tool_calls"]) > 0
+                    for m in (body.get("messages") or [])
+                )
+                if has_orphan:
+                    _send_json(h, 400, {"error": {"message": "orphaned tool_calls"}})
+                else:
+                    _send_json(h, 200, {
+                        "model": "m-r5",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "R5_M1_OK"}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    })
+
+        srv = base.MockOpenAIServer(handler_m1)
+        url = srv.start()
+        try:
+            root = base.make_instance(Path(td) / "inst", {"COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m-r5"})
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_WORKDIR": td, "COOK_ENGINE": "openai", "COOK_API_URL": url, "COOK_API_KEY": "k", "COOK_MODEL": "m-r5"}
+            cp = subprocess.run([str(cook_bin), "turn", "openai"], input="go\n", env=env, capture_output=True, text=True, timeout=15.0)
+            m1_ok = cp.returncode == 0 and (not marker.exists()) and ("partial R5_M1_OK" in cp.stdout)
+        finally:
+            srv.stop()
+
+    with tempfile.TemporaryDirectory(prefix="cook-r5-m4-") as td:
+        def handler_m4(idx: int, _body: dict[str, Any], h: Any) -> None:
+            if idx == 0:
+                _send_json(h, 200, {
+                    "model": "m-r5",
+                    "choices": [{
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo hi"}'}}],
+                        },
+                    }],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+                })
+            else:
+                _send_json(h, 200, {
+                    "model": "m-r5",
+                    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": ""}}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+                })
+
+        srv4 = base.MockOpenAIServer(handler_m4)
+        url4 = srv4.start()
+        try:
+            root = base.make_instance(Path(td) / "inst", {"COOK_ENGINE": "openai", "COOK_API_URL": url4, "COOK_API_KEY": "k", "COOK_MODEL": "m-r5"})
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_WORKDIR": td, "COOK_ENGINE": "openai", "COOK_API_URL": url4, "COOK_API_KEY": "k", "COOK_MODEL": "m-r5", "COOK_MAX_TOOL_STEPS": "1"}
+            cp = subprocess.run([str(cook_bin), "turn", "openai"], input="run\n", env=env, capture_output=True, text=True, timeout=15.0)
+            if cp.returncode == 0:
+                env_out = json.loads(cp.stdout.strip().splitlines()[-1])
+                u = env_out.get("usage") or {}
+                m4_ok = (
+                    env_out.get("outcome") == "budget_stopped"
+                    and u.get("api_calls") == 2
+                    and u.get("usage_steps") == 2
+                    and u.get("input_tokens") == 24
+                    and u.get("output_tokens") == 8
+                    and u.get("usage_complete") is True
+                )
+        finally:
+            srv4.stop()
+
+    # 2) D1: Mixed valid+corrupt & bad-seq memory logs preserve v3 index!
+    d1_ok = True
+    for bad_txt in (
+        json.dumps({"seq": 1, "ts_ms": 1000, "addr": "sim:dm:D1", "direction": "in", "sender": "a", "text": "one"}) + "\n{bad\n",
+        json.dumps({"seq": "bad", "ts_ms": 1}) + "\n",
+    ):
+        with tempfile.TemporaryDirectory(prefix="cook-r5-d1-") as td:
+            root = base.make_instance(Path(td), {"COOK_ENGINE": "openai", "COOK_API_KEY": "k", "COOK_MODEL": "m"})
+            mdir = root / "state" / "memory"
+            mdir.mkdir(parents=True, exist_ok=True)
+            logp = mdir / "events.jsonl"
+            logp.write_text(
+                json.dumps({"seq": 1, "ts_ms": 1000, "addr": "sim:dm:D1", "direction": "in", "sender": "a", "text": "r5 survivor one"}) + "\n"
+                + json.dumps({"seq": 2, "ts_ms": 2000, "addr": "sim:dm:D1", "direction": "out", "sender": "agent", "text": "r5 survivor two"}) + "\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR)}
+            subprocess.run([sys.executable, str(base.plugin_path("memory/ctl")), "describe"], env=env, check=True, capture_output=True)
+            con = sqlite3.connect(str(mdir / "index.sqlite"))
+            con.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+            con.commit()
+            con.close()
+            logp.write_text(bad_txt, encoding="utf-8")
+            sr = json.loads(subprocess.check_output([sys.executable, str(base.plugin_path("memory/ctl")), "search", "survivor"], env=env, text=True))
+            if len(sr.get("matches", [])) != 2 or sr.get("source_status") != "corrupt":
+                d1_ok = False
+
+    # 3) P2 + E1: worker rejects outcome=false/null; resilience collector rejects fake role & `[trimmed` text.
+    sys.path.insert(0, str(base.ACTIVE_PLUGINS_DIR / "workers"))
+    import runner as w_runner  # type: ignore
+
+    p2_ok = (
+        not w_runner.evaluate_worker_result("openai", 0, w_runner.parse_engine_stdout('{"response":"ok","outcome":false}', None))[0]
+        and not w_runner.evaluate_worker_result("openai", 0, w_runner.parse_engine_stdout('{"response":"ok","outcome":null}', None))[0]
+    )
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from harness_bench import runners as hb_runners  # type: ignore
+
+    with tempfile.TemporaryDirectory(prefix="cook-r5-e1-") as td:
+        sdir = Path(td) / "state" / "sessions"
+        sdir.mkdir(parents=True)
+        (sdir / "x.archive.jsonl").write_text('{"role":"bogus"}\n', encoding="utf-8")
+        fake_role_zero = hb_runners.collect_cook_resilience_meta(Path(td))["trim_events"] == 0
+        (sdir / "x.archive.jsonl").unlink()
+        (sdir / "s1.json").write_text(
+            json.dumps({"trim_count": 0, "messages": [{"role": "user", "content": "[trimmed my garden]"}]}),
+            encoding="utf-8",
+        )
+        substr_zero = hb_runners.collect_cook_resilience_meta(Path(td))["trim_events"] == 0
+        e1_ok = fake_role_zero and substr_zero
+
+    ok = m1_ok and m4_ok and d1_ok and p2_ok and e1_ok
+    return CheckResult(
+        0,
+        "R5_B0_B2_B3_B5_cutoff_usage_v3_migration_worker_and_scorer",
+        ok,
+        f"m1={m1_ok} m4={m4_ok} d1={d1_ok} p2={p2_ok} e1={e1_ok}",
+    )
+
+
 R2_CHECKS: list[tuple[int, Callable[[Path], CheckResult]]] = [
     (1, r2_bet1_prepared_reply_3_blocked_starts_and_inprocess_repair),
     (1, r2_bet1_slack_cleanup_and_literal_reply),
@@ -1622,6 +1786,7 @@ R2_CHECKS: list[tuple[int, Callable[[Path], CheckResult]]] = [
     (0, r3_scorer_strict_grid_partial_cost_and_harbor),
     (3, r4_board_transient_and_worker_positive_success),
     (0, r4_max_tokens_tool_cutoff_memory_corrupt_and_scorer),
+    (0, r5_ownership_migration_model_and_scorer_gates),
 ]
 
 

@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -302,6 +302,50 @@ fn write_private_atomic_inner(
         return Err(Error::io(format!("atomic write {}", path.display()), err));
     }
     Ok(())
+}
+
+/// Read UTF-8 text from `path` only if it is an existing regular file (never following symlinks).
+///
+/// Returns `Ok(None)` when `path` does not exist, `Ok(Some(text))` for a regular file, and an
+/// error for symlinks, directories, special files, I/O failures, or invalid UTF-8.
+///
+/// # Errors
+///
+/// Returns an error if `path` is not a regular file or cannot be opened/read as UTF-8.
+pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(Error::io(format!("inspecting {}", path.display()), err)),
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(Error::invalid_input(format!(
+                "expected regular file: {}",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+    }
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(Error::io(format!("opening {}", path.display()), err)),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|err| Error::io(format!("stat {}", path.display()), err))?;
+    if !meta.file_type().is_file() {
+        return Err(Error::invalid_input(format!(
+            "expected regular file: {}",
+            path.display()
+        )));
+    }
+    let mut content = String::new();
+    file.read_to_string(&mut content)
+        .map_err(|err| Error::io(format!("reading {}", path.display()), err))?;
+    Ok(Some(content))
 }
 
 /// Atomically write `bytes` to `path` with mode `0600` and `fsync` (rejecting symlinks/non-regular files).

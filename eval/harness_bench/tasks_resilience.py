@@ -117,6 +117,7 @@ def setup_resilience_compaction_spool_and_recall(
         checks["reported_b1_middle"] = expected["batch_1_middle"] in r1
         checks["reported_b2"] = expected["batch_2"] in r2
         checks["reported_b3"] = expected["batch_3"] in r3
+        checks["reported_final_reply"] = len(replies) >= 4 and bool(replies[3].strip())
         # Require real runtime spool & trim instrumentation (never let missing metadata or
         # archive files substitute for zero committed trims).
         rmeta_path = w.parent / f".resilience_meta_{w.name}.json"

@@ -11,10 +11,10 @@ use crate::engine::{
 };
 use crate::error::Error;
 use crate::store::{
-    create_private_dirs, fnv1a_hex, iso_utc, next_id, now_ms, write_json_atomic,
-    write_json_atomic_ephemeral, write_private_atomic, Address, Event, EventKind, EventLog,
-    InboxSpool, Layout, LogDirection, NewMemoryEntry, Outbound, OutboxSpool, SpooledEvent,
-    TaskStatus, ThreadRecord, ThreadStore, TimerStore, TrustTier, TurnProgress,
+    create_private_dirs, fnv1a_hex, iso_utc, next_id, now_ms, read_regular_file_nofollow,
+    write_json_atomic, write_json_atomic_ephemeral, write_private_atomic, Address, Event,
+    EventKind, EventLog, InboxSpool, Layout, LogDirection, NewMemoryEntry, Outbound, OutboxSpool,
+    SpooledEvent, TaskStatus, ThreadRecord, ThreadStore, TimerStore, TrustTier, TurnProgress,
     EXPLICIT_RESET_REPLY,
 };
 use serde_json::{json, Value};
@@ -41,6 +41,9 @@ const MAX_PUBLISHED_RECEIPTS: usize = 256;
 const MAX_CONTINUITY_RECORDS: usize = 10;
 const MAX_CONTINUITY_RECORD_CHARS: usize = 1_600;
 const MAX_CONTINUITY_TOTAL_CHARS: usize = 8_000;
+const FALLBACK_CATCHUP_MAX_CHARS: usize = 4_000;
+const FALLBACK_CATCHUP_OMITTED_HEADER: &str =
+    "[earlier fallback outcomes omitted; query `cook ctl memory` or inspect state/memory/events.jsonl for full history]";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PreparedDelivery {
@@ -84,6 +87,28 @@ enum ExecutionClaim {
     Claimed,
     UncertainPriorAttempt,
     StorageUnavailable(String),
+}
+
+enum PreparedDiskCheck {
+    Missing,
+    Valid(Box<PreparedDelivery>),
+    CorruptOrInvalid(String),
+    StorageUnavailable(String),
+}
+
+enum PreparedLookup {
+    Missing,
+    Valid {
+        delivery: Box<PreparedDelivery>,
+        persisted_on_disk: bool,
+    },
+    CorruptOrInvalid(String),
+    StorageUnavailable(String),
+}
+
+enum SteerAppliedDisposition<'a> {
+    Retire,
+    QuarantineUncertain { reason: &'a str },
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -447,127 +472,168 @@ impl KernelCore {
                     );
                 }
                 self.write_active_snapshot();
-                // Separate delivery recovery from execution attempts: check for an already
-                // computed/published reply BEFORE charging execution attempts or poison limits.
-                if let Some(mut prep) = self.load_prepared(&spooled.event) {
-                    if prep.state == "published" {
-                        self.clear_inflight_claim(&spooled.event);
-                        self.inbox.complete(&spooled.path);
-                    } else {
-                        match self.publish_prepared(&spooled.event, &mut prep) {
-                            Ok(()) => {
-                                self.clear_inflight_claim(&spooled.event);
-                                self.inbox.complete(&spooled.path);
-                            }
-                            Err(retry_at_ms) => {
-                                let mut guard = self.state.lock().expect("queue lock poisoned");
-                                guard
-                                    .delivery_retry_at
-                                    .insert(spooled.path.clone(), retry_at_ms);
+                // Unified ownership state machine: check prepared delivery state BEFORE admission,
+                // never follow symlinks, treat corrupt/unreadable prepared state as uncertain,
+                // complete inbox before clearing `.inflight`, and hold post-admission panics in
+                // `.uncertain/` rather than replaying side effects.
+                match self.lookup_prepared(&spooled.event) {
+                    PreparedLookup::Valid {
+                        mut delivery,
+                        persisted_on_disk,
+                    } => {
+                        if delivery.state == "published" {
+                            self.retire_owned_event(&spooled);
+                        } else {
+                            match self.publish_prepared(&spooled.event, &mut delivery) {
+                                Ok(()) => {
+                                    self.retire_owned_event(&spooled);
+                                }
+                                Err(retry_at_ms) => {
+                                    if persisted_on_disk
+                                        && matches!(
+                                            self.inspect_prepared_on_disk(&spooled.event),
+                                            PreparedDiskCheck::Valid(_)
+                                        )
+                                    {
+                                        self.clear_inflight_claim(&spooled.event);
+                                    }
+                                    let mut guard = self.state.lock().expect("queue lock poisoned");
+                                    guard
+                                        .delivery_retry_at
+                                        .insert(spooled.path.clone(), retry_at_ms);
+                                }
                             }
                         }
                     }
-                } else {
-                    match self.claim_execution_durable(&spooled.event) {
-                        ExecutionClaim::UncertainPriorAttempt => {
-                            eprintln!(
-                                "kernel: holding uncertain prior attempt {} on {} in state/inbox/.uncertain/ without automatic replay",
-                                spooled.event.id, addr
-                            );
-                            if self.inbox.quarantine_uncertain(&spooled.path).is_ok() {
-                                self.clear_inflight_claim(&spooled.event);
-                            }
-                            if spooled.event.kind == EventKind::Message && !spooled.event.ambient {
-                                self.deliver_failure_notice(
-                                    &spooled.event,
-                                    "(prior attempt stopped with uncertain delivery state; held in state/inbox/.uncertain/ for manual reconciliation without automatic replay)",
-                                    None,
-                                    None,
+                    PreparedLookup::CorruptOrInvalid(reason) => {
+                        self.quarantine_uncertain_event(
+                            &spooled,
+                            &format!("corrupt or invalid prepared delivery: {reason}"),
+                        );
+                    }
+                    PreparedLookup::StorageUnavailable(err) => {
+                        eprintln!(
+                            "kernel: deferring {} on {} until durable prepared storage is accessible: {err}",
+                            spooled.event.id, addr
+                        );
+                        let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
+                        let mut guard = self.state.lock().expect("queue lock poisoned");
+                        guard
+                            .delivery_retry_at
+                            .insert(spooled.path.clone(), retry_at);
+                    }
+                    PreparedLookup::Missing => {
+                        match self.claim_execution_durable(&spooled.event, None) {
+                            ExecutionClaim::UncertainPriorAttempt => {
+                                self.quarantine_uncertain_event(
+                                    &spooled,
+                                    "prior attempt stopped with uncertain delivery state",
                                 );
                             }
-                        }
-                        ExecutionClaim::StorageUnavailable(err) => {
-                            eprintln!(
-                                "kernel: deferring execution of {} on {} until durable prepared storage is writable: {err}",
-                                spooled.event.id, addr
-                            );
-                            let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
-                            let mut guard = self.state.lock().expect("queue lock poisoned");
-                            guard
-                                .delivery_retry_at
-                                .insert(spooled.path.clone(), retry_at);
-                        }
-                        ExecutionClaim::Claimed => {
-                            let attempt = self.inbox.record_attempt(&spooled.path);
-                            if attempt > MAX_EVENT_ATTEMPTS {
+                            ExecutionClaim::StorageUnavailable(err) => {
                                 eprintln!(
-                                    "kernel: quarantining poison event {} on {} after {} attempts",
-                                    spooled.event.id,
-                                    addr,
-                                    attempt - 1
+                                    "kernel: deferring execution of {} on {} until durable prepared storage is writable: {err}",
+                                    spooled.event.id, addr
                                 );
-                                self.clear_inflight_claim(&spooled.event);
-                                self.inbox.quarantine_poison(&spooled.path);
-                                if spooled.event.kind == EventKind::Message
-                                    && !spooled.event.ambient
-                                {
-                                    self.deliver_failure_notice(
-                                        &spooled.event,
-                                        "(event quarantined after repeated crashes/interruptions; check kernel logs)",
-                                        None,
-                                        None,
+                                let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
+                                let mut guard = self.state.lock().expect("queue lock poisoned");
+                                guard
+                                    .delivery_retry_at
+                                    .insert(spooled.path.clone(), retry_at);
+                            }
+                            ExecutionClaim::Claimed => {
+                                let attempt = self.inbox.record_attempt(&spooled.path);
+                                if attempt > MAX_EVENT_ATTEMPTS {
+                                    eprintln!(
+                                        "kernel: quarantining poison event {} on {} after {} attempts",
+                                        spooled.event.id,
+                                        addr,
+                                        attempt - 1
                                     );
-                                }
-                            } else {
-                                let res =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        self.process_one(&spooled, turn_started_ms, attempt)
-                                    }));
-                                match res {
-                                    Ok(true) => {
-                                        self.clear_inflight_claim(&spooled.event);
-                                        self.inbox.complete(&spooled.path);
-                                    }
-                                    Ok(false) => {
-                                        // Prepared reply is pending retry; clear .inflight ONLY if
-                                        // PreparedDelivery persisted cleanly on disk (if RAM-only,
-                                        // keep .inflight so restart holds it uncertain instead of replaying).
-                                        if self.prepared_reply_path(&spooled.event).is_file() {
-                                            self.clear_inflight_claim(&spooled.event);
-                                        }
-                                        let retry_at =
-                                            now_ms().saturating_add(delivery_backoff_ms(1));
-                                        let mut guard =
-                                            self.state.lock().expect("queue lock poisoned");
-                                        guard
-                                            .delivery_retry_at
-                                            .insert(spooled.path.clone(), retry_at);
-                                    }
-                                    Err(payload) => {
-                                        let panic_msg = payload
-                                            .downcast_ref::<&str>()
-                                            .copied()
-                                            .or_else(|| {
-                                                payload.downcast_ref::<String>().map(String::as_str)
-                                            })
-                                            .unwrap_or("unknown panic");
-                                        eprintln!(
-                                            "kernel: turn worker panicked on {} (attempt {attempt}/{MAX_EVENT_ATTEMPTS}): {panic_msg}",
-                                            addr
+                                    self.inbox.quarantine_poison(&spooled.path);
+                                    self.clear_inflight_claim(&spooled.event);
+                                    if spooled.event.kind == EventKind::Message
+                                        && !spooled.event.ambient
+                                    {
+                                        self.deliver_failure_notice(
+                                            &spooled.event,
+                                            "(event quarantined after repeated crashes/interruptions; check kernel logs)",
+                                            None,
+                                            None,
                                         );
-                                        self.clear_inflight_claim(&spooled.event);
-                                        if attempt >= MAX_EVENT_ATTEMPTS {
-                                            self.inbox.quarantine_poison(&spooled.path);
-                                            if spooled.event.kind == EventKind::Message
-                                                && !spooled.event.ambient
-                                            {
-                                                self.deliver_failure_notice(
-                                                    &spooled.event,
-                                                    "(turn panicked repeatedly and was quarantined; check kernel logs)",
-                                                    None,
-                                                    None,
+                                    }
+                                } else {
+                                    let claimed_steers: Arc<Mutex<Vec<SpooledEvent>>> =
+                                        Arc::new(Mutex::new(Vec::new()));
+                                    let res = std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| {
+                                            self.process_one(
+                                                &spooled,
+                                                turn_started_ms,
+                                                attempt,
+                                                &claimed_steers,
+                                            )
+                                        }),
+                                    );
+                                    match res {
+                                        Ok(true) => {
+                                            self.retire_owned_event(&spooled);
+                                        }
+                                        Ok(false) => {
+                                            // Prepared reply is pending retry; clear `.inflight` ONLY
+                                            // if a valid, matching regular PreparedDelivery exists on
+                                            // disk (never following symlinks, never accepting corrupt JSON).
+                                            if matches!(
+                                                self.inspect_prepared_on_disk(&spooled.event),
+                                                PreparedDiskCheck::Valid(_)
+                                            ) {
+                                                self.clear_inflight_claim(&spooled.event);
+                                            }
+                                            let retry_at =
+                                                now_ms().saturating_add(delivery_backoff_ms(1));
+                                            let mut guard =
+                                                self.state.lock().expect("queue lock poisoned");
+                                            guard
+                                                .delivery_retry_at
+                                                .insert(spooled.path.clone(), retry_at);
+                                        }
+                                        Err(payload) => {
+                                            let panic_msg = payload
+                                                .downcast_ref::<&str>()
+                                                .copied()
+                                                .or_else(|| {
+                                                    payload
+                                                        .downcast_ref::<String>()
+                                                        .map(String::as_str)
+                                                })
+                                                .unwrap_or("unknown panic");
+                                            eprintln!(
+                                                "kernel: turn worker panicked after admission on {} (event {}): {panic_msg}",
+                                                addr, spooled.event.id
+                                            );
+                                            let remaining_steers = std::mem::take(
+                                                &mut *claimed_steers
+                                                    .lock()
+                                                    .expect("steered events lock poisoned"),
+                                            );
+                                            if !remaining_steers.is_empty() {
+                                                let count = remaining_steers.len();
+                                                let steer_reason = format!(
+                                                    "parent turn {} panicked: {panic_msg}",
+                                                    spooled.event.id
+                                                );
+                                                self.resolve_claimed_steers(
+                                                    remaining_steers,
+                                                    count,
+                                                    SteerAppliedDisposition::QuarantineUncertain {
+                                                        reason: &steer_reason,
+                                                    },
                                                 );
                                             }
+                                            self.quarantine_uncertain_event(
+                                                &spooled,
+                                                &format!("turn worker panicked: {panic_msg}"),
+                                            );
                                         }
                                     }
                                 }
@@ -603,11 +669,12 @@ impl KernelCore {
 
     fn poll_turn_interrupt(
         self: &Arc<Self>,
+        root_event_id: &str,
         addr: &Address,
         turn_started_ms: u64,
         session_id: Option<&str>,
         policy: SteerPolicy,
-        steered_paths: &Mutex<Vec<(PathBuf, String, String)>>,
+        steered_events: &Mutex<Vec<SpooledEvent>>,
     ) -> Option<TurnInterrupt> {
         let cancel_path = self.layout.cancel_marker_path(addr);
         if consume_fresh_cancel_marker(&cancel_path, turn_started_ms) {
@@ -630,9 +697,10 @@ impl KernelCore {
                     if is_reset_command(&sp.event.text) {
                         return None;
                     }
-                    // Never allow an already-computed/published delivery retry or an uncertain
-                    // prior attempt to be swallowed as a live steer into a later turn!
-                    if self.load_prepared(&sp.event).is_some() || self.has_inflight_claim(&sp.event)
+                    // Never allow an already-computed/published delivery retry, corrupt prepared
+                    // state, or an uncertain prior attempt to be swallowed as a live steer.
+                    if !matches!(self.lookup_prepared(&sp.event), PreparedLookup::Missing)
+                        || self.has_inflight_claim(&sp.event)
                     {
                         continue;
                     }
@@ -648,43 +716,52 @@ impl KernelCore {
                 None
             }
         }?;
-        // Defer inbox deletion until the turn completes so a cancelled/crashed turn never drops
-        // the owner's steered message permanently.
-        steered_paths
-            .lock()
-            .expect("steered paths lock poisoned")
-            .push((
-                steered.path.clone(),
-                steered.event.id.clone(),
-                steered.event.text.clone(),
-            ));
-        self.write_active_snapshot();
-        let ev = &steered.event;
+        // Durably claim ownership of the selected steer BEFORE exposing it to any model step.
+        // If prepared storage is unavailable or a claim already exists, put it back in the queue
+        // so the main worker loop handles deferral/quarantine cleanly without silent replay.
+        match self.claim_execution_durable(&steered.event, Some(root_event_id)) {
+            ExecutionClaim::Claimed => {}
+            ExecutionClaim::UncertainPriorAttempt | ExecutionClaim::StorageUnavailable(_) => {
+                let mut guard = self.state.lock().expect("queue lock poisoned");
+                guard
+                    .queues
+                    .entry(addr.clone())
+                    .or_default()
+                    .push_front(steered);
+                return None;
+            }
+        }
+        let sender_label = match steered.event.trust {
+            Some(tier) => format!("{} ({})", steered.event.sender, tier.as_str()),
+            None => steered.event.sender.clone(),
+        };
+        let steer_prompt = format!(
+            "[live steer from {sender_label} on {} at {}]\n{}",
+            steered.event.addr,
+            iso_utc(steered.event.ts_ms),
+            steered.event.text
+        );
         if let Err(err) = self.event_log.append(NewMemoryEntry {
-            addr: &ev.addr,
+            addr: &steered.event.addr,
             direction: LogDirection::In,
-            kind: ev.kind,
-            sender: &ev.sender,
-            trust: ev.trust,
-            event_id: Some(ev.id.as_str()),
+            kind: steered.event.kind,
+            sender: &steered.event.sender,
+            trust: steered.event.trust,
+            event_id: Some(steered.event.id.as_str()),
             session_id,
             model: None,
             op: None,
-            text: &ev.text,
-            ts_ms: ev.ts_ms,
+            text: &steered.event.text,
+            ts_ms: steered.event.ts_ms,
         }) {
             eprintln!("kernel: failed appending steered memory log: {err}");
         }
-        let sender_label = match ev.trust {
-            Some(tier) => format!("{} ({})", ev.sender, tier.as_str()),
-            None => ev.sender.clone(),
-        };
-        Some(TurnInterrupt::Steer(format!(
-            "[live steer from {sender_label} on {} at {}]\n{}",
-            ev.addr,
-            iso_utc(ev.ts_ms),
-            ev.text
-        )))
+        steered_events
+            .lock()
+            .expect("steered events lock poisoned")
+            .push(steered);
+        self.write_active_snapshot();
+        Some(TurnInterrupt::Steer(steer_prompt))
     }
 
     fn prepared_scope_key(event: &Event) -> String {
@@ -714,30 +791,229 @@ impl KernelCore {
     }
 
     fn has_inflight_claim(&self, event: &Event) -> bool {
-        self.inflight_claim_path(event).is_file()
+        fs::symlink_metadata(self.inflight_claim_path(event)).is_ok()
     }
 
     fn clear_inflight_claim(&self, event: &Event) {
         let _ = fs::remove_file(self.inflight_claim_path(event));
     }
 
-    fn claim_execution_durable(&self, event: &Event) -> ExecutionClaim {
+    /// Retire an owned event durably: remove its inbox file FIRST, then clear `.inflight`
+    /// only after inbox removal succeeds so an interruption between them never drops ownership.
+    fn retire_owned_event(&self, spooled: &SpooledEvent) -> bool {
+        match self.inbox.try_complete(&spooled.path) {
+            Ok(()) => {
+                self.clear_inflight_claim(&spooled.event);
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "kernel: failed retiring inbox file {} for {} (retaining .inflight claim): {err}",
+                    spooled.path.display(),
+                    spooled.event.id
+                );
+                false
+            }
+        }
+    }
+
+    /// Move an uncertain event into `state/inbox/.uncertain/`, record an audit entry, clear its
+    /// `.inflight` claim ONLY after quarantine succeeds, and notify the owner without clobbering
+    /// any forensic files in `state/prepared/`.
+    fn quarantine_uncertain_event(&self, spooled: &SpooledEvent, reason: &str) {
+        let event = &spooled.event;
+        eprintln!(
+            "kernel: holding uncertain event {} on {} in state/inbox/.uncertain/ without automatic replay ({reason})",
+            event.id, event.addr
+        );
+        match self.inbox.quarantine_uncertain(&spooled.path) {
+            Ok(()) => {
+                self.clear_inflight_claim(event);
+            }
+            Err(err) => {
+                eprintln!(
+                    "kernel: failed quarantining uncertain event {} (retaining .inflight claim): {err}",
+                    event.id
+                );
+            }
+        }
+        let notice = format!(
+            "(event {} quarantined in state/inbox/.uncertain/ without automatic replay: {reason})",
+            event.id
+        );
+        self.log_outbound(event, None, None, &notice);
+        if event.kind == EventKind::Message && !event.ambient {
+            let out = Outbound {
+                id: next_id("out"),
+                addr: event.addr.clone(),
+                text: notice,
+                ts_ms: now_ms(),
+                reply_to_bot: event.from_bot,
+                stream_id: None,
+                partial: false,
+                recipient_id: event.sender_id.clone(),
+                progress: None,
+                in_reply_to: Some(event.id.clone()),
+                disposition: Some("failed".to_string()),
+            };
+            let push_res = if out.addr.is_system() {
+                let path = self.threads.last_reply_path(&out.addr);
+                write_private_atomic(&path, format!("{}\n", out.text).as_bytes())
+            } else {
+                self.outbox.push_idempotent(&out).map(|_| ())
+            };
+            if let Err(err) = push_res {
+                eprintln!(
+                    "kernel: failed delivering uncertain-quarantine notice for {} on {}: {err}",
+                    event.id, event.addr
+                );
+            }
+        }
+    }
+
+    /// Resolve all durably claimed live steers from one turn attempt under a single ownership rule:
+    /// applied steers (`idx < applied_count`) either retire with the winning turn or quarantine as
+    /// uncertain; unapplied steers (`idx >= applied_count`, positively rolled back) clear their
+    /// claim and stay in `state/inbox/` to execute standalone next.
+    fn resolve_claimed_steers(
+        &self,
+        steers: Vec<SpooledEvent>,
+        applied_count: usize,
+        disposition: SteerAppliedDisposition<'_>,
+    ) -> Vec<(String, String)> {
+        let mut applied_notes = Vec::new();
+        let mut release_paths = Vec::with_capacity(steers.len());
+        for (idx, sp) in steers.into_iter().enumerate() {
+            release_paths.push(sp.path.clone());
+            if idx < applied_count {
+                match disposition {
+                    SteerAppliedDisposition::Retire => {
+                        self.retire_owned_event(&sp);
+                        applied_notes.push((sp.event.id, sp.event.text));
+                    }
+                    SteerAppliedDisposition::QuarantineUncertain { reason } => {
+                        self.quarantine_uncertain_event(&sp, reason);
+                    }
+                }
+            } else {
+                self.clear_inflight_claim(&sp.event);
+            }
+        }
+        if !release_paths.is_empty() {
+            let mut guard = self.state.lock().expect("queue lock poisoned");
+            for path in release_paths {
+                guard.in_flight_files.remove(&path);
+            }
+        }
+        applied_notes
+    }
+
+    fn claim_execution_durable(
+        &self,
+        event: &Event,
+        parent_event_id: Option<&str>,
+    ) -> ExecutionClaim {
         let path = self.inflight_claim_path(event);
         if fs::symlink_metadata(&path).is_ok() {
             return ExecutionClaim::UncertainPriorAttempt;
         }
-        let claim = serde_json::json!({
-            "addr": event.addr.as_str(),
-            "event_id": event.id,
-            "started_ms": now_ms(),
-        });
+        let claim = match parent_event_id {
+            Some(parent) => json!({
+                "addr": event.addr.as_str(),
+                "event_id": event.id,
+                "parent_event_id": parent,
+                "started_ms": now_ms(),
+            }),
+            None => json!({
+                "addr": event.addr.as_str(),
+                "event_id": event.id,
+                "started_ms": now_ms(),
+            }),
+        };
         match write_json_atomic(&path, &claim) {
             Ok(()) => ExecutionClaim::Claimed,
             Err(err) => ExecutionClaim::StorageUnavailable(err.to_string()),
         }
     }
 
-    fn load_prepared(&self, event: &Event) -> Option<PreparedDelivery> {
+    fn inspect_prepared_path(path: &Path, event: &Event, is_legacy: bool) -> PreparedDiskCheck {
+        // Distinguish inaccessible parent storage (e.g. `state/prepared` replaced by a file ->
+        // ENOTDIR or EACCES on parent -> defer without execution) from existing corrupt/symlink
+        // evidence at `path` (hold in `.uncertain/` without replay).
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return PreparedDiskCheck::Missing;
+            }
+            Err(err) => {
+                return PreparedDiskCheck::StorageUnavailable(format!(
+                    "inspecting {}: {err}",
+                    path.display()
+                ));
+            }
+            Ok(meta) if !meta.file_type().is_file() => {
+                return PreparedDiskCheck::CorruptOrInvalid(format!(
+                    "expected regular file: {}",
+                    path.display()
+                ));
+            }
+            Ok(_) => {}
+        }
+        let raw = match read_regular_file_nofollow(path) {
+            Ok(None) => return PreparedDiskCheck::Missing,
+            Ok(Some(raw)) => raw,
+            Err(err) => return PreparedDiskCheck::CorruptOrInvalid(err.to_string()),
+        };
+        if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
+            let state_ok = matches!(prep.state.as_str(), "pending" | "published");
+            if state_ok
+                && prep.addr == event.addr
+                && prep.outbound.addr == event.addr
+                && prep.event_id == event.id
+                && prep.outbound.in_reply_to.as_deref() == Some(event.id.as_str())
+            {
+                return PreparedDiskCheck::Valid(Box::new(prep));
+            }
+            if is_legacy && prep.addr != event.addr {
+                return PreparedDiskCheck::Missing;
+            }
+            return PreparedDiskCheck::CorruptOrInvalid(format!(
+                "prepared delivery {} has mismatched identity or state",
+                path.display()
+            ));
+        }
+        if let Ok(out) = serde_json::from_str::<Outbound>(&raw) {
+            if out.addr == event.addr && out.in_reply_to.as_deref() == Some(event.id.as_str()) {
+                return PreparedDiskCheck::Valid(Box::new(PreparedDelivery {
+                    addr: event.addr.clone(),
+                    event_id: event.id.clone(),
+                    state: "pending".to_string(),
+                    delivery_attempts: 0,
+                    next_retry_ms: 0,
+                    updated_ms: out.ts_ms,
+                    outbox_file: None,
+                    outbound: out,
+                }));
+            }
+            if is_legacy && out.addr != event.addr {
+                return PreparedDiskCheck::Missing;
+            }
+            return PreparedDiskCheck::CorruptOrInvalid(format!(
+                "legacy prepared outbound {} has mismatched identity",
+                path.display()
+            ));
+        }
+        PreparedDiskCheck::CorruptOrInvalid(format!(
+            "unparsable prepared delivery JSON at {}",
+            path.display()
+        ))
+    }
+
+    fn inspect_prepared_on_disk(&self, event: &Event) -> PreparedDiskCheck {
+        Self::inspect_prepared_path(&self.prepared_reply_path(event), event, false)
+    }
+
+    fn lookup_prepared(&self, event: &Event) -> PreparedLookup {
+        let scoped_disk = self.inspect_prepared_on_disk(event);
         let key = Self::prepared_scope_key(event);
         if let Some(mem) = self
             .pending_prepared_mem
@@ -747,42 +1023,39 @@ impl KernelCore {
             .cloned()
         {
             if mem.addr == event.addr && mem.event_id == event.id {
-                return Some(mem);
+                return PreparedLookup::Valid {
+                    delivery: Box::new(mem),
+                    persisted_on_disk: matches!(scoped_disk, PreparedDiskCheck::Valid(_)),
+                };
             }
         }
-        let paths = [
-            self.prepared_reply_path(event),
-            self.legacy_prepared_reply_path(&event.id),
-        ];
-        for path in paths {
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-            if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
-                if prep.addr == event.addr
-                    && prep.outbound.addr == event.addr
-                    && prep.event_id == event.id
-                    && prep.outbound.in_reply_to.as_deref() == Some(event.id.as_str())
-                {
-                    return Some(prep);
+        match scoped_disk {
+            PreparedDiskCheck::Valid(prep) => PreparedLookup::Valid {
+                delivery: prep,
+                persisted_on_disk: true,
+            },
+            PreparedDiskCheck::CorruptOrInvalid(reason) => PreparedLookup::CorruptOrInvalid(reason),
+            PreparedDiskCheck::StorageUnavailable(err) => PreparedLookup::StorageUnavailable(err),
+            PreparedDiskCheck::Missing => {
+                let legacy = self.legacy_prepared_reply_path(&event.id);
+                if legacy == self.prepared_reply_path(event) {
+                    return PreparedLookup::Missing;
                 }
-            } else if let Ok(out) = serde_json::from_str::<Outbound>(&raw) {
-                // Backward compatibility with legacy bare-Outbound prepared files.
-                if out.addr == event.addr && out.in_reply_to.as_deref() == Some(event.id.as_str()) {
-                    return Some(PreparedDelivery {
-                        addr: event.addr.clone(),
-                        event_id: event.id.clone(),
-                        state: "pending".to_string(),
-                        delivery_attempts: 0,
-                        next_retry_ms: 0,
-                        updated_ms: out.ts_ms,
-                        outbox_file: None,
-                        outbound: out,
-                    });
+                match Self::inspect_prepared_path(&legacy, event, true) {
+                    PreparedDiskCheck::Valid(prep) => PreparedLookup::Valid {
+                        delivery: prep,
+                        persisted_on_disk: true,
+                    },
+                    PreparedDiskCheck::CorruptOrInvalid(reason) => {
+                        PreparedLookup::CorruptOrInvalid(reason)
+                    }
+                    PreparedDiskCheck::StorageUnavailable(err) => {
+                        PreparedLookup::StorageUnavailable(err)
+                    }
+                    PreparedDiskCheck::Missing => PreparedLookup::Missing,
                 }
             }
         }
-        None
     }
 
     fn save_prepared(&self, event: &Event, prep: &PreparedDelivery) -> crate::error::Result<()> {
@@ -818,7 +1091,7 @@ impl KernelCore {
             if p.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(raw) = fs::read_to_string(&p) else {
+            let Ok(Some(raw)) = read_regular_file_nofollow(&p) else {
                 continue;
             };
             if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
@@ -874,9 +1147,10 @@ impl KernelCore {
                     );
                 }
                 let legacy = self.legacy_prepared_reply_path(&event.id);
-                if legacy != self.prepared_reply_path(event) && legacy.is_file() {
-                    let same_addr = fs::read_to_string(&legacy)
+                if legacy != self.prepared_reply_path(event) {
+                    let same_addr = read_regular_file_nofollow(&legacy)
                         .ok()
+                        .flatten()
                         .and_then(|raw| {
                             serde_json::from_str::<PreparedDelivery>(&raw)
                                 .ok()
@@ -914,6 +1188,7 @@ impl KernelCore {
         spooled: &SpooledEvent,
         turn_started_ms: u64,
         attempt: u32,
+        steered_events: &Arc<Mutex<Vec<SpooledEvent>>>,
     ) -> bool {
         let event = &spooled.event;
         let existing = match self.threads.load(&event.addr) {
@@ -1144,18 +1419,18 @@ impl KernelCore {
             } else {
                 SteerPolicy::CancelOnly
             };
-        let steered_paths = Mutex::new(Vec::<(PathBuf, String, String)>::new());
         let interrupt_cb = |mask: InterruptMask| {
             let effective = match (base_steer_policy, mask) {
                 (SteerPolicy::Allow, InterruptMask::CancelOrSteer) => SteerPolicy::Allow,
                 _ => SteerPolicy::CancelOnly,
             };
             self.poll_turn_interrupt(
+                &event.id,
                 &event.addr,
                 turn_started_ms,
                 session_id,
                 effective,
-                &steered_paths,
+                steered_events,
             )
         };
         let req = TurnRequest {
@@ -1304,16 +1579,17 @@ impl KernelCore {
                 if is_heartbeat {
                     Self::apply_heartbeat_overrides(&self.layout, &fb_info, &mut fb_env);
                 }
-                // Release any steers buffered by the failed primary attempt back to inbox BEFORE
-                // running fallback with its own isolated steer buffer so attempts never alias steers.
+                // Release any unapplied steers buffered by the failed primary attempt back to inbox
+                // (clearing their durable claims) BEFORE running fallback with its own steer buffer.
                 let primary_failed_steers = std::mem::take(
-                    &mut *steered_paths.lock().expect("steered paths lock poisoned"),
+                    &mut *steered_events.lock().expect("steered events lock poisoned"),
                 );
                 if !primary_failed_steers.is_empty() {
-                    let mut guard = self.state.lock().expect("queue lock poisoned");
-                    for (path, _, _) in primary_failed_steers {
-                        guard.in_flight_files.remove(&path);
-                    }
+                    self.resolve_claimed_steers(
+                        primary_failed_steers,
+                        0,
+                        SteerAppliedDisposition::Retire,
+                    );
                 }
                 let fb_steer_policy = if fallback.supports_steer()
                     && event.kind == EventKind::Message
@@ -1329,11 +1605,12 @@ impl KernelCore {
                         _ => SteerPolicy::CancelOnly,
                     };
                     self.poll_turn_interrupt(
+                        &event.id,
                         &event.addr,
                         turn_started_ms,
                         None,
                         effective,
-                        &steered_paths,
+                        steered_events,
                     )
                 };
                 let fb_req = TurnRequest {
@@ -1354,7 +1631,7 @@ impl KernelCore {
             u64::try_from(turn_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let consumed_steers =
-            std::mem::take(&mut *steered_paths.lock().expect("steered paths lock poisoned"));
+            std::mem::take(&mut *steered_events.lock().expect("steered events lock poisoned"));
 
         let engine_name = current_engine_name;
         let used_stream_id = stream_emitted.load(Ordering::Relaxed).then_some(stream_id);
@@ -1366,26 +1643,18 @@ impl KernelCore {
             .filter(|p| !p.is_empty());
         match outcome {
             Ok(turn) => {
-                // Complete only steered inbox files actually applied by the winning attempt.
-                // Native engines always report exact `Some(applied_steers)`; legacy CLI plugins
-                // that lack per-steer accounting retire steers only on clean `Completed`.
+                // Retire only steered inbox files actually applied by the winning attempt; release
+                // unapplied steers cleanly back to inbox by clearing their durable `.inflight` claims.
                 let applied_count = match turn.applied_steers {
                     Some(n) => n.min(consumed_steers.len()),
                     None if turn.outcome == TurnOutcome::Completed => consumed_steers.len(),
                     None => 0,
                 };
-                let mut applied_steer_notes: Vec<(String, String)> = Vec::new();
-                for (idx, (path, steer_id, steer_text)) in consumed_steers.into_iter().enumerate() {
-                    if idx < applied_count {
-                        self.inbox.complete(&path);
-                        applied_steer_notes.push((steer_id, steer_text));
-                    }
-                    self.state
-                        .lock()
-                        .expect("queue lock poisoned")
-                        .in_flight_files
-                        .remove(&path);
-                }
+                let applied_steer_notes = self.resolve_claimed_steers(
+                    consumed_steers,
+                    applied_count,
+                    SteerAppliedDisposition::Retire,
+                );
 
                 let completed_ms = now_ms();
                 let (logged_sid, logged_model) = if stateless_heartbeat {
@@ -1460,10 +1729,6 @@ impl KernelCore {
                                 .as_ref()
                                 .and_then(|r| r.fallback_catchup.as_deref())
                         };
-                        let mut parts = Vec::new();
-                        if let Some(prev) = prev_catchup.filter(|s| !s.trim().is_empty()) {
-                            parts.push(prev.trim().to_string());
-                        }
                         let mut entry = format!(
                             "- event {}: {}",
                             event.id,
@@ -1486,8 +1751,11 @@ impl KernelCore {
                                 &reply_preview
                             }
                         ));
-                        parts.push(entry);
-                        Some(truncate_chars(&parts.join("\n"), 4_000))
+                        Some(append_fallback_catchup(
+                            prev_catchup,
+                            &entry,
+                            FALLBACK_CATCHUP_MAX_CHARS,
+                        ))
                     } else if used_fallback {
                         existing.as_ref().and_then(|r| r.fallback_catchup.clone())
                     } else {
@@ -1624,13 +1892,22 @@ impl KernelCore {
                 }
             }
             Err(err) => {
-                // Release unconsumed steered files back to in-flight scan so they are not lost
-                // when a turn fails or is cancelled mid-flight.
+                // Quarantine any steers that were ALREADY applied to a completed model step in this
+                // failing turn (never replaying them standalone), while releasing positively rolled-back
+                // unapplied steers cleanly back to inbox.
                 if !consumed_steers.is_empty() {
-                    let mut guard = self.state.lock().expect("queue lock poisoned");
-                    for (path, _, _) in consumed_steers {
-                        guard.in_flight_files.remove(&path);
-                    }
+                    let applied_count = err.applied_steers().min(consumed_steers.len());
+                    let steer_reason = format!(
+                        "parent turn {} failed after steer was applied: {err}",
+                        event.id
+                    );
+                    self.resolve_claimed_steers(
+                        consumed_steers,
+                        applied_count,
+                        SteerAppliedDisposition::QuarantineUncertain {
+                            reason: &steer_reason,
+                        },
+                    );
                 }
                 eprintln!("kernel: turn failed on {}: {err}", event.addr);
                 let is_cancel = err.is_cancelled();
@@ -1999,7 +2276,10 @@ impl KernelCore {
         }
         // Never let a fallback failure/quarantine notice overwrite an already-prepared reply.
         if disposition == "failed" {
-            if let Some(existing) = self.load_prepared(event) {
+            if let PreparedLookup::Valid {
+                delivery: existing, ..
+            } = self.lookup_prepared(event)
+            {
                 if existing.state == "pending"
                     && existing.outbound.disposition.as_deref() == Some("reply")
                 {
@@ -2129,6 +2409,48 @@ fn consume_fresh_cancel_marker(path: &Path, turn_started_ms: u64) -> bool {
     let fresh = read_cancel_requested_ms(path).is_none_or(|req_ms| req_ms >= turn_started_ms);
     let _ = fs::remove_file(path);
     fresh
+}
+
+fn append_fallback_catchup(prev: Option<&str>, new_entry: &str, max_chars: usize) -> String {
+    let mut omitted = false;
+    let mut entries: Vec<String> = Vec::new();
+    if let Some(prev_str) = prev.map(str::trim).filter(|s| !s.is_empty()) {
+        for line in prev_str.lines() {
+            if line == FALLBACK_CATCHUP_OMITTED_HEADER {
+                omitted = true;
+                continue;
+            }
+            if line.starts_with("- event ") {
+                entries.push(line.to_string());
+            } else if let Some(last) = entries.last_mut() {
+                last.push('\n');
+                last.push_str(line);
+            } else {
+                entries.push(line.to_string());
+            }
+        }
+    }
+    let fresh = new_entry.trim();
+    if !fresh.is_empty() {
+        entries.push(fresh.to_string());
+    }
+    let render = |omitted_flag: bool, list: &[String]| -> String {
+        if omitted_flag {
+            format!("{FALLBACK_CATCHUP_OMITTED_HEADER}\n{}", list.join("\n"))
+        } else {
+            list.join("\n")
+        }
+    };
+    while entries.len() > 1 && render(omitted, &entries).chars().count() > max_chars {
+        entries.remove(0);
+        omitted = true;
+    }
+    let out = render(omitted, &entries);
+    if out.chars().count() > max_chars {
+        truncate_chars(&out, max_chars)
+    } else {
+        out
+    }
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

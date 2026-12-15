@@ -1155,7 +1155,7 @@ fn max_tokens_reasoning_recovery_and_reactive_context_overflow_trim() {
     let step_bg = Arc::clone(&step);
     let sse = |v: Value| format!("data: {v}\n\n");
     let (base_url, recorded, server) = spawn_mock_http(
-        5,
+        9,
         Box::new(
             move |_path, _headers, body| match step_bg.fetch_add(1, Ordering::SeqCst) {
                 // Call 0: model exhausts max_tokens during pure reasoning (empty content, no tool calls)
@@ -1219,12 +1219,32 @@ fn max_tokens_reasoning_recovery_and_reactive_context_overflow_trim() {
                         "data: [DONE]\n\n".into(),
                     ])
                 }
-                // Call 3 (Turn 2): simulate HTTP 400 context_length_exceeded -> reactive trim!
-                3 => MockReply::Status(
+                // Calls 3..=6 (Turn 2): execute 4 real bash calls inside a single turn to grow history.
+                n @ 3..=6 => {
+                    let payload = "X".repeat(1_200);
+                    let args = serde_json::to_string(
+                        &json!({"command": format!("printf '%s' '{payload}'")}),
+                    )
+                    .unwrap();
+                    MockReply::Sse(vec![
+                        sse(json!({
+                            "model": "ds-test",
+                            "choices": [{"delta": {
+                                "role": "assistant",
+                                "tool_calls": [{"index": 0, "id": format!("co{n}"), "type": "function",
+                                                "function": {"name": "bash", "arguments": args}}]
+                            }}]
+                        })),
+                        sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                        "data: [DONE]\n\n".into(),
+                    ])
+                }
+                // Call 7 (Turn 2 step 5): simulate HTTP 400 context_length_exceeded -> reactive trim!
+                7 => MockReply::Status(
                     400,
                     json!({"error": {"message": "context_length_exceeded: prompt too long"}}),
                 ),
-                // Call 4 (Turn 2 retry): verify trimmed + pinned root user prompt preserved!
+                // Call 8 (Turn 2 retry): verify trimmed + pinned root user prompt preserved!
                 _ => {
                     let msgs = body["messages"].as_array().expect("messages");
                     let joined = body["messages"].to_string();
@@ -1237,7 +1257,7 @@ fn max_tokens_reasoning_recovery_and_reactive_context_overflow_trim() {
                         "reactive trim archive note missing: {joined}"
                     );
                     assert!(
-                        msgs.len() < 12,
+                        msgs.len() < 10,
                         "reactive trim must shrink history, got {}",
                         msgs.len()
                     );
@@ -1277,32 +1297,13 @@ fn max_tokens_reasoning_recovery_and_reactive_context_overflow_trim() {
         .expect("max_tokens recovery must succeed");
     assert_eq!(r1.response, "DONE_AFTER_RECOVERY");
 
-    // Seed a single-turn 6-step session and verify reactive 400 context_length trim keeps root prompt pinned!
-    let big_sid = "api-single-overflow";
-    let mut single_msgs = vec![json!({"role": "user", "content": "ROOT_TASK_INVARIANTS"})];
-    for i in 0..6 {
-        single_msgs.push(json!({
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": format!("co{i}"), "type": "function", "function": {"name": "bash", "arguments": "{}"}}]
-        }));
-        single_msgs.push(json!({
-            "role": "tool",
-            "tool_call_id": format!("co{i}"),
-            "content": "X".repeat(1_200),
-        }));
-    }
-    fs::write(
-        layout.sessions_dir().join(format!("{big_sid}.json")),
-        serde_json::to_string(&json!({"system": "Sys", "messages": single_msgs})).expect("json"),
-    )
-    .expect("seed single turn");
-
+    // Run a single multi-step turn that hits HTTP 400 context_length_exceeded mid-turn and verify
+    // reactive trim keeps the active root prompt pinned and archives dropped steps!
     let r2 = engine
         .run_turn(&TurnRequest {
-            system: None,
-            prompt: "[harness] continue verification",
-            session_id: Some(big_sid),
+            system: Some("Sys"),
+            prompt: "ROOT_TASK_INVARIANTS",
+            session_id: None,
             workdir: &dir,
             env: &[],
             on_delta: None,
@@ -1313,7 +1314,7 @@ fn max_tokens_reasoning_recovery_and_reactive_context_overflow_trim() {
     assert_eq!(r2.response, "OVERFLOW_RECOVERED");
 
     server.join().expect("server");
-    assert_eq!(recorded.lock().expect("rec").len(), 5);
+    assert_eq!(recorded.lock().expect("rec").len(), 9);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -3317,4 +3318,577 @@ fn sse_deep_reasoning_wire_framing_past_16mib_succeeds_while_content_cap_aborts(
 
     server.join().expect("server");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn astra_r5_m1_max_tokens_text_plus_tool_batch_has_zero_orphans_both_protocols() {
+    for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+        let dir = temp_dir(&format!("r5-m1-{proto:?}"));
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let marker = dir.join("must_not_run.txt");
+        let cmd = format!("echo RAN >> {}", marker.display());
+
+        let has_orphan_tools = move |body: &Value| -> bool {
+            let msgs = body["messages"].as_array().expect("messages");
+            match proto {
+                ApiProtocol::OpenAi => msgs.iter().any(|m| {
+                    m.get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                }),
+                ApiProtocol::Anthropic => msgs.iter().any(|m| {
+                    m.get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|b| b["type"] == "tool_use"))
+                }),
+            }
+        };
+
+        let call = Arc::new(AtomicUsize::new(0));
+        let call_bg = Arc::clone(&call);
+        let cmd_bg = cmd.clone();
+        let (base_url, _rec, server) = spawn_mock_http(
+            7,
+            Box::new(move |_p, _h, body| {
+                let n = call_bg.fetch_add(1, Ordering::SeqCst);
+                if n > 0 && has_orphan_tools(body) {
+                    return MockReply::Status(
+                        400,
+                        json!({"error": {"message": "orphaned tool_calls/tool_use in messages"}}),
+                    );
+                }
+                let mk_cutoff = || match proto {
+                    ApiProtocol::OpenAi => MockReply::Json(json!({
+                        "model": "m-m1",
+                        "choices": [{
+                            "index": 0,
+                            "finish_reason": "length",
+                            "message": {
+                                "role": "assistant",
+                                "content": "partial ",
+                                "tool_calls": [{
+                                    "id": format!("call_cut_{n}"),
+                                    "type": "function",
+                                    "function": {
+                                        "name": "bash",
+                                        "arguments": serde_json::to_string(&json!({"command": cmd_bg})).unwrap()
+                                    }
+                                }]
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    })),
+                    ApiProtocol::Anthropic => MockReply::Json(json!({
+                        "model": "m-m1",
+                        "stop_reason": "max_tokens",
+                        "content": [
+                            {"type": "text", "text": "partial "},
+                            {"type": "tool_use", "id": format!("toolu_cut_{n}"), "name": "bash", "input": {"command": cmd_bg}}
+                        ],
+                        "usage": {"input_tokens": 10, "output_tokens": 5}
+                    })),
+                };
+                match n {
+                    0 | 2 | 3 | 4 | 5 => mk_cutoff(),
+                    _ => match proto {
+                        ApiProtocol::OpenAi => MockReply::Json(json!({
+                            "model": "m-m1",
+                            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "CLEAN_OK"}}],
+                            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                        })),
+                        ApiProtocol::Anthropic => MockReply::Json(json!({
+                            "model": "m-m1",
+                            "stop_reason": "end_turn",
+                            "content": [{"type": "text", "text": "CLEAN_OK"}],
+                            "usage": {"input_tokens": 10, "output_tokens": 5}
+                        })),
+                    },
+                }
+            }),
+        );
+
+        let engine = ApiEngine::new(ApiConfig::new(proto, base_url, "k", "m-m1", layout));
+        let r1 = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "Run step 1",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn 1 recovery must succeed");
+        assert_eq!(r1.outcome, cook::engine::TurnOutcome::Completed);
+        assert_eq!(r1.response, "partial CLEAN_OK");
+        assert!(!marker.exists(), "truncated tool batch must NEVER execute");
+
+        let sid = r1.session_id.as_deref();
+        let r2 = engine
+            .run_turn(&TurnRequest {
+                system: None,
+                prompt: "Run step 2",
+                session_id: sid,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn 2 max_tokens exhaustion");
+        assert_eq!(r2.outcome, cook::engine::TurnOutcome::MaxTokensTruncated);
+        assert!(!marker.exists());
+
+        let r3 = engine
+            .run_turn(&TurnRequest {
+                system: None,
+                prompt: "Resume cleanly",
+                session_id: sid,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn 3 resume after MaxTokensTruncated must have zero orphaned tools");
+        assert_eq!(r3.response, "CLEAN_OK");
+        server.join().expect("server");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn astra_r5_m2_and_m4_literal_harness_root_and_empty_wrapup_usage_both_protocols() {
+    for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+        let dir = temp_dir(&format!("r5-m2-{proto:?}"));
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let call = Arc::new(AtomicUsize::new(0));
+        let call_bg = Arc::clone(&call);
+        let (base_url, recorded, server) = spawn_mock_http(
+            7,
+            Box::new(move |_p, _h, _body| {
+                let n = call_bg.fetch_add(1, Ordering::SeqCst);
+                let out_payload = "B".repeat(1_600);
+                let cmd = format!("printf '%s' '{out_payload}'");
+                match (proto, n) {
+                    (ApiProtocol::OpenAi, 0) | (ApiProtocol::OpenAi, 6) => MockReply::Json(json!({
+                        "model": "m-m2",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": format!("DONE_{n}")}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    })),
+                    (ApiProtocol::Anthropic, 0) | (ApiProtocol::Anthropic, 6) => {
+                        MockReply::Json(json!({
+                            "model": "m-m2",
+                            "stop_reason": "end_turn",
+                            "content": [{"type": "text", "text": format!("DONE_{n}")}],
+                            "usage": {"input_tokens": 10, "output_tokens": 5}
+                        }))
+                    }
+                    (ApiProtocol::OpenAi, _) => MockReply::Json(json!({
+                        "model": "m-m2",
+                        "choices": [{
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{
+                                    "id": format!("c_m2_{n}"),
+                                    "type": "function",
+                                    "function": {"name": "bash", "arguments": serde_json::to_string(&json!({"command": cmd})).unwrap()}
+                                }]
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    })),
+                    (ApiProtocol::Anthropic, _) => MockReply::Json(json!({
+                        "model": "m-m2",
+                        "stop_reason": "tool_use",
+                        "content": [{"type": "tool_use", "id": format!("t_m2_{n}"), "name": "bash", "input": {"command": cmd}}],
+                        "usage": {"input_tokens": 10, "output_tokens": 5}
+                    })),
+                }
+            }),
+        );
+        let mut cfg = ApiConfig::new(proto, base_url, "k", "m-m2", layout);
+        cfg.max_history_chars = 4_500;
+        let engine = ApiEngine::new(cfg);
+        let r1 = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "PRIOR_ROOT",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn 1");
+        let r2 = engine
+            .run_turn(&TurnRequest {
+                system: None,
+                prompt: "[harness] CURRENT_ROOT",
+                session_id: r1.session_id.as_deref(),
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn 2");
+        assert_eq!(r2.response, "DONE_6");
+        server.join().expect("server");
+        let recs = recorded.lock().unwrap();
+        assert_eq!(recs.len(), 7);
+        for (idx, req_body) in recs.iter().enumerate().skip(1) {
+            let s = req_body["messages"].to_string();
+            assert!(
+                s.contains("[harness] CURRENT_ROOT"),
+                "({proto:?}) Turn 2 request #{idx} lost literal [harness] CURRENT_ROOT: {s}"
+            );
+        }
+        assert!(
+            !recs[6]["messages"].to_string().contains("PRIOR_ROOT"),
+            "({proto:?}) PRIOR_ROOT should have been evicted"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+        let dir = temp_dir(&format!("r5-m4-{proto:?}"));
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let call = Arc::new(AtomicUsize::new(0));
+        let call_bg = Arc::clone(&call);
+        let (base_url, _rec, server) = spawn_mock_http(
+            2,
+            Box::new(move |_p, _h, _body| {
+                let n = call_bg.fetch_add(1, Ordering::SeqCst);
+                match (proto, n) {
+                    (ApiProtocol::OpenAi, 0) => MockReply::Json(json!({
+                        "model": "m-m4",
+                        "choices": [{
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": r#"{"command":"echo ok"}"#}}]
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 4}
+                    })),
+                    (ApiProtocol::OpenAi, _) => MockReply::Json(json!({
+                        "model": "m-m4",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": ""}}],
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 4}
+                    })),
+                    (ApiProtocol::Anthropic, 0) => MockReply::Json(json!({
+                        "model": "m-m4",
+                        "stop_reason": "tool_use",
+                        "content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "echo ok"}}],
+                        "usage": {"input_tokens": 12, "output_tokens": 4}
+                    })),
+                    (ApiProtocol::Anthropic, _) => MockReply::Json(json!({
+                        "model": "m-m4",
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "   "}],
+                        "usage": {"input_tokens": 12, "output_tokens": 4}
+                    })),
+                }
+            }),
+        );
+        let mut cfg = ApiConfig::new(proto, base_url, "k", "m-m4", layout);
+        cfg.max_tool_steps = 1;
+        let engine = ApiEngine::new(cfg);
+        let res = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "Do 1 tool",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("budget stopped turn");
+        assert_eq!(res.outcome, cook::engine::TurnOutcome::BudgetStopped);
+        let usage = res.usage.expect("usage");
+        assert_eq!(
+            usage["api_calls"], 2,
+            "({proto:?}) empty wrap-up step must be counted: {usage}"
+        );
+        assert_eq!(usage["usage_steps"], 2, "({proto:?}) {usage}");
+        assert_eq!(usage["input_tokens"], 24, "({proto:?}) {usage}");
+        assert_eq!(usage["output_tokens"], 8, "({proto:?}) {usage}");
+        assert_eq!(usage["usage_complete"], true, "({proto:?}) {usage}");
+        server.join().expect("server");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn astra_r5_w1_w3_http_timeout_late_json_sse_ids_comments_and_oversize_json() {
+    let drain_req = |stream: &std::net::TcpStream| {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut line = String::new();
+        let mut content_len = 0usize;
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            line.clear();
+        }
+        let mut body = vec![0u8; content_len];
+        let _ = reader.read_exact(&mut body);
+    };
+
+    // 1) W1a: Short `http_timeout` (120ms) with 12s turn budget MUST time out on a 450ms server!
+    {
+        let dir = temp_dir("r5-w1-short-http");
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let _srv = thread::spawn(move || {
+            for _ in 0..8 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    drain_req(&s);
+                    thread::sleep(Duration::from_millis(450));
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                }
+            }
+        });
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::OpenAi,
+            format!("http://{addr}/v1"),
+            "k",
+            "m-w1",
+            layout,
+        );
+        cfg.http_timeout = Duration::from_millis(120);
+        cfg.turn_timeout = Duration::from_secs(12);
+        let engine = ApiEngine::new(cfg);
+        let err = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "slow",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect_err("120ms http_timeout must reject 450ms server");
+        assert!(err.is_timeout(), "expected Timeout error, got: {err:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 2) W1b: 1s turn budget + valid JSON delivered at 1.25s MUST route to BudgetStopped wrap-up
+    //    rather than waiting 2s and sneaking through as Completed!
+    {
+        let dir = temp_dir("r5-w1-late-json");
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = thread::spawn(move || {
+            // Request 0: delayed 1.25s past the 1s turn budget.
+            if let Ok((mut s, _)) = listener.accept() {
+                drain_req(&s);
+                thread::sleep(Duration::from_millis(1_250));
+                let body = r#"{"model":"m-w1b","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"TOO_LATE"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#;
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+            // Request 1: graceful wrap-up succeeds cleanly!
+            if let Ok((mut s, _)) = listener.accept() {
+                drain_req(&s);
+                let body = r#"{"model":"m-w1b","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"WRAP_CLEAN"}}],"usage":{"prompt_tokens":6,"completion_tokens":3}}"#;
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::OpenAi,
+            format!("http://{addr}/v1"),
+            "k",
+            "m-w1b",
+            layout,
+        );
+        cfg.turn_timeout = Duration::from_secs(1);
+        let engine = ApiEngine::new(cfg);
+        let res = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "late json",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("wrap-up must succeed");
+        assert_eq!(res.outcome, cook::engine::TurnOutcome::BudgetStopped);
+        assert_eq!(res.response, "WRAP_CLEAN");
+        srv.join().expect("srv");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 3) W3: OpenAI & Anthropic 17x1MiB tool IDs, >128MiB SSE comment frames, and >16MiB JSON
+    //    must ALL fail terminally on 1 single request (0 IO retries)!
+    for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+        let dir = temp_dir(&format!("r5-w3-{proto:?}"));
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_count_bg = Arc::clone(&req_count);
+        let srv = thread::spawn(move || {
+            let one_mb = "I".repeat(1024 * 1024);
+            if let Ok((mut s, _)) = listener.accept() {
+                req_count_bg.fetch_add(1, Ordering::SeqCst);
+                drain_req(&s);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                );
+                for idx in 0..17usize {
+                    let frame = match proto {
+                        ApiProtocol::OpenAi => format!(
+                            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{idx},\"id\":\"{one_mb}\",\"type\":\"function\",\"function\":{{\"name\":\"bash\",\"arguments\":\"{{}}\"}}}}]}}}}]}}\n\n"
+                        ),
+                        ApiProtocol::Anthropic => format!(
+                            "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":{idx},\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{one_mb}\",\"name\":\"bash\",\"input\":{{}}}}}}\n\n"
+                        ),
+                    };
+                    if s.write_all(frame.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+                let _ = s.flush();
+            }
+            if let Ok((mut s, _)) = listener.accept() {
+                req_count_bg.fetch_add(1, Ordering::SeqCst);
+                drain_req(&s);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                );
+                let comment_line = format!(":{}\n", "C".repeat(1024 * 1024));
+                for _ in 0..130 {
+                    if s.write_all(comment_line.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+                let _ = s.flush();
+            }
+            if let Ok((mut s, _)) = listener.accept() {
+                req_count_bg.fetch_add(1, Ordering::SeqCst);
+                drain_req(&s);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+                );
+                let _ = s.write_all(b"{\"choices\":[{\"message\":{\"content\":\"");
+                for _ in 0..18 {
+                    if s.write_all(one_mb.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+                let _ = s.flush();
+            }
+        });
+
+        let engine = ApiEngine::new(ApiConfig::new(
+            proto,
+            format!("http://{addr}/v1"),
+            "k",
+            "m-w3",
+            layout,
+        ));
+        let e_id = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "ids",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect_err("17 MiB tool IDs must be rejected");
+        assert!(e_id.to_string().contains("16 MiB"), "({proto:?}) {e_id}");
+        assert_eq!(
+            req_count.load(Ordering::SeqCst),
+            1,
+            "({proto:?}) oversize IDs must not retry"
+        );
+
+        let e_com = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "comments",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect_err("129 MiB comment frames must be rejected");
+        assert!(e_com.to_string().contains("128 MiB"), "({proto:?}) {e_com}");
+        assert_eq!(
+            req_count.load(Ordering::SeqCst),
+            2,
+            "({proto:?}) oversize comments must not retry"
+        );
+
+        let e_json = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "big json",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect_err("17 MiB JSON response must be rejected");
+        assert!(
+            e_json.to_string().contains("16 MiB"),
+            "({proto:?}) {e_json}"
+        );
+        assert_eq!(
+            req_count.load(Ordering::SeqCst),
+            3,
+            "({proto:?}) oversize JSON must fail terminally on 1 request (0 retries)"
+        );
+
+        srv.join().expect("server");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

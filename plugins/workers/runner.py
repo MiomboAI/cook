@@ -56,6 +56,7 @@ def parse_engine_stdout(raw: str, fallback_session: str | None, *, truncated: bo
             return {
                 "response": val["response"],
                 "outcome": val.get("outcome"),
+                "has_outcome": "outcome" in val,
                 "parse_ok": True,
                 "session_id": val.get("session_id") or fallback_session,
                 "served_model": val.get("served_model"),
@@ -65,6 +66,7 @@ def parse_engine_stdout(raw: str, fallback_session: str | None, *, truncated: bo
         return {
             "response": "",
             "outcome": "failed",
+            "has_outcome": True,
             "parse_ok": False,
             "parse_truncated": True,
             "session_id": fallback_session,
@@ -74,6 +76,7 @@ def parse_engine_stdout(raw: str, fallback_session: str | None, *, truncated: bo
     return {
         "response": trimmed,
         "outcome": None,
+        "has_outcome": False,
         "parse_ok": False,
         "session_id": fallback_session,
         "served_model": None,
@@ -94,7 +97,13 @@ def evaluate_worker_result(
         err = stderr_text[-1000:] if stderr_text else f"{engine} exited with status {rc}"
         return False, "failed", err
 
-    turn_outcome = str(parsed.get("outcome") or "").strip().lower() or None
+    has_outcome = bool(parsed["has_outcome"]) if "has_outcome" in parsed else ("outcome" in parsed)
+    raw_outcome = parsed.get("outcome")
+    turn_outcome = (
+        raw_outcome.strip().lower()
+        if isinstance(raw_outcome, str) and raw_outcome.strip()
+        else None
+    )
     parse_truncated = bool(parsed.get("parse_truncated"))
     parse_ok = bool(parsed.get("parse_ok"))
     if parse_truncated:
@@ -104,8 +113,11 @@ def evaluate_worker_result(
         return False, turn_outcome or "failed", err
     if not parse_ok:
         return False, "failed", "engine exited 0 without a valid structured JSON response envelope"
-    if turn_outcome not in (None, "completed"):
-        return False, turn_outcome, f"turn ended with outcome={turn_outcome}"
+    if has_outcome:
+        if not isinstance(raw_outcome, str) or not raw_outcome.strip():
+            return False, "failed", f"engine returned invalid non-string/empty outcome={raw_outcome!r}"
+        if turn_outcome != "completed":
+            return False, turn_outcome, f"turn ended with outcome={turn_outcome}"
     return True, "completed", None
 
 

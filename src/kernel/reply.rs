@@ -50,7 +50,7 @@ pub(super) fn is_transient_rate_limit(err: &Error) -> bool {
 /// Detect upstream quota, rate-limit, auth-expiry, or overload failures eligible for 1-hop failover.
 /// Never triggers on operator cancellations or ordinary local tool/prompt errors.
 pub(super) fn is_failover_eligible(err: &Error) -> bool {
-    if err.kind() == ErrorKind::Cancelled || err.had_side_effects() {
+    if err.kind() == ErrorKind::Cancelled || err.had_side_effects() || err.applied_steers() > 0 {
         return false;
     }
     if err.kind() == ErrorKind::RateLimited || is_transient_rate_limit(err) {

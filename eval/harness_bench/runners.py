@@ -82,6 +82,8 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
     archive_files: list[str] = []
     trim_events = 0
     session_files = 0
+    session_ids: set[str] = set()
+    has_typed_trim_counter = False
     if sess_dir.is_dir():
         for p in sorted(sess_dir.rglob("*")):
             if not p.is_file() or p.name.startswith("."):
@@ -90,40 +92,53 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                 archive_files.append(p.name)
             elif p.suffix == ".json":
                 session_files += 1
+                session_ids.add(p.stem)
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
                     if isinstance(data, dict):
-                        if isinstance(data.get("trim_count"), int):
-                            trim_events += data["trim_count"]
+                        raw_tc = data.get("trim_count")
+                        if isinstance(raw_tc, int) and not isinstance(raw_tc, bool) and raw_tc >= 0:
+                            trim_events += raw_tc
+                            has_typed_trim_counter = True
                         elif isinstance(data.get("trims"), list):
                             trim_events += len(data["trims"])
-                        # Also detect archive references persisted in trimmed messages
-                        msgs = data.get("messages") or []
-                        archive_refs = sum(
-                            1 for m in msgs
-                            if isinstance(m, dict) and "[trimmed" in json.dumps(m)
-                        )
-                        trim_events = max(trim_events, archive_refs)
+                            has_typed_trim_counter = True
                 except Exception:
                     pass
-    if trim_events == 0 and archive_files:
-        # Count archive files containing genuine archived turn messages (dict with `role`),
-        # rejecting bare `{}` or empty placeholder files.
-        for p in sorted(sess_dir.rglob("*archive*")):
-            if p.is_file():
-                try:
-                    valid_msgs = 0
-                    for ln in p.read_text(encoding="utf-8").splitlines():
-                        ln = ln.strip()
-                        if not ln:
-                            continue
-                        obj = json.loads(ln)
-                        if isinstance(obj, dict) and isinstance(obj.get("role"), str) and obj.get("role"):
-                            valid_msgs += 1
-                    if valid_msgs > 0:
-                        trim_events += 1
-                except Exception:
-                    pass
+    if not has_typed_trim_counter and trim_events == 0 and archive_files:
+        # Legacy fallback ONLY when sessions lack a typed `trim_count` counter: validate real Cook
+        # archive records (`{"archived_ms": int, "message": {"role": "user"|"assistant"|"tool"}}`)
+        # paired with a known session ID when session files exist, rejecting bare `{}` / fake roles.
+        valid_roles = {"user", "assistant", "tool"}
+        for p in sorted(sess_dir.rglob("*.archive.jsonl")):
+            if not p.is_file():
+                continue
+            sid = p.name[: -len(".archive.jsonl")]
+            if session_ids and sid not in session_ids:
+                continue
+            try:
+                valid_msgs = 0
+                for ln in p.read_text(encoding="utf-8").splitlines():
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    obj = json.loads(ln)
+                    if not isinstance(obj, dict):
+                        continue
+                    ams = obj.get("archived_ms")
+                    msg = obj.get("message")
+                    if (
+                        isinstance(ams, int)
+                        and not isinstance(ams, bool)
+                        and ams > 0
+                        and isinstance(msg, dict)
+                        and msg.get("role") in valid_roles
+                    ):
+                        valid_msgs += 1
+                if valid_msgs > 0:
+                    trim_events += 1
+            except Exception:
+                pass
     return {
         "spool_count": len(spool_files),
         "spool_files": spool_files,

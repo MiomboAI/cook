@@ -12,8 +12,8 @@ use crate::error::{Error, Result};
 use crate::kernel::EXIT_RELOAD;
 use crate::store::{
     build_fresh_child_env, create_private_dirs, next_id, next_seq, now_ms, parse_env_file,
-    replace_symlink_atomic, signal_pid, write_json_atomic, Address, Event, InboxSpool, Layout,
-    PromoteMeta,
+    read_regular_file_nofollow, replace_symlink_atomic, signal_pid, write_json_atomic, Address,
+    Event, InboxSpool, Layout, PromoteMeta,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -413,6 +413,17 @@ fn ready_matches_pid(ready_path: &Path, expected_pid: u32) -> bool {
         == Some(u64::from(expected_pid))
 }
 
+fn check_promote_receipt(receipt_path: &Path, occ_key: &str) -> Result<bool> {
+    match read_regular_file_nofollow(receipt_path)? {
+        None => Ok(false),
+        Some(raw) if raw.trim() == occ_key => Ok(true),
+        Some(_) => Err(Error::invalid_input(format!(
+            "promote receipt {} content does not match occurrence {occ_key}",
+            receipt_path.display()
+        ))),
+    }
+}
+
 fn mark_promotion_verified(
     layout: &Layout,
     active_bin: &Path,
@@ -440,31 +451,50 @@ fn mark_promotion_verified(
         crate::store::fnv1a_hex(&occ_key)
     ));
     // Deliver any continuation note at most ONCE per promotion occurrence BEFORE clearing
-    // `pending_verify`. Both an in-memory set and a durable marker ensure that if replacing
-    // `last-promote.json` later fails, we never storm duplicate continuation events.
+    // `pending_verify`. Both an in-memory set and a verified regular-file receipt containing
+    // the exact occurrence identity ensure invalid markers or failed writes never silently retire.
     if let Some(note) = meta
         .continuation_note
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
-        if !enqueued_occurrences.contains(&occ_key) && !receipt_path.exists() {
-            let ev = Event::signal(
-                occ_key.clone(),
-                meta.notify_addr.clone(),
-                "promote",
-                format!(
-                    "Post-reload continuation (release {}):\n{note}",
-                    meta.release_path
-                ),
-                now_ms(),
-            );
-            if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&occ_key, &ev) {
-                eprintln!("boot: promotion continuation enqueue failed (will retry): {err}");
-                return false;
+        if !enqueued_occurrences.contains(&occ_key) {
+            let receipt_already_valid = match check_promote_receipt(&receipt_path, &occ_key) {
+                Ok(valid) => valid,
+                Err(err) => {
+                    eprintln!(
+                        "boot: invalid promotion receipt marker (refusing to retire promotion): {err}"
+                    );
+                    return false;
+                }
+            };
+            if !receipt_already_valid {
+                let ev = Event::signal(
+                    occ_key.clone(),
+                    meta.notify_addr.clone(),
+                    "promote",
+                    format!(
+                        "Post-reload continuation (release {}):\n{note}",
+                        meta.release_path
+                    ),
+                    now_ms(),
+                );
+                if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&occ_key, &ev) {
+                    eprintln!("boot: promotion continuation enqueue failed (will retry): {err}");
+                    return false;
+                }
+                if let Err(err) =
+                    crate::store::write_private_atomic(&receipt_path, occ_key.as_bytes())
+                {
+                    eprintln!(
+                        "boot: failed persisting promotion receipt marker (will retry): {err}"
+                    );
+                    enqueued_occurrences.insert(occ_key.clone());
+                    return false;
+                }
+                enqueued_occurrences.insert(occ_key.clone());
             }
-            enqueued_occurrences.insert(occ_key.clone());
-            let _ = crate::store::write_private_atomic(&receipt_path, occ_key.as_bytes());
         }
     }
     meta.continuation_note = None;

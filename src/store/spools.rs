@@ -2,7 +2,7 @@
 
 use super::fs::{
     create_private_dirs, fnv1a_hex, iso_utc, list_sorted_json, next_id, next_seq, now_ms,
-    sanitize_stem, write_json_atomic, write_private_atomic,
+    read_regular_file_nofollow, sanitize_stem, write_json_atomic, write_private_atomic,
 };
 use super::{Address, Event, EventKind, Outbound, TrustTier};
 use crate::error::{Error, Result};
@@ -75,31 +75,30 @@ impl InboxSpool {
     pub fn push_with_key(&self, key: &str, event: &Event) -> Result<PathBuf> {
         let filename = format!("key-{}.json", sanitize_stem(key));
         let path = self.dir.join(filename);
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            if !meta.file_type().is_file() {
-                return Err(Error::msg(format!(
-                    "existing keyed inbox entry {} is not a regular file",
-                    path.display()
-                )));
-            }
-            let raw = fs::read_to_string(&path).map_err(|e| {
-                Error::io(
-                    format!("reading existing keyed inbox entry {}", path.display()),
-                    e,
-                )
-            })?;
+        if let Some(raw) = read_regular_file_nofollow(&path)? {
             let existing = serde_json::from_str::<Event>(&raw).map_err(|e| {
                 Error::json(
                     format!("parsing existing keyed inbox entry {}", path.display()),
                     e,
                 )
             })?;
-            if existing.id != event.id || existing.addr != event.addr {
+            // Validate all immutable semantic fields (allowing only regenerated timestamps).
+            if existing.id != event.id
+                || existing.addr != event.addr
+                || existing.kind != event.kind
+                || existing.sender != event.sender
+                || existing.sender_id != event.sender_id
+                || existing.trust != event.trust
+                || existing.from_bot != event.from_bot
+                || existing.ambient != event.ambient
+                || existing.addressed_to_other != event.addressed_to_other
+                || existing.text.trim() != event.text.trim()
+            {
                 return Err(Error::msg(format!(
-                    "existing keyed inbox entry {} mismatches id/addr ({} vs {})",
+                    "existing keyed inbox entry {} mismatches expected payload for {} on {}",
                     path.display(),
-                    existing.id,
-                    event.id
+                    event.id,
+                    event.addr
                 )));
             }
             return Ok(path);
@@ -205,15 +204,28 @@ impl InboxSpool {
         }
     }
 
-    /// Remove a processed event file and its attempt sidecar (ignores `NotFound`).
-    pub fn complete(&self, path: &Path) {
+    /// Remove a processed event file and its attempt sidecar, reporting failure if the event file
+    /// could not be removed (`NotFound` is treated as already retired).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if unlinking `path` fails for a reason other than `NotFound`.
+    pub fn try_complete(&self, path: &Path) -> Result<()> {
         if let Err(err) = fs::remove_file(path) {
             if err.kind() != io::ErrorKind::NotFound {
-                eprintln!("inbox: could not remove {}: {err}", path.display());
+                return Err(Error::io(format!("removing {}", path.display()), err));
             }
         }
         if let Some(sidecar) = attempt_sidecar_path(path) {
             let _ = fs::remove_file(sidecar);
+        }
+        Ok(())
+    }
+
+    /// Remove a processed event file and its attempt sidecar (ignores `NotFound`).
+    pub fn complete(&self, path: &Path) {
+        if let Err(err) = self.try_complete(path) {
+            eprintln!("inbox: {err}");
         }
     }
 }

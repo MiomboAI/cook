@@ -33,6 +33,7 @@ pub struct Error {
     message: String,
     source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
     after_side_effects: bool,
+    applied_steers: usize,
 }
 
 impl Error {
@@ -50,6 +51,7 @@ impl Error {
             message: message.into(),
             source: None,
             after_side_effects: false,
+            applied_steers: 0,
         }
     }
 
@@ -61,6 +63,7 @@ impl Error {
             message: context.into(),
             source: Some(Box::new(source)),
             after_side_effects: false,
+            applied_steers: 0,
         }
     }
 
@@ -72,6 +75,7 @@ impl Error {
             message: context.into(),
             source: Some(Box::new(source)),
             after_side_effects: false,
+            applied_steers: 0,
         }
     }
 
@@ -122,6 +126,19 @@ impl Error {
     #[must_use]
     pub const fn had_side_effects(&self) -> bool {
         self.after_side_effects
+    }
+
+    /// Record how many live steers were already applied to a completed model step before this error.
+    #[must_use]
+    pub const fn with_applied_steers(mut self, count: usize) -> Self {
+        self.applied_steers = count;
+        self
+    }
+
+    /// Number of live steers already applied to at least one completed model step before this error.
+    #[must_use]
+    pub const fn applied_steers(&self) -> usize {
+        self.applied_steers
     }
 }
 

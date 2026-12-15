@@ -526,17 +526,20 @@ pub(super) fn wire_message_char_len(val: &Value, include_reasoning: bool) -> usi
 }
 
 /// Wire character weight of `messages` matching what `build_request_body` actually transmits
-/// (completed prior turns' OpenAI `reasoning_content` is excluded because it is never sent on the wire).
+/// (completed prior turns' OpenAI `reasoning_content` is excluded, and active OpenAI reasoning is
+/// only counted when `send_active_reasoning` is enabled by resolved model capabilities).
 pub(super) fn history_wire_char_len(
     messages: &[Value],
     protocol: ApiProtocol,
     active_turn_start: usize,
+    send_active_reasoning: bool,
 ) -> usize {
     messages
         .iter()
         .enumerate()
         .map(|(idx, msg)| {
-            let keep_reasoning = protocol != ApiProtocol::OpenAi || idx >= active_turn_start;
+            let keep_reasoning = protocol != ApiProtocol::OpenAi
+                || (send_active_reasoning && idx >= active_turn_start);
             wire_message_char_len(msg, keep_reasoning)
         })
         .sum()
@@ -626,8 +629,10 @@ pub(super) struct TrimOutcome {
     /// Start index and count of messages removed inside Stage 3 (after `front_dropped` was drained).
     pub(super) inner_cut_start: usize,
     pub(super) inner_dropped: usize,
-    /// True when Stage 3 intra-turn trimming ran while keeping `messages[0]` (the root prompt) pinned.
+    /// True when Stage 3 intra-turn trimming ran while keeping the active turn root pinned.
     pub(super) pinned_root: bool,
+    /// Exact remapped index of the active turn's root message after all stages complete.
+    pub(super) new_active_turn_start: usize,
 }
 
 impl TrimOutcome {
@@ -665,20 +670,17 @@ fn compact_tool_text(s: &str, archive_hint: Option<&Path>) -> Option<(String, us
 }
 
 /// Stage 1: compact large older tool outputs (`> 2,000` chars) in-place across all completed
-/// prior turns (`< last_turn_start`) and older intra-turn steps outside the last 3 assistant
+/// prior turns (`< active_turn_start`) and older intra-turn steps outside the last 3 assistant
 /// step groups so earlier user instructions & decisions survive long tool-heavy horizons.
 fn compact_older_tool_outputs(
     messages: &mut [Value],
     protocol: ApiProtocol,
+    active_turn_start: usize,
     mut rem_chars: usize,
     target_chars: usize,
     archive_hint: Option<&Path>,
     out: &mut TrimOutcome,
 ) -> usize {
-    let last_turn_start = (0..messages.len())
-        .rev()
-        .find(|&i| is_clean_turn_start(&messages[i], protocol))
-        .unwrap_or(0);
     let asst_starts: Vec<usize> = (0..messages.len())
         .filter(|&i| messages[i].get("role").and_then(Value::as_str) == Some("assistant"))
         .collect();
@@ -687,7 +689,9 @@ fn compact_older_tool_outputs(
     } else {
         0
     };
-    let cutoff = last_turn_start.max(recent_asst_cutoff);
+    let cutoff = active_turn_start
+        .min(messages.len())
+        .max(recent_asst_cutoff);
     if cutoff == 0 {
         return rem_chars;
     }
@@ -805,19 +809,23 @@ fn strip_older_openai_reasoning(
 ///    drop the oldest complete assistant+tool step groups down to the 70% target (keeping at least
 ///    the last 2).
 ///
-/// Never splits an active tool pair or drops the opening user task prompt of the active turn.
+/// Never splits an active tool pair or drops the opening user task prompt of the active turn
+/// (`messages[active_turn_start]`), even when that prompt literally begins with `[harness]`.
 pub(super) fn trim_history_low_water(
     messages: &mut Vec<Value>,
     max_chars: usize,
     protocol: ApiProtocol,
+    active_turn_start: usize,
+    send_active_reasoning: bool,
     archive_hint: Option<&Path>,
 ) -> TrimOutcome {
-    let mut out = TrimOutcome::default();
-    let last_turn_start = (0..messages.len())
-        .rev()
-        .find(|&i| is_clean_turn_start(&messages[i], protocol))
-        .unwrap_or(0);
-    let total_chars = history_wire_char_len(messages, protocol, last_turn_start);
+    let mut active_start = active_turn_start.min(messages.len());
+    let mut out = TrimOutcome {
+        new_active_turn_start: active_start,
+        ..TrimOutcome::default()
+    };
+    let total_chars =
+        history_wire_char_len(messages, protocol, active_start, send_active_reasoning);
     if total_chars <= max_chars {
         return out;
     }
@@ -825,14 +833,11 @@ pub(super) fn trim_history_low_water(
     let target_chars = (max_chars.saturating_mul(TRIM_LOW_WATER_NUM) / TRIM_LOW_WATER_DEN).max(1);
 
     // Stage 0 (OpenAI): strip stale active-turn reasoning scratchpad before erasing source code!
-    let mut cur_total = if protocol == ApiProtocol::OpenAi && messages.len() > 2 {
-        strip_older_openai_reasoning(
-            messages,
-            last_turn_start,
-            total_chars,
-            target_chars,
-            &mut out,
-        )
+    let mut cur_total = if protocol == ApiProtocol::OpenAi
+        && send_active_reasoning
+        && messages.len() > 2
+    {
+        strip_older_openai_reasoning(messages, active_start, total_chars, target_chars, &mut out)
     } else {
         total_chars
     };
@@ -843,6 +848,7 @@ pub(super) fn trim_history_low_water(
         cur_total = compact_older_tool_outputs(
             messages,
             protocol,
+            active_start,
             cur_total,
             target_chars,
             archive_hint,
@@ -850,23 +856,30 @@ pub(super) fn trim_history_low_water(
         );
     }
 
-    // Stage 2: only if still over `max_chars` after tool compaction, drop oldest complete prior turns.
-    if cur_total > max_chars {
+    // Stage 2: only if still over `max_chars` after tool compaction, drop oldest complete prior
+    // turns strictly BEFORE `active_start`, treating `active_start` as an authoritative turn
+    // boundary regardless of literal user text (e.g. a user prompt starting with `[harness]`).
+    if cur_total > max_chars && active_start > 0 {
         let sizes: Vec<usize> = messages
             .iter()
             .enumerate()
             .map(|(idx, m)| {
-                wire_message_char_len(m, protocol != ApiProtocol::OpenAi || idx >= last_turn_start)
+                wire_message_char_len(
+                    m,
+                    protocol != ApiProtocol::OpenAi
+                        || (send_active_reasoning && idx >= active_start),
+                )
             })
             .collect();
         let mut remaining_chars = cur_total;
         let mut start: usize = 0;
-        while remaining_chars > target_chars {
-            let Some(next_start) = ((start + 1)..messages.len())
+        while remaining_chars > target_chars && start < active_start {
+            let next_start = ((start + 1)..active_start)
                 .find(|&idx| is_clean_turn_start(&messages[idx], protocol))
-            else {
+                .unwrap_or(active_start);
+            if next_start >= messages.len() {
                 break;
-            };
+            }
             let dropped_slice: usize = sizes[start..next_start].iter().sum();
             remaining_chars = remaining_chars.saturating_sub(dropped_slice);
             start = next_start;
@@ -876,39 +889,41 @@ pub(super) fn trim_history_low_water(
             out.front_dropped = start;
             out.dropped_messages += start;
             out.archived.extend(messages.drain(0..start));
+            active_start = active_start.saturating_sub(start);
             cur_total = remaining_chars;
         }
     }
 
-    // Stage 3: if a single active turn STILL exceeds `max_chars`, pin `messages[0]` (the user
-    // prompt) and drop the oldest complete assistant+tool step groups down to the 70% target,
-    // always preserving at least the last 2 assistant step groups.
-    if cur_total > max_chars && messages.len() > 4 {
-        let cur_last_turn_start = (0..messages.len())
-            .rev()
-            .find(|&i| is_clean_turn_start(&messages[i], protocol))
-            .unwrap_or(0);
+    // Stage 3: if the active turn STILL exceeds `max_chars`, pin the active root message at
+    // `messages[active_start]` (even if its literal text begins with `[harness]`) and drop the
+    // oldest complete assistant+tool step groups down to the 70% target, keeping at least 2.
+    if cur_total > max_chars && messages.len() > active_start.saturating_add(4) {
         let cur_sizes: Vec<usize> = messages
             .iter()
             .enumerate()
             .map(|(idx, m)| {
                 wire_message_char_len(
                     m,
-                    protocol != ApiProtocol::OpenAi || idx >= cur_last_turn_start,
+                    protocol != ApiProtocol::OpenAi
+                        || (send_active_reasoning && idx >= active_start),
                 )
             })
             .collect();
-        // Always pin messages[0] when it is a non-tool_result user message (even if the user's
-        // literal text happens to begin with "[harness]").
-        let pin_root = messages[0].get("role").and_then(Value::as_str) == Some("user")
-            && !messages[0]
-                .get("content")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter()
-                        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-                });
-        let prefix_len = usize::from(pin_root);
+        let pin_root = messages.get(active_start).is_some_and(|m| {
+            m.get("role").and_then(Value::as_str) == Some("user")
+                && !m
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                    })
+        });
+        let prefix_len = if pin_root {
+            active_start.saturating_add(1)
+        } else {
+            active_start
+        };
         let asst_starts: Vec<usize> = (prefix_len..messages.len())
             .filter(|&i| messages[i].get("role").and_then(Value::as_str) == Some("assistant"))
             .collect();
@@ -974,7 +989,7 @@ pub(super) fn trim_history_low_water(
                     }
                 }
                 if !pinned_steer_texts.is_empty() {
-                    if let Some(root_msg) = messages.first_mut().filter(|_| pin_root) {
+                    if let Some(root_msg) = messages.get_mut(active_start).filter(|_| pin_root) {
                         if let Some(blocks) =
                             root_msg.get_mut("content").and_then(Value::as_array_mut)
                         {
@@ -999,7 +1014,8 @@ pub(super) fn trim_history_low_water(
                             .into_iter()
                             .map(|s| json!({ "type": "text", "text": s }))
                             .collect();
-                        messages.insert(0, json!({ "role": "user", "content": blocks }));
+                        messages.insert(active_start, json!({ "role": "user", "content": blocks }));
+                        active_start = active_start.saturating_add(1);
                     }
                 }
                 out.saved_chars += dropped_chars;
@@ -1011,6 +1027,7 @@ pub(super) fn trim_history_low_water(
             }
         }
     }
+    out.new_active_turn_start = active_start.min(messages.len());
     out
 }
 
@@ -1037,6 +1054,22 @@ pub(super) fn insert_trim_notice(
                     // Always append after existing user blocks so original root instructions stay
                     // at block 0 and survive subsequent Stage 2 -> Stage 3 trims.
                     arr.push(json!({ "type": "text", "text": note }));
+                    return (0, 0);
+                }
+                if let Some(orig) = target
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                {
+                    if let Some(obj) = target.as_object_mut() {
+                        obj.insert(
+                            "content".into(),
+                            Value::Array(vec![
+                                json!({ "type": "text", "text": orig }),
+                                json!({ "type": "text", "text": note }),
+                            ]),
+                        );
+                    }
                     return (0, 0);
                 }
             }

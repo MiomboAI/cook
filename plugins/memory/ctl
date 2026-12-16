@@ -136,17 +136,33 @@ def _is_strict_nonneg_i64(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and 0 <= val <= MAX_SQLITE_INT64
 
 
+def _reject_non_finite(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {tok}")
+
+
+def _strict_utf8_str(val: Any, *, allow_none: bool = False) -> tuple[bool, str | None]:
+    if val is None:
+        return (True, None) if allow_none else (False, None)
+    if not isinstance(val, str):
+        return False, None
+    try:
+        val.encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        return False, None
+    return True, val
+
+
 def _parse_event_row(raw: bytes) -> tuple[str, tuple[Any, ...] | None]:
     """Strictly parse one newline-terminated events.jsonl line into a 12-column SQLite row."""
     try:
-        line = raw.decode("utf-8").strip()
+        line = raw.decode("utf-8", errors="strict").strip()
     except UnicodeDecodeError:
         return "bad", None
     if not line:
         return "blank", None
     try:
-        rec = json.loads(line)
-    except json.JSONDecodeError:
+        rec = json.loads(line, parse_constant=_reject_non_finite)
+    except (json.JSONDecodeError, ValueError, TypeError, OverflowError, UnicodeError):
         return "bad", None
     if not isinstance(rec, dict):
         return "bad", None
@@ -154,21 +170,62 @@ def _parse_event_row(raw: bytes) -> tuple[str, tuple[Any, ...] | None]:
     ts_raw = rec.get("ts_ms")
     if not _is_strict_nonneg_i64(seq_raw) or not _is_strict_nonneg_i64(ts_raw):
         return "bad", None
-    trust_val = rec.get("trust")
-    ev_id_val = str(rec["event_id"]) if rec.get("event_id") is not None else None
+
+    ok_iso, iso_val = _strict_utf8_str(rec["iso_utc"]) if "iso_utc" in rec else (True, "")
+    ok_addr, addr_val = _strict_utf8_str(rec["addr"]) if "addr" in rec else (True, "")
+    dir_raw = rec["direction"] if "direction" in rec else rec.get("dir", "")
+    ok_dir, dir_val = _strict_utf8_str(dir_raw)
+    ok_kind, kind_val = _strict_utf8_str(rec["kind"]) if "kind" in rec else (True, "message")
+    ok_sender, sender_val = _strict_utf8_str(rec["sender"]) if "sender" in rec else (True, "")
+    ok_trust, trust_val = (
+        _strict_utf8_str(rec["trust"], allow_none=True) if "trust" in rec else (True, None)
+    )
+    ok_sess, sess_val = (
+        _strict_utf8_str(rec["session_id"], allow_none=True)
+        if "session_id" in rec
+        else (True, None)
+    )
+    ok_model, model_val = (
+        _strict_utf8_str(rec["model"], allow_none=True) if "model" in rec else (True, None)
+    )
+    ok_text, text_val = _strict_utf8_str(rec["text"]) if "text" in rec else (True, "")
+    ok_evid, evid_val = (
+        _strict_utf8_str(rec["event_id"], allow_none=True)
+        if "event_id" in rec
+        else (True, None)
+    )
+    ok_op, _ = _strict_utf8_str(rec["op"], allow_none=True) if "op" in rec else (True, None)
+
+    if not all(
+        (
+            ok_iso,
+            ok_addr,
+            ok_dir,
+            ok_kind,
+            ok_sender,
+            ok_trust,
+            ok_sess,
+            ok_model,
+            ok_text,
+            ok_evid,
+            ok_op,
+        )
+    ):
+        return "bad", None
+
     return "ok", (
         int(seq_raw),
         int(ts_raw),
-        str(rec.get("iso_utc", "")),
-        str(rec.get("addr", "")),
-        str(rec.get("direction", rec.get("dir", ""))),
-        str(rec.get("kind", "message")),
-        str(rec.get("sender", "")),
-        str(trust_val) if trust_val is not None else None,
-        rec.get("session_id"),
-        rec.get("model"),
-        str(rec.get("text", "")),
-        ev_id_val,
+        iso_val,
+        addr_val,
+        dir_val,
+        kind_val,
+        sender_val,
+        trust_val,
+        sess_val,
+        model_val,
+        text_val,
+        evid_val,
     )
 
 
@@ -301,8 +358,13 @@ def _validated_staged_rebuild(
             sc.close()
         for sidecar in (Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
             sidecar.unlink(missing_ok=True)
-        os.chmod(staged_path, 0o600)
-        os.replace(staged_path, db_path)
+        try:
+            os.chmod(staged_path, 0o600)
+            os.replace(staged_path, db_path)
+        except Exception:
+            for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+                p.unlink(missing_ok=True)
+            raise
         for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
             old_sidecar.unlink(missing_ok=True)
         return False
@@ -356,6 +418,14 @@ def _validated_staged_rebuild(
             raise sqlite3.DatabaseError(f"staged memory index failed integrity_check: {ic}")
         staged_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         staged_con.execute("PRAGMA journal_mode = DELETE")
+    except (sqlite3.Error, ValueError, TypeError, UnicodeError):
+        staged_con.close()
+        for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+            p.unlink(missing_ok=True)
+        if existing_con is not None:
+            _mark_existing_status(existing_con, "corrupt")
+            return False
+        raise
     except Exception:
         staged_con.close()
         for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
@@ -364,12 +434,17 @@ def _validated_staged_rebuild(
     else:
         staged_con.close()
 
-    if existing_con is not None:
-        existing_con.close()
     for sidecar in (Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
         sidecar.unlink(missing_ok=True)
-    os.chmod(staged_path, 0o600)
-    os.replace(staged_path, db_path)
+    try:
+        os.chmod(staged_path, 0o600)
+        os.replace(staged_path, db_path)
+    except Exception:
+        for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+            p.unlink(missing_ok=True)
+        raise
+    if existing_con is not None:
+        existing_con.close()
     for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
         old_sidecar.unlink(missing_ok=True)
     return True
@@ -459,21 +534,24 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
 
             meta_rows = dict(
                 con.execute(
-                    "SELECT key, value FROM meta WHERE key IN ('log_offset', 'log_inode', 'seq_collisions')"
+                    "SELECT key, value FROM meta WHERE key IN ('log_offset', 'log_inode', 'seq_collisions', 'source_status', 'status')"
                 ).fetchall()
             )
             offset = int(meta_rows.get("log_offset", "0"))
             prev_inode = meta_rows.get("log_inode")
             seq_collisions = int(meta_rows.get("seq_collisions", "0"))
+            prev_status = meta_rows.get("source_status") or meta_rows.get("status") or "ok"
 
             st = log_path.stat()
             size = st.st_size
             cur_inode = str(st.st_ino)
-            # Route 3 (source replacement / shrink / inode change / pre-v4 unknown inode):
-            # share the EXACT same validated staged-rebuild path so bad/empty replacements never
-            # wipe an existing v4 index and commit as `ok`.
+            # Route 3 (source replacement / shrink / inode change / prior corrupt or missing
+            # source / pre-v4 unknown inode): share the EXACT same validated staged-rebuild path
+            # so bad/empty replacements never wipe an existing v4 index and a corrupt index can
+            # never clear its warning without revalidating the ENTIRE source from byte 0.
             if (
-                size < offset
+                prev_status in ("corrupt", "missing")
+                or size < offset
                 or (prev_inode is None and offset > 0)
                 or (prev_inode is not None and prev_inode != cur_inode)
             ):
@@ -521,8 +599,12 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                 )
 
             if bad_append > 0:
-                status_val = "corrupt"
-            elif seq_collisions > 0:
+                # Roll back partial incremental rows & offset advance so corrupt appends preserve
+                # the exact last-good state and stay `corrupt` until the entire log validates.
+                con.rollback()
+                _mark_existing_status(con, "corrupt")
+                return db_path
+            if seq_collisions > 0:
                 status_val = "degraded_collision"
             else:
                 status_val = "ok"

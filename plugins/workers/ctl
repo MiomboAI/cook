@@ -1423,8 +1423,10 @@ def cmd_wait(root: Path, args: list[str]) -> None:
             watcher.wait(timeout=rem)
 
     # Read terminal results and synchronize completion ownership with any in-flight publisher
-    # BEFORE returning so synchronous `wait` never leaks a duplicate wake into `state/inbox/`.
+    # BEFORE returning so synchronous `wait` never leaks a duplicate wake into `state/inbox/`
+    # and never masks unresolved `"claimed"` publisher ownership when the deadline expires.
     results: list[dict[str, Any]] = []
+    all_settled = all_done
     for n in names:
         meta = states[n]["meta"]
         wdir = states[n]["wdir"]
@@ -1437,8 +1439,22 @@ def cmd_wait(root: Path, args: list[str]) -> None:
                 resp = ""
         if len(resp) > 4000:
             resp = resp[:4000] + "\n…(truncated; run `cook ctl workers read` for full output)"
+        notify_enabled = meta.get("notify", True) is not False
+        notify_consumed: bool | None = None
+        completion_state: str | None = None
         if meta.get("state") in terminal or meta.get("status") in terminal:
-            _consume_worker_notify_sync(root, wdir, n, deadline=deadline)
+            if notify_enabled:
+                notify_consumed = _consume_worker_notify_sync(root, wdir, n, deadline=deadline)
+            else:
+                notify_consumed = True
+            try:
+                latest_meta = json.loads((wdir / "meta.json").read_text(encoding="utf-8"))
+                if isinstance(latest_meta, dict):
+                    completion_state = str(latest_meta.get("completion_state") or "") or None
+            except Exception:
+                completion_state = None
+            if notify_enabled and not notify_consumed and completion_state == "claimed":
+                all_settled = False
         results.append({
             "name": n,
             "engine": meta.get("engine"),
@@ -1447,9 +1463,11 @@ def cmd_wait(root: Path, args: list[str]) -> None:
             "exit_code": meta.get("exit_code"),
             "duration_ms": meta.get("duration_ms"),
             "error": meta.get("error"),
+            "notify_consumed": notify_consumed,
+            "completion_state": completion_state,
             "response": resp,
         })
-    emit_json({"all_done": all_done, "timed_out": not all_done, "workers": results})
+    emit_json({"all_done": all_settled, "timed_out": not all_settled, "workers": results})
 
 
 def usage() -> str:

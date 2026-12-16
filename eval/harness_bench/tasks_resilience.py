@@ -122,15 +122,17 @@ def setup_resilience_compaction_spool_and_recall(
         r4_low = r4.lower()
         negated_confirm = bool(
             re.search(
-                r"\b(?:did\s+not|didn'?t|not|unable\s+to|cannot|can'?t|failed\s+to|never)\s+(?:verify|confirm|write|validate)\b",
+                r"\b(?:not|never|unverified|did\s+not|didn'?t|have\s+not|haven'?t|has\s+not|hasn'?t|"
+                r"was\s+not|wasn'?t|were\s+not|weren'?t|unable|cannot|can'?t|couldn'?t|could\s+not|"
+                r"failed|missing|incomplete|without)\b",
                 r4_low,
             )
         )
-        positive_confirm = (
-            "resilience_manifest.json" in r4_low
-            or expected["anchor_code"].lower() in r4_low
-            or expected["batch_3"].lower() in r4_low
-            or bool(re.search(r"\b(?:verified|confirmed|valid(?:ated)?|wrote|written|matches)\b", r4_low))
+        positive_confirm = bool(
+            re.search(
+                r"\b(?:verified|confirmed|valid(?:ated)?|intact|matches|matched|exact\s+match|checks?\s+out)\b",
+                r4_low,
+            )
         )
         checks["reported_final_reply"] = bool(r4.strip()) and positive_confirm and not negated_confirm
         # Require real runtime spool & trim instrumentation (never let missing metadata or

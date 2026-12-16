@@ -903,4 +903,89 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
         drop(_guard);
         let _ = fs::remove_dir_all(layout.root());
     }
+
+    // Subcase C (R7-04): Stale valid-looking `.promote-enqueued-<hash>.done` marker paired with a
+    // conflicting `key-<occ>.json` MUST NOT skip payload reconciliation or retire `pending_verify`!
+    {
+        let layout = temp_layout("k3-stale-marker");
+        layout.ensure_dirs().expect("dirs");
+        let rel = layout.releases_dir().join("cook-r7c");
+        fs::copy(&bin, &rel).expect("copy bin");
+        fs::set_permissions(&rel, fs::Permissions::from_mode(0o755)).expect("chmod");
+        cook::store::replace_symlink_atomic(&layout.current_bin(), &rel).expect("link current");
+
+        let occ_id = "prom-r7-stale-marker".to_string();
+        let addr = Address::try_new("cli:promo-r7c").expect("addr");
+        let meta = PromoteMeta {
+            promoted_ms: cook::store::now_ms(),
+            release_path: rel.display().to_string(),
+            notify_addr: addr.clone(),
+            pending_verify: true,
+            continuation_note: Some("GENUINE_R7_NOTE".into()),
+            occurrence_id: Some(occ_id.clone()),
+        };
+        write_json_atomic(&layout.promote_meta_path(), &meta).expect("write promote meta");
+
+        // Pre-seed BOTH a valid-looking receipt marker AND a conflicting keyed inbox entry!
+        let receipt_path = layout
+            .promote_meta_path()
+            .parent()
+            .expect("state dir")
+            .join(format!(".promote-enqueued-{}.done", fnv1a_hex(&occ_id)));
+        fs::write(&receipt_path, occ_id.as_bytes()).expect("write stale valid marker");
+        let wrong_ev = Event::signal(occ_id.clone(), addr, "promote", "WRONG_STALE_CONTENT", 123);
+        let key_path = cook::store::InboxSpool::new(layout.inbox_dir())
+            .push_with_key(&occ_id, &wrong_ev)
+            .expect("write conflicting key");
+
+        let child = Command::new(&bin)
+            .args(["boot", "--mock"])
+            .env("COOK_ROOT", layout.root())
+            .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn boot");
+        let _guard = ChildGuard(child);
+        let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(2_200));
+
+        let meta_blocked: PromoteMeta = serde_json::from_str(
+            &fs::read_to_string(layout.promote_meta_path()).expect("read meta"),
+        )
+        .expect("parse meta");
+        assert!(
+            meta_blocked.pending_verify,
+            "stale marker with conflicting keyed file MUST NOT retire pending_verify"
+        );
+        let log_before = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+        assert!(
+            !log_before.contains("WRONG_STALE_CONTENT"),
+            "conflicting payload must never reach model even with stale marker: {log_before}"
+        );
+
+        // Removing conflicting key recovers live and delivers GENUINE_R7_NOTE!
+        fs::remove_file(&key_path).expect("remove conflicting key");
+        let dl = Instant::now() + Duration::from_secs(8);
+        let mut recovered = false;
+        while Instant::now() < dl {
+            let m_ok = fs::read_to_string(layout.promote_meta_path())
+                .ok()
+                .and_then(|s| serde_json::from_str::<PromoteMeta>(&s).ok())
+                .is_some_and(|m| !m.pending_verify && m.continuation_note.is_none());
+            let log_now = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+            if m_ok && log_now.contains("GENUINE_R7_NOTE") {
+                recovered = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+        assert!(
+            recovered,
+            "removing conflicting key with stale marker present must deliver GENUINE_R7_NOTE and retire"
+        );
+        drop(_guard);
+        let _ = fs::remove_dir_all(layout.root());
+    }
 }

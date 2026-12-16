@@ -653,7 +653,10 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                 idx += 1
 
     neg_pat = re.compile(
-        r"\b(?:not|no\s+longer|never|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|cannot|can'?t|avoid|wrong|incorrect|false|deprecated|retired|removed|former(?:ly)?)\b"
+        r"\b(?:not|no\s+longer|never|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
+        r"does\s+not|doesn'?t|did\s+not|didn'?t|should\s+not|shouldn'?t|must\s+not|mustn'?t|"
+        r"cannot|can'?t|will\s+not|won'?t|would\s+not|wouldn'?t|avoid|wrong|incorrect|false|"
+        r"deprecated|retired|removed|former(?:ly)?|instead\s+of|neither|nor|without|except)\b"
     )
 
     def _is_negated(clause: str, terms: tuple[str, ...]) -> bool:
@@ -661,11 +664,7 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
             idx = clause.find(term)
             if idx < 0:
                 continue
-            prefix = clause[max(0, idx - 48) : idx]
-            suffix = clause[idx + len(term) : idx + len(term) + 32]
-            if neg_pat.search(prefix):
-                return True
-            if re.search(r"^\s*(?:is|was|are)?\s*(?:not|no\s+longer|wrong|incorrect|false|deprecated|retired)\b", suffix):
+            if neg_pat.search(clause):
                 return True
         return False
 

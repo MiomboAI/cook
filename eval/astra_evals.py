@@ -247,6 +247,8 @@ def start_kernel(
         "COOK_ROOT": str(root),
         "COOK_PLUGINS_DIR": str(ACTIVE_PLUGINS_DIR),
     }
+    if os.environ.get("TMPDIR"):
+        env["TMPDIR"] = os.environ["TMPDIR"]
     if extra_env:
         env.update(extra_env)
     proc = subprocess.Popen(
@@ -1039,6 +1041,8 @@ def bet2_promote_no_reload_no_early_inbox(cook_bin: Path) -> CheckResult:
             "COOK_ROOT": str(root),
             "COOK_PLUGINS_DIR": str(ACTIVE_PLUGINS_DIR),
         }
+        if os.environ.get("TMPDIR"):
+            env["TMPDIR"] = os.environ["TMPDIR"]
         res = subprocess.run(
             [str(cook_bin), "ctl", "promote", str(cook_bin), "--no-reload", "--skip-plugins", "--note", "upgraded"],
             cwd=str(root),

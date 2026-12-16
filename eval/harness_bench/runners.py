@@ -102,7 +102,18 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                             trim_events += raw_tc
                             sessions_with_typed_counter.add(sid)
                         elif isinstance(data.get("trims"), list):
-                            valid_trims = [t for t in data["trims"] if isinstance(t, dict) and t]
+                            def _valid_trim_rec(t: Any) -> bool:
+                                if not isinstance(t, dict) or not t:
+                                    return False
+                                int_keys = ("dropped_messages", "compacted_outputs", "saved_chars", "trimmed_at_ms", "trimmed_ms", "trim_count")
+                                has_int = any(
+                                    isinstance(t.get(k), int) and not isinstance(t.get(k), bool) and t[k] > 0
+                                    for k in int_keys
+                                )
+                                has_path = isinstance(t.get("archive_path"), str) and bool(t["archive_path"].strip())
+                                return has_int or has_path
+
+                            valid_trims = [t for t in data["trims"] if _valid_trim_rec(t)]
                             if len(valid_trims) == len(data["trims"]):
                                 trim_events += len(valid_trims)
                                 sessions_with_typed_counter.add(sid)
@@ -111,8 +122,32 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
     if archive_files:
         # Per-session legacy fallback ONLY for sessions lacking a valid typed trim counter:
         # validate real Cook archive records (`{"archived_ms": int, "message": {"role": ..., content/tool_calls}}`)
-        # paired with a known session ID when session files exist, rejecting bare `{}` / null / empty msgs.
+        # paired with a known session ID when session files exist, rejecting bare `{}` / null / empty msgs
+        # and invalid content block arrays such as `[null]` or `[{"type": "text", "text": ""}]`.
         valid_roles = {"user", "assistant", "tool"}
+
+        def _valid_content_block(blk: Any) -> bool:
+            if not isinstance(blk, dict) or not blk:
+                return False
+            btype = blk.get("type")
+            if btype == "text":
+                return isinstance(blk.get("text"), str) and bool(blk["text"].strip())
+            if btype in ("tool_use", "tool_result"):
+                return bool(blk.get("id") or blk.get("tool_use_id") or blk.get("name") or blk.get("content"))
+            if isinstance(blk.get("text"), str) and blk["text"].strip():
+                return True
+            if isinstance(blk.get("content"), str) and blk["content"].strip():
+                return True
+            return False
+
+        def _valid_tool_call(tc: Any) -> bool:
+            if not isinstance(tc, dict) or not tc:
+                return False
+            fn = tc.get("function")
+            if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"].strip():
+                return True
+            return isinstance(tc.get("name"), str) and bool(tc["name"].strip())
+
         for p in sorted(sess_dir.rglob("*.archive.jsonl")):
             if not p.is_file():
                 continue
@@ -144,8 +179,17 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                     tcs = msg.get("tool_calls")
                     has_content = (
                         (isinstance(content, str) and bool(content.strip()))
-                        or (isinstance(content, list) and len(content) > 0)
-                        or (isinstance(tcs, list) and len(tcs) > 0)
+                        or (
+                            isinstance(content, list)
+                            and len(content) > 0
+                            and all(isinstance(b, dict) for b in content)
+                            and any(_valid_content_block(b) for b in content)
+                        )
+                        or (
+                            isinstance(tcs, list)
+                            and len(tcs) > 0
+                            and all(_valid_tool_call(tc) for tc in tcs)
+                        )
                     )
                     if has_content:
                         valid_msgs += 1

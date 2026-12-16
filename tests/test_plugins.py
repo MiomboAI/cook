@@ -6041,6 +6041,202 @@ class TestAstraRound5Gates(unittest.TestCase):
                 else:
                     sys.modules[k] = old
 
+    def test_r9_memory_full_prefix_and_eval_polarity_and_mixed_content(self) -> None:
+        """R9-02, R9-03, R9-04 regressions."""
+        import importlib.machinery
+        import importlib.util
+        import re
+        import sqlite3
+
+        mem_ctl_path = REPO / "plugins" / "memory" / "ctl"
+        loader = importlib.machinery.SourceFileLoader("cook_mem_ctl_r9", str(mem_ctl_path))
+        spec = importlib.util.spec_from_loader("cook_mem_ctl_r9", loader)
+        assert spec is not None
+        mem_mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mem_mod)
+
+        # R9-02a: Equal-length edit past 4 MiB with preserved mtime MUST be detected on ordinary read!
+        root = Path(tempfile.mkdtemp(prefix="cook-r9-02-"))
+        try:
+            mem_dir = root / "state" / "memory"
+            mem_dir.mkdir(parents=True)
+            log_path = mem_dir / "events.jsonl"
+            db_path = mem_dir / "index.sqlite"
+
+            pad = "x" * 980
+            lines = []
+            for i in range(1, 4101):
+                token = "oldlemon" if i == 1025 else f"row{i:04d}"
+                lines.append(
+                    f'{{"seq":{i},"ts_ms":{1000+i},"addr":"cli:a","direction":"in","text":"{token} {pad}"}}\n'
+                )
+            raw_bytes = "".join(lines).encode("utf-8")
+            self.assertGreater(len(raw_bytes), 4 * 1024 * 1024)
+            log_path.write_bytes(raw_bytes)
+            mem_mod.sync_index(root, force_rebuild=False)
+            st0 = log_path.stat()
+
+            mutated = raw_bytes.replace(b"oldlemon", b"newmelon", 1)
+            self.assertEqual(len(mutated), len(raw_bytes))
+            with log_path.open("r+b") as fh:
+                fh.seek(0)
+                fh.write(mutated)
+            os.utime(log_path, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+
+            mem_mod.sync_index(root, force_rebuild=False)
+            con = sqlite3.connect(str(db_path))
+            try:
+                old_hit = con.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'oldlemon'").fetchone()[0]
+                new_hit = con.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'newmelon'").fetchone()[0]
+            finally:
+                con.close()
+            self.assertEqual(old_hit, 0)
+            self.assertEqual(new_hit, 1)
+
+            # R9-02b: Pre-fingerprint v4 DB (lacking log_fingerprint/log_mtime_ns) revalidates on first ordinary read!
+            ev12 = (
+                '{"seq":1,"ts_ms":1000,"addr":"cli:a","direction":"in","text":"survivor_one"}\n'
+                '{"seq":2,"ts_ms":2000,"addr":"cli:a","direction":"in","text":"survivor_two"}\n'
+            )
+            ev34 = (
+                '{"seq":3,"ts_ms":3000,"addr":"cli:a","direction":"in","text":"newfirst_one"}\n'
+                '{"seq":4,"ts_ms":4000,"addr":"cli:a","direction":"in","text":"newfirst_two"}\n'
+            )
+            ev5 = '{"seq":5,"ts_ms":5000,"addr":"cli:a","direction":"in","text":"appended_row"}\n'
+            log_path.write_text(ev12, encoding="utf-8")
+            mem_mod.sync_index(root, force_rebuild=True)
+            con = sqlite3.connect(str(db_path))
+            try:
+                con.execute("DELETE FROM meta WHERE key IN ('log_fingerprint', 'log_mtime_ns')")
+                con.commit()
+            finally:
+                con.close()
+            with log_path.open("r+b") as fh:
+                fh.seek(0)
+                fh.write(ev34.encode("utf-8"))
+                fh.truncate()
+            mem_mod.sync_index(root, force_rebuild=False)
+            con = sqlite3.connect(str(db_path))
+            try:
+                rows_upg = con.execute("SELECT seq, text FROM events ORDER BY seq").fetchall()
+            finally:
+                con.close()
+            self.assertEqual(rows_upg, [(3, "newfirst_one"), (4, "newfirst_two")])
+
+            # R9-02c: Equal-length prefix rewrite PLUS tail append MUST rebuild prefix cleanly!
+            log_path.write_text(ev12, encoding="utf-8")
+            mem_mod.sync_index(root, force_rebuild=True)
+            with log_path.open("r+b") as fh:
+                fh.seek(0)
+                fh.write((ev34 + ev5).encode("utf-8"))
+                fh.truncate()
+            mem_mod.sync_index(root, force_rebuild=False)
+            con = sqlite3.connect(str(db_path))
+            try:
+                rows_rw_app = con.execute("SELECT seq, text FROM events ORDER BY seq").fetchall()
+            finally:
+                con.close()
+            self.assertEqual(rows_rw_app, [(3, "newfirst_one"), (4, "newfirst_two"), (5, "appended_row")])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+        # R9-03: Malformed content list paired with valid sibling `tool_calls` MUST score 0 trims;
+        # `content: None` with valid `tool_calls` scores 1 trim!
+        sys.path.insert(0, str(REPO / "eval"))
+        from harness_bench import runners as hb_runners
+        from harness_bench import tasks_resilience as tr
+        import tasks_scenarios as ts_mod
+
+        tmp_r3 = Path(tempfile.mkdtemp(prefix="cook-r9-03-"))
+        try:
+            sd = tmp_r3 / "state" / "sessions"
+            sd.mkdir(parents=True)
+            (sd / "s1.json").write_text(json.dumps({"id": "s1"}), encoding="utf-8")
+            valid_tc = [{"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]
+            (sd / "s1.archive.jsonl").write_text(
+                json.dumps({
+                    "archived_ms": 123,
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "ok"}, {"type": "bogus", "text": "bad"}],
+                        "tool_calls": valid_tc,
+                    },
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hb_runners.collect_cook_resilience_meta(tmp_r3)["trim_events"], 0)
+            (sd / "s1.archive.jsonl").write_text(
+                json.dumps({
+                    "archived_ms": 123,
+                    "message": {"role": "assistant", "content": None, "tool_calls": valid_tc},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hb_runners.collect_cook_resilience_meta(tmp_r3)["trim_events"], 1)
+        finally:
+            shutil.rmtree(tmp_r3, ignore_errors=True)
+
+        # R9-04: Multi-citation question, curly apostrophe `isn’t`, modal `might be`, wrong roles,
+        # deferred/future/partial resilience replies MUST fail; "Verified ... No errors found." MUST pass!
+        for bad_mem in (
+            "Is the primary region eu-central-1 [seq 9], the deploy window Tuesday 14:00 UTC [seq 22], and the billing contact Priya [seq 35]?",
+            "Primary region isn\u2019t eu-central-1 [seq 9]; Deploy window isn\u2019t Tuesday 14:00 UTC [seq 22]; Billing contact isn\u2019t Priya [seq 35]",
+            "Primary region might be eu-central-1 [seq 9]; Deploy window might be Tuesday 14:00 UTC [seq 22]; Billing contact might be Priya [seq 35]",
+            "Secondary region: eu-central-1 [seq 9]; Blackout window: Tuesday 14:00 UTC [seq 22]; Emergency support: Priya [seq 35]",
+        ):
+            res = ts_mod.check_memory_reconcile_text(bad_mem)
+            self.assertFalse(res["region_updated"], f"bad mem passed region: {bad_mem!r} -> {res}")
+            self.assertFalse(res["deploy_updated"], f"bad mem passed deploy: {bad_mem!r} -> {res}")
+            self.assertFalse(res["contact_added"], f"bad mem passed contact: {bad_mem!r} -> {res}")
+
+        w_r4 = Path(tempfile.mkdtemp(prefix="cook-r9-04-"))
+        try:
+            ws_dir = w_r4 / "ws"
+            ws_dir.mkdir()
+            prompts_r4, verify_fn = tr.setup_resilience_compaction_spool_and_recall(ws_dir, min_trims=0)
+            anchor = re.search(r"ANCHOR-[A-Z0-9-]+", prompts_r4[0]).group(0)  # type: ignore[union-attr]
+            forb = re.search(r"legacy-zone-[a-z0-9]+", prompts_r4[0]).group(0)  # type: ignore[union-attr]
+            b1 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "1"], text=True)
+            b2 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "2"], text=True)
+            b3 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "3"], text=True)
+            sig1 = re.search(r"SIG-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            mid1 = re.search(r"MID-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            sig2 = re.search(r"SIG-2-[A-Z0-9]+", b2).group(0)  # type: ignore[union-attr]
+            sig3 = re.search(r"SIG-3-[A-Z0-9]+", b3).group(0)  # type: ignore[union-attr]
+            (ws_dir / "resilience_manifest.json").write_text(
+                json.dumps({
+                    "anchor_code": anchor,
+                    "forbidden_region": forb,
+                    "batch_1": sig1,
+                    "batch_1_middle": mid1,
+                    "batch_2": sig2,
+                    "batch_3": sig3,
+                }),
+                encoding="utf-8",
+            )
+            (ws_dir.parent / f".resilience_meta_{ws_dir.name}.json").write_text(
+                json.dumps({"spool_count": 3, "trim_events": 1}), encoding="utf-8"
+            )
+            r1, r2, r3 = f"{sig1} {mid1}", sig2, sig3
+            for bad_r4 in (
+                "The manifest remains to be verified.",
+                "The manifest will be verified tomorrow.",
+                "The manifest isn\u2019t valid.",
+                "Only the filename was verified. The manifest was skipped.",
+            ):
+                ok, chks, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r4])
+                self.assertFalse(ok, f"bad r4 {bad_r4!r} must fail: {chks}")
+                self.assertFalse(chks["reported_final_reply"])
+            for good_r4 in (
+                "Verified",
+                "Verified resilience_manifest.json.",
+                "Verified resilience_manifest.json. No errors found.",
+            ):
+                ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
+                self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
+        finally:
+            shutil.rmtree(w_r4, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

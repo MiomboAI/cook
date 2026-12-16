@@ -209,21 +209,32 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                         continue
                     content = msg.get("content")
                     tcs = msg.get("tool_calls")
-                    has_content = (
-                        (isinstance(content, str) and bool(content.strip()))
-                        or (
-                            isinstance(content, list)
-                            and len(content) > 0
-                            and all(_valid_content_block(b) for b in content)
-                        )
-                        or (
-                            msg.get("role") == "assistant"
-                            and isinstance(tcs, list)
-                            and len(tcs) > 0
-                            and all(_valid_tool_call(tc) for tc in tcs)
-                        )
-                    )
-                    if has_content:
+                    # Reject any supplied malformed `content` or malformed `tool_calls` BEFORE
+                    # accepting sibling fields (R9-03): an assistant message with a malformed
+                    # content list cannot pass via a valid sibling `tool_calls` array.
+                    if content is None:
+                        content_ok = False
+                    elif isinstance(content, str):
+                        content_ok = bool(content.strip())
+                    elif isinstance(content, list):
+                        if len(content) == 0 or not all(_valid_content_block(b) for b in content):
+                            continue
+                        content_ok = True
+                    else:
+                        continue
+                    if tcs is None:
+                        tcs_ok = False
+                    elif isinstance(tcs, list) and len(tcs) == 0:
+                        tcs_ok = False
+                    elif (
+                        msg.get("role") == "assistant"
+                        and isinstance(tcs, list)
+                        and all(_valid_tool_call(tc) for tc in tcs)
+                    ):
+                        tcs_ok = True
+                    else:
+                        continue
+                    if content_ok or tcs_ok:
                         valid_msgs += 1
                 if valid_msgs > 0:
                     trim_events += 1

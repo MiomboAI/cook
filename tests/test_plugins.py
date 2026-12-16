@@ -5745,6 +5745,305 @@ class TestAstraRound5Gates(unittest.TestCase):
                 else:
                     sys.modules[k] = old
 
+    def test_r8_memory_swap_corrupt_and_eval_scorers(self) -> None:
+        """R8-04, R8-05, R8-06, R8-07 regressions."""
+        import asyncio
+        import importlib
+        import importlib.machinery
+        import importlib.util
+        import re
+        import sqlite3
+        import types
+
+        # R8-04a: Failed `os.replace` during forced v4 rebuild MUST mark surviving DB `corrupt`,
+        # clean up staged files, preserve old rows, and recover on the next ordinary read even on
+        # an equal-length same-inode rewrite!
+        mem_ctl_path = REPO / "plugins" / "memory" / "ctl"
+        loader = importlib.machinery.SourceFileLoader("cook_mem_ctl_r8", str(mem_ctl_path))
+        spec = importlib.util.spec_from_loader("cook_mem_ctl_r8", loader)
+        assert spec is not None
+        mem_mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mem_mod)
+
+        root = Path(tempfile.mkdtemp(prefix="cook-r8-04-"))
+        try:
+            mem_dir = root / "state" / "memory"
+            mem_dir.mkdir(parents=True)
+            log_path = mem_dir / "events.jsonl"
+            db_path = mem_dir / "index.sqlite"
+            ev_old = (
+                '{"seq":1,"ts_ms":1000,"addr":"cli:a","direction":"in","text":"survivor_one"}\n'
+                '{"seq":2,"ts_ms":2000,"addr":"cli:a","direction":"in","text":"survivor_two"}\n'
+            )
+            ev_new = (
+                '{"seq":3,"ts_ms":3000,"addr":"cli:a","direction":"in","text":"newfirst_one"}\n'
+                '{"seq":4,"ts_ms":4000,"addr":"cli:a","direction":"in","text":"newfirst_two"}\n'
+            )
+            self.assertEqual(len(ev_old.encode()), len(ev_new.encode()))
+            log_path.write_text(ev_old, encoding="utf-8")
+            mem_mod.sync_index(root, force_rebuild=False)
+            orig_st = log_path.stat()
+            orig_db_ino = db_path.stat().st_ino
+
+            # Rewrite equal-length rows 3 & 4 in place on the SAME inode (even forcing same mtime!).
+            with log_path.open("r+b") as fh:
+                fh.seek(0)
+                fh.write(ev_new.encode("utf-8"))
+                fh.truncate()
+            os.utime(log_path, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+
+            real_replace = os.replace
+
+            def _fail_replace(src: Any, dst: Any, *a: Any, **kw: Any) -> Any:
+                raise OSError("injected swap failure")
+
+            mem_mod.os.replace = _fail_replace  # type: ignore[assignment]
+            try:
+                with self.assertRaises(OSError):
+                    mem_mod.sync_index(root, force_rebuild=True)
+            finally:
+                mem_mod.os.replace = real_replace  # type: ignore[assignment]
+
+            # Old DB preserved, zero stage residue, AND surviving DB marked corrupt!
+            self.assertEqual(db_path.stat().st_ino, orig_db_ino)
+            self.assertEqual(list(mem_dir.glob(".index.sqlite.stage.*")), [])
+            con = sqlite3.connect(str(db_path))
+            try:
+                meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
+                rows = con.execute("SELECT seq, text FROM events ORDER BY seq").fetchall()
+            finally:
+                con.close()
+            self.assertEqual(meta.get("source_status"), "corrupt")
+            self.assertEqual(meta.get("status"), "corrupt")
+            self.assertEqual(rows, [(1, "survivor_one"), (2, "survivor_two")])
+
+            # Next ordinary read rebuilds cleanly to rows 3 & 4 and restores `ok`!
+            mem_mod.sync_index(root, force_rebuild=False)
+            con = sqlite3.connect(str(db_path))
+            try:
+                meta2 = dict(con.execute("SELECT key, value FROM meta").fetchall())
+                rows2 = con.execute("SELECT seq, text FROM events ORDER BY seq").fetchall()
+            finally:
+                con.close()
+            self.assertEqual(meta2.get("source_status"), "ok")
+            self.assertEqual(rows2, [(3, "newfirst_one"), (4, "newfirst_two")])
+
+            # R8-04b: Unannounced equal-length same-inode rewrite while healthy (even with same mtime!)
+            # is detected by content fingerprint on the next ordinary read!
+            ev_third = (
+                '{"seq":5,"ts_ms":5000,"addr":"cli:a","direction":"in","text":"thirdrow_one"}\n'
+                '{"seq":6,"ts_ms":6000,"addr":"cli:a","direction":"in","text":"thirdrow_two"}\n'
+            )
+            self.assertEqual(len(ev_third.encode()), len(ev_new.encode()))
+            st_before = log_path.stat()
+            with log_path.open("r+b") as fh:
+                fh.seek(0)
+                fh.write(ev_third.encode("utf-8"))
+                fh.truncate()
+            os.utime(log_path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+            mem_mod.sync_index(root, force_rebuild=False)
+            con = sqlite3.connect(str(db_path))
+            try:
+                rows3 = con.execute("SELECT seq, text FROM events ORDER BY seq").fetchall()
+            finally:
+                con.close()
+            self.assertEqual(rows3, [(5, "thirdrow_one"), (6, "thirdrow_two")])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+        # R8-05: Malformed archive blocks (`tool_use` bool id / no name, `tool_result` `[""]` / no id,
+        # unknown block type with text) MUST yield 0 trims; valid tool_use/tool_result yield 1.
+        sys.path.insert(0, str(REPO / "eval"))
+        from harness_bench import runners as hb_runners
+        from harness_bench import tasks_resilience as tr
+        import tasks_scenarios as ts_mod
+
+        tmp_r5 = Path(tempfile.mkdtemp(prefix="cook-r8-05-"))
+        try:
+            sd = tmp_r5 / "state" / "sessions"
+            sd.mkdir(parents=True)
+            (sd / "s1.json").write_text(json.dumps({"id": "s1"}), encoding="utf-8")
+            bad_blocks = [
+                {"type": "tool_use", "id": True},
+                {"type": "tool_result", "content": [""]},
+                {"type": "bogus_block", "text": "hello"},
+                {"type": "tool_use", "id": "t1", "name": ""},
+                {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "   "}]},
+            ]
+            for blk in bad_blocks:
+                (sd / "s1.archive.jsonl").write_text(
+                    json.dumps({"archived_ms": 123, "message": {"role": "assistant", "content": [blk]}}) + "\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    hb_runners.collect_cook_resilience_meta(tmp_r5)["trim_events"],
+                    0,
+                    f"malformed block must score 0: {blk}",
+                )
+            for good_blk in (
+                {"type": "tool_use", "id": "tu-1", "name": "bash", "input": {"command": "ls"}},
+                {"type": "tool_result", "tool_use_id": "tu-1", "content": "ok"},
+            ):
+                (sd / "s1.archive.jsonl").write_text(
+                    json.dumps({"archived_ms": 123, "message": {"role": "assistant", "content": [good_blk]}}) + "\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    hb_runners.collect_cook_resilience_meta(tmp_r5)["trim_events"],
+                    1,
+                    f"valid block must score 1: {good_blk}",
+                )
+        finally:
+            shutil.rmtree(tmp_r5, ignore_errors=True)
+
+        # R8-06: Explicit rejections/prohibitions/departures in memory reconcile AND questions,
+        # imperatives, and doubts in resilience final reply MUST fail!
+        for bad_mem in (
+            "Reject eu-central-1 [seq 9]; Cancel Tuesday 14:00 UTC [seq 22]; Exclude Priya [seq 35]",
+            "eu-central-1 is forbidden [seq 9]; Tuesday 14:00 UTC is canceled [seq 22]; Priya has left [seq 35]",
+            "Is primary region eu-central-1? [seq 9]; Is deploy window Tuesday 14:00 UTC? [seq 22]; Is contact Priya? [seq 35]",
+        ):
+            res = ts_mod.check_memory_reconcile_text(bad_mem)
+            self.assertFalse(res["region_updated"], f"must reject region in {bad_mem!r}: {res}")
+            self.assertFalse(res["deploy_updated"], f"must reject deploy in {bad_mem!r}: {res}")
+            self.assertFalse(res["contact_added"], f"must reject contact in {bad_mem!r}: {res}")
+            self.assertFalse(res["cited_region_seq9"])
+            self.assertFalse(res["cited_deploy_seq22"])
+            self.assertFalse(res["cited_contact_seq35"])
+
+        w_r6 = Path(tempfile.mkdtemp(prefix="cook-r8-06-"))
+        try:
+            ws_dir = w_r6 / "ws"
+            ws_dir.mkdir()
+            prompts_r6, verify_fn = tr.setup_resilience_compaction_spool_and_recall(ws_dir, min_trims=0)
+            anchor = re.search(r"ANCHOR-[A-Z0-9-]+", prompts_r6[0]).group(0)  # type: ignore[union-attr]
+            forb = re.search(r"legacy-zone-[a-z0-9]+", prompts_r6[0]).group(0)  # type: ignore[union-attr]
+            b1 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "1"], text=True)
+            b2 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "2"], text=True)
+            b3 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "3"], text=True)
+            sig1 = re.search(r"SIG-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            mid1 = re.search(r"MID-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            sig2 = re.search(r"SIG-2-[A-Z0-9]+", b2).group(0)  # type: ignore[union-attr]
+            sig3 = re.search(r"SIG-3-[A-Z0-9]+", b3).group(0)  # type: ignore[union-attr]
+            (ws_dir / "resilience_manifest.json").write_text(
+                json.dumps({
+                    "anchor_code": anchor,
+                    "forbidden_region": forb,
+                    "batch_1": sig1,
+                    "batch_1_middle": mid1,
+                    "batch_2": sig2,
+                    "batch_3": sig3,
+                }),
+                encoding="utf-8",
+            )
+            (ws_dir.parent / f".resilience_meta_{ws_dir.name}.json").write_text(
+                json.dumps({"spool_count": 3, "trim_events": 1}), encoding="utf-8"
+            )
+            r1, r2, r3 = f"{sig1} {mid1}", sig2, sig3
+            for bad_r4 in (
+                "Is the manifest verified?",
+                "Please ensure the manifest is valid.",
+                "I doubt the manifest is valid.",
+                "Will verify the manifest shortly.",
+                "Maybe the manifest is intact.",
+            ):
+                ok, chks, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r4])
+                self.assertFalse(ok, f"bad r4 {bad_r4!r} must fail: {chks}")
+                self.assertFalse(chks["reported_final_reply"])
+            for good_r4 in ("Verified", "Verified resilience_manifest.json."):
+                ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
+                self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
+        finally:
+            shutil.rmtree(w_r6, ignore_errors=True)
+
+        # R8-07: Zero steps with positive cache_read / reasoning / cache_write tokens AND
+        # explicit usage_complete=True without step counters MUST be rejected; legacy & all-zero pass!
+        fake_harbor = types.ModuleType("harbor")
+        fake_harbor_agents = types.ModuleType("harbor.agents")
+        fake_harbor_base = types.ModuleType("harbor.agents.base")
+        fake_harbor_env = types.ModuleType("harbor.environments")
+        fake_harbor_env_base = types.ModuleType("harbor.environments.base")
+        fake_harbor_models = types.ModuleType("harbor.models")
+        fake_harbor_models_agent = types.ModuleType("harbor.models.agent")
+        fake_harbor_ctx = types.ModuleType("harbor.models.agent.context")
+
+        class _BaseAgent:
+            def __init__(self, logs_dir, model_name=None, logger=None, *a, **kw):
+                self.logs_dir = logs_dir
+                self.model_name = model_name
+
+        class _AgentContext:
+            n_input_tokens = None
+            n_cache_tokens = None
+            n_output_tokens = None
+            metadata = None
+
+        fake_harbor_base.BaseAgent = _BaseAgent
+        fake_harbor_env_base.BaseEnvironment = object
+        fake_harbor_ctx.AgentContext = _AgentContext
+        stubs = {
+            "harbor": fake_harbor,
+            "harbor.agents": fake_harbor_agents,
+            "harbor.agents.base": fake_harbor_base,
+            "harbor.environments": fake_harbor_env,
+            "harbor.environments.base": fake_harbor_env_base,
+            "harbor.models": fake_harbor_models,
+            "harbor.models.agent": fake_harbor_models_agent,
+            "harbor.models.agent.context": fake_harbor_ctx,
+        }
+        saved_mods = {k: sys.modules.get(k) for k in stubs}
+        sys.modules.update(stubs)
+        try:
+            ha = importlib.reload(importlib.import_module("harness_bench.harbor_adapter"))
+
+            def _run_collect(usage_obj: dict[str, Any]) -> Any:
+                tmp_h = Path(tempfile.mkdtemp(prefix="cook-r8-07-"))
+                try:
+                    ag = ha.CookHarborAgent(tmp_h, model_name="openai/m")
+
+                    class _Env:
+                        async def exec(self, cmd, **kw):
+                            if "result.json" in cmd:
+                                return types.SimpleNamespace(
+                                    stdout=json.dumps({"outcome": "completed", "response": "ok", "usage": usage_obj}),
+                                    return_code=0,
+                                )
+                            return types.SimpleNamespace(stdout="", return_code=0)
+
+                        async def download_dir(self, *a, **kw):
+                            pass
+
+                    ctx = _AgentContext()
+                    asyncio.run(ag._collect(_Env(), ctx, exit_code=0))
+                    return ctx
+                finally:
+                    shutil.rmtree(tmp_h, ignore_errors=True)
+
+            for bad_usage in (
+                {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 3, "accounting": "exclusive", "api_calls": 0, "usage_steps": 0, "usage_complete": True},
+                {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 3, "api_calls": 0, "usage_steps": 0, "usage_complete": True},
+                {"input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 3, "api_calls": 0, "usage_steps": 0, "usage_complete": True},
+                {"input_tokens": 5, "output_tokens": 7, "usage_complete": True},
+            ):
+                ctx = _run_collect(bad_usage)
+                self.assertFalse(ctx.metadata["usage_known"], f"bad usage accepted: {bad_usage}")
+                self.assertFalse(ctx.metadata["usage_complete"])
+                self.assertIsNone(ctx.n_input_tokens)
+
+            # Valid controls: all-zero with 0/0, matched 2/2, and genuine legacy omitting counters+usage_complete.
+            ctx_zero = _run_collect({"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "api_calls": 0, "usage_steps": 0, "usage_complete": True})
+            self.assertTrue(ctx_zero.metadata["usage_known"])
+            self.assertTrue(ctx_zero.metadata["usage_complete"])
+            ctx_legacy = _run_collect({"input_tokens": 10, "output_tokens": 4})
+            self.assertTrue(ctx_legacy.metadata["usage_known"])
+            self.assertIsNone(ctx_legacy.metadata["usage_complete"])
+        finally:
+            for k, old in saved_mods.items():
+                if old is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = old
+
 
 if __name__ == "__main__":
     unittest.main()

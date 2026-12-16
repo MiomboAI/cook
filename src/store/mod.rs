@@ -23,10 +23,11 @@ pub use self::plugins::{
     discover_plugins, discover_tool_plugins, find_plugin, find_tool_plugin, PluginInfo, PluginKind,
 };
 pub use self::spools::{
-    events_semantically_equal, CompleteOutcome, EventLog, FileIdentity, InboxSpool, LogDirection,
-    MemoryRecord, NewMemoryEntry, OutboxSpool, RevalidateOutcome, SpooledEvent, ThreadRecord,
-    ThreadStore, TimerEntry, TimerStore, EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS,
-    MAX_TIMER_DELAY_SECS, MAX_TIMER_PROMPT_CHARS,
+    event_payload_hash, event_payload_hash_v1, events_semantically_equal, payload_hash_matches,
+    CompleteOutcome, EventLog, FileIdentity, InboxSpool, LogDirection, MemoryRecord,
+    NewMemoryEntry, OutboxSpool, RevalidateOutcome, SpooledEvent, ThreadRecord, ThreadStore,
+    TimerEntry, TimerStore, EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS, MAX_TIMER_DELAY_SECS,
+    MAX_TIMER_PROMPT_CHARS,
 };
 
 use crate::error::{Error, Result};
@@ -620,6 +621,15 @@ impl Layout {
     #[must_use]
     pub fn prepared_dir(&self) -> PathBuf {
         self.root.join("state").join("prepared")
+    }
+
+    /// Durable promotion occurrence payload binding (`state/prepared/promote-<hash>.expected.json`),
+    /// persisted by `cook boot` before clearing `pending_verify` so competing filenames carrying
+    /// the same occurrence ID cannot preempt the genuine continuation payload.
+    #[must_use]
+    pub fn promote_binding_path(&self, occ_key: &str) -> PathBuf {
+        self.prepared_dir()
+            .join(format!("promote-{}.expected.json", fnv1a_hex(occ_key)))
     }
 
     /// Last promotion metadata (`state/last-promote.json`).

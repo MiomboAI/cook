@@ -4371,3 +4371,542 @@ fn astra_r7_01_02_03_04_07_uncertain_tombstone_safe_quarantine_and_queue_revalid
         let _ = fs::remove_dir_all(layout.root());
     }
 }
+
+#[test]
+fn r8_steer_receipt_root_receipt_promotion_binding_and_upgrade_transition() {
+    use cook::engine::{TurnInterrupt, TurnOutcome};
+    use cook::store::{
+        event_payload_hash, event_payload_hash_v1, fnv1a_hex, write_json_atomic, PromoteMeta,
+    };
+
+    // Subcase 1 (R8-01): Successfully applied live steer B persists a payload-bound consumed
+    // receipt so (a) twin B files during A, (b) delayed redelivery of B after A drains, and
+    // (c) delayed redelivery of B after restart NEVER execute B standalone!
+    {
+        struct SteerObserveEngine {
+            root_calls: Arc<AtomicUsize>,
+            steer_seen: Arc<AtomicUsize>,
+            prompts: Arc<Mutex<Vec<String>>>,
+            step1_started: Arc<AtomicBool>,
+            release_a: Arc<AtomicBool>,
+        }
+        impl Engine for SteerObserveEngine {
+            fn info(&self) -> Value {
+                serde_json::json!({"name": "steer-observe"})
+            }
+            fn supports_steer(&self) -> bool {
+                true
+            }
+            fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+                let n = self.root_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                self.prompts.lock().unwrap().push(req.prompt.to_string());
+                let mut applied = 0usize;
+                if n == 1 {
+                    self.step1_started.store(true, Ordering::SeqCst);
+                    let dl = Instant::now() + Duration::from_secs(4);
+                    while !self.release_a.load(Ordering::SeqCst) && Instant::now() < dl {
+                        if let Some(cb) = req.poll_interrupt {
+                            if let Some(TurnInterrupt::Steer(_)) = cb(InterruptMask::CancelOrSteer)
+                            {
+                                self.steer_seen.fetch_add(1, Ordering::SeqCst);
+                                applied += 1;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    if let Some(cb) = req.poll_interrupt {
+                        while let Some(TurnInterrupt::Steer(_)) = cb(InterruptMask::CancelOrSteer) {
+                            self.steer_seen.fetch_add(1, Ordering::SeqCst);
+                            applied += 1;
+                        }
+                    }
+                }
+                Ok(TurnResult {
+                    response: format!("OK_{n}"),
+                    session_id: Some("sid-r8-steer".into()),
+                    served_model: Some("mock-r8".into()),
+                    usage: None,
+                    outcome: TurnOutcome::Completed,
+                    applied_steers: Some(applied),
+                })
+            }
+        }
+
+        let layout = temp_layout("r8-01-steer");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R8_1").expect("addr");
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let ev_a = Event {
+            id: "ev-r8-a".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: Some("U_OWNER".into()),
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "ROOT_A".into(),
+            ts_ms: 1_000,
+        };
+        let ev_b = Event {
+            id: "ev-r8-b".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: Some("U_OWNER".into()),
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "STEER_B".into(),
+            ts_ms: 1_005,
+        };
+        inbox.push(&ev_a).expect("push A");
+
+        let root_calls = Arc::new(AtomicUsize::new(0));
+        let steer_seen = Arc::new(AtomicUsize::new(0));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let step1_started = Arc::new(AtomicBool::new(false));
+        let release_a = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SteerObserveEngine {
+                root_calls: Arc::clone(&root_calls),
+                steer_seen: Arc::clone(&steer_seen),
+                prompts: Arc::clone(&prompts),
+                step1_started: Arc::clone(&step1_started),
+                release_a: Arc::clone(&release_a),
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let dl = Instant::now() + Duration::from_secs(4);
+        while !step1_started.load(Ordering::SeqCst) && Instant::now() < dl {
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Submit TWO twin copies of B during A.
+        inbox.push(&ev_b).expect("push B copy 1");
+        inbox.push(&ev_b).expect("push B copy 2");
+        let dl_s = Instant::now() + Duration::from_secs(4);
+        while steer_seen.load(Ordering::SeqCst) < 1 && Instant::now() < dl_s {
+            thread::sleep(Duration::from_millis(10));
+        }
+        release_a.store(true, Ordering::SeqCst);
+        let outs = wait_outbox(&layout, "sim", 1, Duration::from_secs(4));
+        assert_eq!(outs[0].text, "OK_1");
+        // Wait for twin B2 to retire silently, then redeliver B with a fresh timestamp in-process!
+        let dl_drain = Instant::now() + Duration::from_secs(4);
+        while inbox.count() > 0 && Instant::now() < dl_drain {
+            thread::sleep(Duration::from_millis(15));
+        }
+        let mut ev_b_later = ev_b.clone();
+        ev_b_later.ts_ms = 2_000;
+        inbox.push(&ev_b_later).expect("push delayed B");
+        let dl_drain2 = Instant::now() + Duration::from_secs(4);
+        while inbox.count() > 0 && Instant::now() < dl_drain2 {
+            thread::sleep(Duration::from_millis(15));
+        }
+        thread::sleep(Duration::from_millis(120));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        assert_eq!(
+            root_calls.load(Ordering::SeqCst),
+            1,
+            "B must never run standalone"
+        );
+        assert_eq!(
+            steer_seen.load(Ordering::SeqCst),
+            1,
+            "B must steer exactly once"
+        );
+
+        // Now restart kernel and redeliver B again -> STILL 0 standalone runs!
+        let mut ev_b_restart = ev_b.clone();
+        ev_b_restart.ts_ms = 3_000;
+        inbox.push(&ev_b_restart).expect("push B after restart");
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SteerObserveEngine {
+                root_calls: Arc::clone(&root_calls),
+                steer_seen: Arc::clone(&steer_seen),
+                prompts: Arc::clone(&prompts),
+                step1_started: Arc::clone(&step1_started),
+                release_a: Arc::clone(&release_a),
+            });
+            let stop2 = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, engine, stop2))
+        };
+        wait_ready(&layout);
+        let dl_drain3 = Instant::now() + Duration::from_secs(4);
+        while inbox.count() > 0 && Instant::now() < dl_drain3 {
+            thread::sleep(Duration::from_millis(15));
+        }
+        thread::sleep(Duration::from_millis(120));
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+        assert_eq!(
+            root_calls.load(Ordering::SeqCst),
+            1,
+            "restarted kernel must not replay already-applied steer B"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 2 (R8-02): Root reply delivered to sink while receipt path is obstructed by a
+    // directory MUST retain `.inflight` across shutdown so removing the obstruction + restart +
+    // redelivery holds A in `.uncertain/` instead of replaying (1 total model call).
+    {
+        struct GateReplyEngine {
+            calls: Arc<AtomicUsize>,
+            started: Arc<AtomicBool>,
+            release: Arc<AtomicBool>,
+        }
+        impl Engine for GateReplyEngine {
+            fn info(&self) -> Value {
+                serde_json::json!({"name": "gate-reply"})
+            }
+            fn run_turn(&self, _req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                self.started.store(true, Ordering::SeqCst);
+                let dl = Instant::now() + Duration::from_secs(4);
+                while !self.release.load(Ordering::SeqCst) && Instant::now() < dl {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Ok(TurnResult {
+                    response: format!("OK_{n}"),
+                    session_id: Some("sid-r8-2".into()),
+                    served_model: Some("mock-r8".into()),
+                    usage: None,
+                    outcome: TurnOutcome::Completed,
+                    applied_steers: None,
+                })
+            }
+        }
+
+        let layout = temp_layout("r8-02-receipt-dir");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R8_2").expect("addr");
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let ev_a = Event {
+            id: "ev-r8-root".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: None,
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "ROOT_EFFECT".into(),
+            ts_ms: 1_000,
+        };
+        let scope = fnv1a_hex("sim:dm:D_R8_2|msg|ev-r8-root");
+        let receipt_path = layout.prepared_dir().join(format!("{scope}.json"));
+        let inflight_path = layout.prepared_dir().join(format!("{scope}.inflight"));
+        inbox.push(&ev_a).expect("push A");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(GateReplyEngine {
+                calls: Arc::clone(&calls),
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let dl = Instant::now() + Duration::from_secs(4);
+        while !started.load(Ordering::SeqCst) && Instant::now() < dl {
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Obstruct receipt path with a directory mid-turn, then let A deliver OK_1.
+        fs::create_dir(&receipt_path).expect("obstruct receipt path with dir");
+        release.store(true, Ordering::SeqCst);
+        let outs = wait_outbox(&layout, "sim", 1, Duration::from_secs(4));
+        assert_eq!(outs[0].text, "OK_1");
+        let dl_done = Instant::now() + Duration::from_secs(4);
+        while inbox.count() > 0 && Instant::now() < dl_done {
+            thread::sleep(Duration::from_millis(15));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert!(
+            inflight_path.is_file(),
+            ".inflight claim MUST remain on disk when published receipt could not be persisted"
+        );
+
+        // Remove empty directory obstruction, restart kernel, and redeliver identical A!
+        fs::remove_dir(&receipt_path).expect("remove dir obstruction");
+        inbox.push(&ev_a).expect("redeliver A after restart");
+        let release2 = Arc::new(AtomicBool::new(true));
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(GateReplyEngine {
+                calls: Arc::clone(&calls),
+                started: Arc::new(AtomicBool::new(false)),
+                release: release2,
+            });
+            let stop2 = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, engine, stop2))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl_u = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl_u {
+            if fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0) >= 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "redelivered root after receipt write failure + restart MUST NOT replay"
+        );
+        assert!(fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0) >= 1);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 3 (R8-03): Competing alternate-filename `B.json` (`WRONG_CONTENT`) queued behind
+    // busy turn A ahead of genuine `key-<occ>.json` (`RIGHT_NOTE_R8`) MUST be quarantined without
+    // blocking the genuine continuation once `promote-<hash>.expected.json` is persisted.
+    {
+        struct BusyGateEngine {
+            calls: Arc<AtomicUsize>,
+            prompts: Arc<Mutex<Vec<String>>>,
+            started: Arc<AtomicBool>,
+            release: Arc<AtomicBool>,
+        }
+        impl Engine for BusyGateEngine {
+            fn info(&self) -> Value {
+                serde_json::json!({"name": "busy-gate"})
+            }
+            fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                self.prompts.lock().unwrap().push(req.prompt.to_string());
+                if n == 1 {
+                    self.started.store(true, Ordering::SeqCst);
+                    let dl = Instant::now() + Duration::from_secs(4);
+                    while !self.release.load(Ordering::SeqCst) && Instant::now() < dl {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                Ok(TurnResult {
+                    response: format!("DONE_{n}"),
+                    session_id: Some("sid-r8-3".into()),
+                    served_model: Some("mock-r8".into()),
+                    usage: None,
+                    outcome: TurnOutcome::Completed,
+                    applied_steers: None,
+                })
+            }
+        }
+
+        let layout = temp_layout("r8-03-alt-filename");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::system("boot");
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let occ = "prom-r8-alt-occ".to_string();
+        let meta = PromoteMeta {
+            promoted_ms: now_ms(),
+            release_path: "/nonexistent/rel".into(),
+            notify_addr: addr.clone(),
+            pending_verify: true,
+            continuation_note: Some("RIGHT_NOTE_R8".into()),
+            occurrence_id: Some(occ.clone()),
+        };
+        write_json_atomic(&layout.promote_meta_path(), &meta).expect("write promote meta");
+
+        let ev_a = Event::signal("ev-r8-a", addr.clone(), "owner", "FIRST_TURN_A", 100);
+        let ev_wrong = Event::signal(occ.clone(), addr.clone(), "promote", "WRONG_CONTENT", 123);
+        inbox.push(&ev_a).expect("push A");
+        // Write conflicting copy at an alternate filename (distinct from `key-<occ>.json`)!
+        inbox
+            .push(&ev_wrong)
+            .expect("push conflicting alt filename");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(BusyGateEngine {
+                calls: Arc::clone(&calls),
+                prompts: Arc::clone(&prompts),
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let dl = Instant::now() + Duration::from_secs(4);
+        while !started.load(Ordering::SeqCst) && Instant::now() < dl {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(120));
+
+        // Boot writes genuine key, persists promote binding, and clears pending_verify while
+        // the competing alternate filename stays untouched ahead in the queue.
+        let right_text = meta.expected_continuation_text().expect("expected text");
+        let ev_right = Event::signal(occ.clone(), addr.clone(), "promote", right_text, 200);
+        inbox
+            .push_with_key(&occ, &ev_right)
+            .expect("write genuine key");
+        write_json_atomic(
+            &layout.promote_binding_path(&occ),
+            &serde_json::json!({
+                "occurrence_id": occ,
+                "addr": addr.as_str(),
+                "payload_hash": event_payload_hash(&ev_right),
+                "ts_ms": now_ms(),
+            }),
+        )
+        .expect("write promotion binding");
+        let mut verified = meta.clone();
+        verified.pending_verify = false;
+        verified.continuation_note = None;
+        write_json_atomic(&layout.promote_meta_path(), &verified).expect("retire promote");
+        release.store(true, Ordering::SeqCst);
+
+        let dl2 = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < dl2 && (calls.load(Ordering::SeqCst) < 2 || inbox.count() > 0) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(150));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        let seen = prompts.lock().unwrap().clone();
+        assert_eq!(
+            seen.len(),
+            2,
+            "expected A + genuine continuation only: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|p| p.contains("WRONG_CONTENT")),
+            "WRONG_CONTENT leaked: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|p| p.contains("RIGHT_NOTE_R8")),
+            "RIGHT_NOTE_R8 missing: {seen:?}"
+        );
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        assert!(
+            fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0) >= 1,
+            "conflicting alternate filename must be quarantined in .uncertain/"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 4 (R8-08): Intact Round 7 legacy 6-field `event_payload_hash_v1` pending receipt
+    // delivers cleanly across upgrade with 0 model calls and upgrades to canonical v2 hash,
+    // while tampered text against a v1 hash still quarantines!
+    {
+        let layout = temp_layout("r8-08-v1-upgrade");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R8_8").expect("addr");
+        let ev = Event {
+            id: "ev-r8-legacy".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: Some("U_1".into()),
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "INTACT_PRE_UPGRADE".into(),
+            ts_ms: 1_000,
+        };
+        let scope = fnv1a_hex("sim:dm:D_R8_8|msg|ev-r8-legacy");
+        let prep_path = layout.prepared_dir().join(format!("{scope}.json"));
+        let v1_hash = event_payload_hash_v1(&ev);
+        let v2_hash = event_payload_hash(&ev);
+        assert_ne!(v1_hash, v2_hash);
+        let pending_r7 = serde_json::json!({
+            "addr": "sim:dm:D_R8_8",
+            "event_id": "ev-r8-legacy",
+            "payload_hash": v1_hash,
+            "state": "pending",
+            "delivery_attempts": 1,
+            "next_retry_ms": 0,
+            "updated_ms": 1000,
+            "outbound": {
+                "id": "out-r7-1",
+                "addr": "sim:dm:D_R8_8",
+                "text": "OK_FROM_R7",
+                "ts_ms": 1000,
+                "in_reply_to": "ev-r8-legacy"
+            }
+        });
+        write_json_atomic(&prep_path, &pending_r7).expect("write v1 pending receipt");
+        InboxSpool::new(layout.inbox_dir())
+            .push(&ev)
+            .expect("push intact event");
+
+        struct FailIfCalledEngine(Arc<AtomicUsize>);
+        impl Engine for FailIfCalledEngine {
+            fn info(&self) -> Value {
+                serde_json::json!({"name": "no-call"})
+            }
+            fn run_turn(&self, _req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(TurnResult {
+                    response: "UNEXPECTED".into(),
+                    session_id: None,
+                    served_model: None,
+                    usage: None,
+                    outcome: TurnOutcome::Completed,
+                    applied_steers: None,
+                })
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(FailIfCalledEngine(Arc::clone(&calls)));
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let outs = wait_outbox(&layout, "sim", 1, Duration::from_secs(4));
+        assert_eq!(outs[0].text, "OK_FROM_R7");
+        let dl = Instant::now() + Duration::from_secs(4);
+        while InboxSpool::new(layout.inbox_dir()).count() > 0 && Instant::now() < dl {
+            thread::sleep(Duration::from_millis(15));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "intact v1 pending receipt must not re-run model"
+        );
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(&prep_path).expect("read")).expect("json");
+        assert_eq!(saved["state"], "published");
+        assert_eq!(
+            saved["payload_hash"], v2_hash,
+            "published receipt must upgrade to v2 payload_hash"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}

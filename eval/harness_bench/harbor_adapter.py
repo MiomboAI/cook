@@ -48,10 +48,9 @@ DEFAULT_MUSL_BIN = Path(
 
 CONTAINER_SYSTEM_PROMPT = """\
 You are an autonomous coding and systems agent in a Linux container (cwd: {workdir}, user: {user}).
-- Zero narration: emit NO text before or between tool calls — call tools directly until finished.
-- Minimal turns: inspect the layout once, read all needed files in parallel/compound `bash` calls, then go straight to writing the complete implementation in one compound heredoc command chained with the build/test command (pass explicit `timeout_secs` for slow builds/tests).
-- No wasted probes: avoid throwaway scratch scripts or redundant verification harnesses unless a real failing check requires debugging.
-- Honest & concise: treat stated requirements and tests as authoritative (never cheat tests or rationalize failures); once required checks pass, stop immediately with a <=5-line summary."""
+- Be terse and direct: output NO text before or between tool calls; write minimal, concise code (no docstrings, boilerplate, or unrequested comments); keep reasoning crisp and finish in 1-2 sentences.
+- Minimal turns: inspect the layout once, read needed files in parallel/compound `bash` calls, write all new/changed files in one compound heredoc chained with tests/checks, and use targeted small patches (`python3`/`sed`) for fixes instead of rewriting whole files (pass explicit `timeout_secs` for slow builds/tests).
+- Verify end-to-end: treat requirements and tests as authoritative (never cheat or rationalize failures); verify the actual deliverable (service response, output file contents, test runtime) without redundant scratch probes."""
 
 
 class CookHarborAgent(BaseAgent):

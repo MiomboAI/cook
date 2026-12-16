@@ -41,9 +41,10 @@ const DELIVERY_RETRY_MAX_MS: u64 = 1_500;
 const PUBLISHED_RECEIPT_TTL_MS: u64 = 600_000;
 const MAX_PUBLISHED_RECEIPTS: usize = 256;
 /// Retention window for durable per-scope consumption records (`state/prepared/consumed.jsonl`)
-/// and promotion occurrence bindings, decoupled from the 256-file full-reply cache (R9-01).
+/// and promotion occurrence bindings, decoupled from the 256-file full-reply cache (R9-01/R10-03).
+/// Unexpired records are NEVER evicted by count; periodic compaction strips strictly expired rows.
 const CONSUMED_LEDGER_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
-const MAX_CONSUMED_LEDGER_ENTRIES: usize = 65_536;
+const CONSUMED_LEDGER_COMPACT_EVERY: usize = 4_096;
 const MAX_CONTINUITY_RECORDS: usize = 10;
 const MAX_CONTINUITY_RECORD_CHARS: usize = 1_600;
 const MAX_CONTINUITY_TOTAL_CHARS: usize = 8_000;
@@ -58,6 +59,13 @@ struct ConsumedScopeRecord {
     event_id: String,
     payload_hash: String,
     ts_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct ConsumedLedgerState {
+    loaded: bool,
+    entries: HashMap<String, ConsumedScopeRecord>,
+    appends_since_compact: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -185,7 +193,7 @@ pub(super) struct KernelCore {
     last_failure_notice: Mutex<HashMap<Address, (String, Instant)>>,
     pending_prepared_mem: Mutex<HashMap<String, PreparedDelivery>>,
     unpersisted_published: Mutex<HashMap<String, (Event, PreparedDelivery, u64)>>,
-    consumed_scopes: Mutex<HashMap<String, ConsumedScopeRecord>>,
+    consumed_scopes: Mutex<ConsumedLedgerState>,
     drained: Condvar,
     current_exe: String,
     path_with_shim: String,
@@ -207,8 +215,20 @@ impl KernelCore {
         path_with_shim: String,
         max_concurrent: usize,
     ) -> Arc<Self> {
-        let initial_consumed = Self::load_consumed_ledger(&layout);
-        Arc::new(Self {
+        let initial_consumed = match Self::load_consumed_ledger(&layout) {
+            Ok(entries) => ConsumedLedgerState {
+                loaded: true,
+                entries,
+                appends_since_compact: 0,
+            },
+            Err(err) => {
+                eprintln!(
+                    "kernel: consumed ledger unreadable at startup (holding affected admissions until repaired): {err}"
+                );
+                ConsumedLedgerState::default()
+            }
+        };
+        let core = Arc::new(Self {
             layout,
             engine,
             fallback_engine,
@@ -237,7 +257,9 @@ impl KernelCore {
             current_exe,
             path_with_shim,
             max_concurrent: max_concurrent.max(1),
-        })
+        });
+        core.migrate_existing_published_receipts();
+        core
     }
 
     pub(super) fn current_exe(&self) -> &str {
@@ -1617,55 +1639,82 @@ impl KernelCore {
         }
     }
 
-    fn load_consumed_ledger(layout: &Layout) -> HashMap<String, ConsumedScopeRecord> {
-        let mut map = HashMap::new();
-        if verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false).is_err() {
-            return map;
-        }
+    fn load_consumed_ledger(
+        layout: &Layout,
+    ) -> crate::error::Result<HashMap<String, ConsumedScopeRecord>> {
+        verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false)?;
         let path = layout.consumed_ledger_path();
-        let Ok(Some(raw)) = read_regular_file_nofollow(&path) else {
-            return map;
+        let Some(raw) = read_regular_file_nofollow(&path)? else {
+            return Ok(HashMap::new());
         };
         let cutoff = now_ms().saturating_sub(CONSUMED_LEDGER_TTL_MS);
-        for line in raw.lines() {
+        let mut map = HashMap::new();
+        for (idx, line) in raw.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            if let Ok(rec) = serde_json::from_str::<ConsumedScopeRecord>(trimmed) {
-                if rec.ts_ms >= cutoff {
-                    map.insert(rec.scope.clone(), rec);
-                }
+            let rec: ConsumedScopeRecord = serde_json::from_str(trimmed).map_err(|e| {
+                Error::json(
+                    format!(
+                        "parsing consumed ledger {} line {}",
+                        path.display(),
+                        idx + 1
+                    ),
+                    e,
+                )
+            })?;
+            if rec.ts_ms >= cutoff {
+                map.insert(rec.scope.clone(), rec);
             }
         }
-        map
+        Ok(map)
     }
 
-    fn lookup_consumed_ledger(&self, event: &Event) -> PreparedLookup {
+    fn ensure_consumed_ledger_loaded_locked(
+        &self,
+        guard: &mut ConsumedLedgerState,
+    ) -> crate::error::Result<()> {
+        verify_owned_dir_no_symlink(self.layout.root(), &self.layout.prepared_dir(), false)?;
         let path = self.layout.consumed_ledger_path();
         match fs::symlink_metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                return PreparedLookup::StorageUnavailable(format!(
-                    "inspecting {}: {err}",
-                    path.display()
+                return Err(Error::io(
+                    format!("inspecting consumed ledger {}", path.display()),
+                    err,
                 ));
             }
             Ok(meta) if !meta.file_type().is_file() => {
-                return PreparedLookup::StorageUnavailable(format!(
+                return Err(Error::invalid_input(format!(
                     "consumed ledger {} must be a regular file",
                     path.display()
-                ));
+                )));
             }
             Ok(_) => {}
         }
+        if !guard.loaded {
+            let disk_entries = Self::load_consumed_ledger(&self.layout)?;
+            for (scope, rec) in disk_entries {
+                guard.entries.entry(scope).or_insert(rec);
+            }
+            guard.loaded = true;
+        }
+        Ok(())
+    }
+
+    fn lookup_consumed_ledger(&self, event: &Event) -> PreparedLookup {
         let key = Self::prepared_scope_key(event);
-        let rec_opt = self
-            .consumed_scopes
-            .lock()
-            .expect("consumed scopes lock poisoned")
-            .get(&key)
-            .cloned();
+        let rec_opt = {
+            let mut guard = self
+                .consumed_scopes
+                .lock()
+                .expect("consumed scopes lock poisoned");
+            if let Err(err) = self.ensure_consumed_ledger_loaded_locked(&mut guard) {
+                return PreparedLookup::StorageUnavailable(err.to_string());
+            }
+            guard.entries.get(&key).cloned()
+        };
         let Some(rec) = rec_opt else {
             return PreparedLookup::Missing;
         };
@@ -1713,37 +1762,27 @@ impl KernelCore {
         }
     }
 
-    fn append_consumed_ledger(
-        &self,
-        event: &Event,
-        payload_hash: String,
-        ts_ms: u64,
-    ) -> crate::error::Result<()> {
-        verify_owned_dir_no_symlink(self.layout.root(), &self.layout.prepared_dir(), false)?;
-        let path = self.layout.consumed_ledger_path();
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            if !meta.file_type().is_file() {
-                return Err(Error::invalid_input(format!(
-                    "consumed ledger {} must be a regular file",
-                    path.display()
-                )));
-            }
-        }
-        let rec = ConsumedScopeRecord {
-            scope: Self::prepared_scope_key(event),
-            addr: event.addr.clone(),
-            event_id: event.id.clone(),
-            payload_hash,
-            ts_ms,
-        };
-        let mut line = serde_json::to_string(&rec)
-            .map_err(|e| Error::json("serializing consumed scope record", e))?;
-        line.push('\n');
-
+    fn append_consumed_record(&self, rec: ConsumedScopeRecord) -> crate::error::Result<()> {
         let mut guard = self
             .consumed_scopes
             .lock()
             .expect("consumed scopes lock poisoned");
+        self.ensure_consumed_ledger_loaded_locked(&mut guard)?;
+        if let Some(existing) = guard.entries.get(&rec.scope) {
+            if existing.addr == rec.addr
+                && existing.event_id == rec.event_id
+                && existing.payload_hash == rec.payload_hash
+                && existing.ts_ms >= rec.ts_ms
+            {
+                return Ok(());
+            }
+        }
+
+        let path = self.layout.consumed_ledger_path();
+        let mut line = serde_json::to_string(&rec)
+            .map_err(|e| Error::json("serializing consumed scope record", e))?;
+        line.push('\n');
+
         let mut opts = OpenOptions::new();
         opts.create(true).append(true);
         #[cfg(unix)]
@@ -1760,29 +1799,103 @@ impl KernelCore {
             .map_err(|e| Error::io(format!("syncing consumed ledger {}", path.display()), e))?;
         drop(fh);
 
-        guard.insert(rec.scope.clone(), rec);
-        if guard.len() > MAX_CONSUMED_LEDGER_ENTRIES {
+        guard.entries.insert(rec.scope.clone(), rec);
+        guard.appends_since_compact = guard.appends_since_compact.saturating_add(1);
+        // Periodic compaction strips ONLY strictly expired records (> CONSUMED_LEDGER_TTL_MS);
+        // unexpired consumption records are NEVER evicted by count (R10-03).
+        if guard.appends_since_compact >= CONSUMED_LEDGER_COMPACT_EVERY {
+            guard.appends_since_compact = 0;
             let cutoff = now_ms().saturating_sub(CONSUMED_LEDGER_TTL_MS);
-            guard.retain(|_, v| v.ts_ms >= cutoff);
-            if guard.len() > MAX_CONSUMED_LEDGER_ENTRIES {
-                let mut entries: Vec<(u64, String)> =
-                    guard.iter().map(|(k, v)| (v.ts_ms, k.clone())).collect();
-                entries.sort_by_key(|(ts, _)| *ts);
-                let excess = guard.len() - MAX_CONSUMED_LEDGER_ENTRIES;
-                for (_, k) in entries.into_iter().take(excess) {
-                    guard.remove(&k);
+            let before = guard.entries.len();
+            guard.entries.retain(|_, v| v.ts_ms >= cutoff);
+            if guard.entries.len() < before {
+                let mut compact = String::new();
+                for v in guard.entries.values() {
+                    if let Ok(s) = serde_json::to_string(v) {
+                        compact.push_str(&s);
+                        compact.push('\n');
+                    }
                 }
+                let _ = write_private_atomic(&path, compact.as_bytes());
             }
-            let mut compact = String::new();
-            for v in guard.values() {
-                if let Ok(s) = serde_json::to_string(v) {
-                    compact.push_str(&s);
-                    compact.push('\n');
-                }
-            }
-            let _ = write_private_atomic(&path, compact.as_bytes());
         }
         Ok(())
+    }
+
+    fn append_consumed_ledger(
+        &self,
+        event: &Event,
+        payload_hash: String,
+        ts_ms: u64,
+    ) -> crate::error::Result<()> {
+        self.append_consumed_record(ConsumedScopeRecord {
+            scope: Self::prepared_scope_key(event),
+            addr: event.addr.clone(),
+            event_id: event.id.clone(),
+            payload_hash,
+            ts_ms,
+        })
+    }
+
+    /// Migrate any pre-upgrade unexpired published `state/prepared/<scope>.json` receipt into
+    /// `consumed.jsonl` before startup work or pruning (R10-01). Returns `true` ONLY when the
+    /// receipt is durably represented in `consumed.jsonl` (or already past the 7-day window).
+    fn ensure_published_receipt_in_ledger(
+        &self,
+        path: &Path,
+        prep: &PreparedDelivery,
+        ledger_cutoff: u64,
+    ) -> bool {
+        if prep.updated_ms < ledger_cutoff {
+            return true;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let Some(scope) = fname.strip_suffix(".json") else {
+            return false;
+        };
+        let Some(payload_hash) = prep.payload_hash.as_deref().filter(|h| !h.is_empty()) else {
+            return false;
+        };
+        self.append_consumed_record(ConsumedScopeRecord {
+            scope: scope.to_string(),
+            addr: prep.addr.clone(),
+            event_id: prep.event_id.clone(),
+            payload_hash: payload_hash.to_string(),
+            ts_ms: prep.updated_ms,
+        })
+        .is_ok()
+    }
+
+    fn migrate_existing_published_receipts(&self) {
+        if verify_owned_dir_no_symlink(self.layout.root(), &self.layout.prepared_dir(), false)
+            .is_err()
+        {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(self.layout.prepared_dir()) else {
+            return;
+        };
+        let ledger_cutoff = now_ms().saturating_sub(CONSUMED_LEDGER_TTL_MS);
+        for de in entries.flatten() {
+            let p = de.path();
+            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !fname.ends_with(".json")
+                || fname.ends_with(".uncertain.json")
+                || fname.ends_with(".expected.json")
+            {
+                continue;
+            }
+            let Ok(Some(raw)) = read_regular_file_nofollow(&p) else {
+                continue;
+            };
+            if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
+                if prep.state == "published" && prep.updated_ms >= ledger_cutoff {
+                    let _ = self.ensure_published_receipt_in_ledger(&p, &prep, ledger_cutoff);
+                }
+            }
+        }
     }
 
     fn save_prepared(&self, event: &Event, prep: &PreparedDelivery) -> crate::error::Result<()> {
@@ -1836,7 +1949,7 @@ impl KernelCore {
         let now = now_ms();
         let cutoff = now.saturating_sub(PUBLISHED_RECEIPT_TTL_MS);
         let ledger_cutoff = now.saturating_sub(CONSUMED_LEDGER_TTL_MS);
-        let mut published_files: Vec<(u64, PathBuf)> = Vec::new();
+        let mut published_files: Vec<(u64, PathBuf, PreparedDelivery)> = Vec::new();
         for de in entries.flatten() {
             let p = de.path();
             let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -1863,18 +1976,23 @@ impl KernelCore {
             if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
                 if prep.state == "published" {
                     if prep.updated_ms < cutoff {
-                        let _ = fs::remove_file(&p);
+                        if self.ensure_published_receipt_in_ledger(&p, &prep, ledger_cutoff) {
+                            let _ = fs::remove_file(&p);
+                        }
                     } else {
-                        published_files.push((prep.updated_ms, p));
+                        published_files.push((prep.updated_ms, p, prep));
                     }
                 }
             }
         }
         if published_files.len() > MAX_PUBLISHED_RECEIPTS {
-            published_files.sort_by_key(|(ts, _)| *ts);
+            published_files.sort_by_key(|(ts, _, _)| *ts);
             let excess = published_files.len() - MAX_PUBLISHED_RECEIPTS;
-            for (_, p) in published_files.into_iter().take(excess) {
-                let _ = fs::remove_file(p);
+            for (_, p, prep) in published_files.into_iter().take(excess) {
+                // Never delete an unexpired published receipt unless it is durably in `consumed.jsonl` (R10-01).
+                if self.ensure_published_receipt_in_ledger(&p, &prep, ledger_cutoff) {
+                    let _ = fs::remove_file(p);
+                }
             }
         }
     }

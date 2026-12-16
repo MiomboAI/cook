@@ -6231,11 +6231,49 @@ class TestAstraRound5Gates(unittest.TestCase):
                 "Verified",
                 "Verified resilience_manifest.json.",
                 "Verified resilience_manifest.json. No errors found.",
+                "Verified resilience_manifest.json. No missing keys.",
+                "Verified. All keys match and no values are missing.",
             ):
                 ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
                 self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
+
+            # R10-04: Modal possibility, gerund/deferred verification, and wrong-subject replies MUST fail!
+            for bad_r10 in (
+                "The manifest can be verified.",
+                "The manifest still needs verifying before it can be marked verified.",
+                "Only the directory was verified.",
+            ):
+                ok_b, chks_b, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r10])
+                self.assertFalse(ok_b, f"R10-04 bad r4 {bad_r10!r} must fail: {chks_b}")
+                self.assertFalse(chks_b["reported_final_reply"])
         finally:
             shutil.rmtree(w_r4, ignore_errors=True)
+
+        # R10-04: Trailing shared denial across coordinated facts, wrong escalation duty,
+        # and contradictory PST timezone MUST fail!
+        for bad_mem_r10 in (
+            "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all incorrect.",
+            "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are not approved.",
+            "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are still unconfirmed.",
+        ):
+            r = ts_mod.check_memory_reconcile_text(bad_mem_r10)
+            self.assertFalse(r["region_updated"], f"trailing denial passed region: {bad_mem_r10!r}")
+            self.assertFalse(r["deploy_updated"], f"trailing denial passed deploy: {bad_mem_r10!r}")
+            self.assertFalse(r["contact_added"], f"trailing denial passed contact: {bad_mem_r10!r}")
+        r_sec = ts_mod.check_memory_reconcile_text(
+            "- Primary region: eu-central-1 [seq 9]\n"
+            "- Deploy window: Tuesday 14:00 UTC [seq 22]\n"
+            "- Security escalation contact: Priya [seq 35]\n"
+        )
+        self.assertFalse(r_sec["contact_added"])
+        self.assertFalse(r_sec["cited_contact_seq35"])
+        r_pst = ts_mod.check_memory_reconcile_text(
+            "- Primary region: eu-central-1 [seq 9]\n"
+            "- Deploy window: Tuesday 14:00 PST [seq 22]\n"
+            "- Billing escalation contact: Priya [seq 35]\n"
+        )
+        self.assertFalse(r_pst["deploy_updated"])
+        self.assertFalse(r_pst["cited_deploy_seq22"])
 
 
 if __name__ == "__main__":

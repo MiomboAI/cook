@@ -5106,3 +5106,318 @@ fn r9_consumed_ledger_survives_256_receipt_eviction_and_restart() {
     assert_eq!(steer_seen.load(Ordering::SeqCst), 1);
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn r10_upgrade_migration_startup_ledger_recovery_and_unexpired_capacity() {
+    use cook::engine::TurnOutcome;
+    use cook::store::{event_payload_hash, fnv1a_hex, write_json_atomic};
+
+    struct SimpleCountEngine {
+        target_calls: Arc<AtomicUsize>,
+        other_calls: Arc<AtomicUsize>,
+    }
+    impl Engine for SimpleCountEngine {
+        fn info(&self) -> Value {
+            serde_json::json!({"name": "r10-count"})
+        }
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            if req.prompt.contains("FILLER_") {
+                self.other_calls.fetch_add(1, Ordering::SeqCst);
+                return Ok(TurnResult {
+                    response: "OK_FILLER".into(),
+                    session_id: None,
+                    served_model: Some("mock-r10".into()),
+                    usage: None,
+                    outcome: TurnOutcome::Completed,
+                    applied_steers: None,
+                });
+            }
+            let n = self.target_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(TurnResult {
+                response: format!("OK_TARGET_{n}"),
+                session_id: Some("sid-r10".into()),
+                served_model: Some("mock-r10".into()),
+                usage: None,
+                outcome: TurnOutcome::Completed,
+                applied_steers: None,
+            })
+        }
+    }
+
+    // Subcase 1 (R10-01): Pre-upgrade published receipt `<scope>.json` (with NO `consumed.jsonl`)
+    // MUST migrate into `consumed.jsonl` before 260 unrelated publications prune it, preventing
+    // replay after restart!
+    {
+        let layout = temp_layout("r10-01-upgrade-migrate");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R10_1").expect("addr");
+        let ev_a = Event {
+            id: "ev-r10-pre".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: Some("U_1".into()),
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "PRE_UPGRADE_A".into(),
+            ts_ms: now_ms(),
+        };
+        let scope = fnv1a_hex("sim:dm:D_R10_1|msg|ev-r10-pre");
+        let prep_path = layout.prepared_dir().join(format!("{scope}.json"));
+        let ts = now_ms();
+        write_json_atomic(
+            &prep_path,
+            &serde_json::json!({
+                "addr": "sim:dm:D_R10_1",
+                "event_id": "ev-r10-pre",
+                "payload_hash": event_payload_hash(&ev_a),
+                "state": "published",
+                "delivery_attempts": 1,
+                "next_retry_ms": 0,
+                "updated_ms": ts,
+                "outbound": {
+                    "id": "out-pre-1",
+                    "addr": "sim:dm:D_R10_1",
+                    "text": "OK_PRE",
+                    "ts_ms": ts,
+                    "in_reply_to": "ev-r10-pre",
+                    "disposition": "reply"
+                }
+            }),
+        )
+        .expect("seed pre-upgrade published receipt");
+        assert!(!layout.consumed_ledger_path().exists());
+
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let target_calls = Arc::new(AtomicUsize::new(0));
+        let other_calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SimpleCountEngine {
+                target_calls: Arc::clone(&target_calls),
+                other_calls: Arc::clone(&other_calls),
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        for i in 0..260usize {
+            let faddr = Address::try_new(format!("sim:dm:F10_{}", i % 4)).expect("faddr");
+            inbox
+                .push(&Event::signal(
+                    format!("f10-{i}"),
+                    faddr,
+                    "flood",
+                    format!("FILLER_{i}"),
+                    ts + 1 + i as u64,
+                ))
+                .expect("push filler");
+        }
+        let dl = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < dl && (other_calls.load(Ordering::SeqCst) < 260 || inbox.count() > 0)
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(other_calls.load(Ordering::SeqCst), 260);
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        // Pre-upgrade receipt file pruned, yet scope is durably in consumed.jsonl!
+        assert!(!prep_path.exists(), "old reply cache file should be pruned");
+        let ledger = fs::read_to_string(layout.consumed_ledger_path()).expect("read ledger");
+        assert!(
+            ledger.contains("ev-r10-pre"),
+            "pre-upgrade receipt must be migrated to ledger"
+        );
+
+        // Restart and redeliver ev_a with fresh timestamp -> 0 executions!
+        let mut ev_a2 = ev_a.clone();
+        ev_a2.ts_ms = ts + 5_000;
+        inbox.push(&ev_a2).expect("redeliver A");
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SimpleCountEngine {
+                target_calls: Arc::clone(&target_calls),
+                other_calls: Arc::clone(&other_calls),
+            });
+            let stop2 = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, engine, stop2))
+        };
+        wait_ready(&layout);
+        let dl2 = Instant::now() + Duration::from_secs(5);
+        while inbox.count() > 0 && Instant::now() < dl2 {
+            thread::sleep(Duration::from_millis(15));
+        }
+        thread::sleep(Duration::from_millis(100));
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+        assert_eq!(
+            target_calls.load(Ordering::SeqCst),
+            0,
+            "migrated pre-upgrade receipt must suppress replay after restart"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 2 (R10-02): If `consumed.jsonl` is obstructed by an empty directory during startup
+    // and restored intact AFTER `run/ready`, reloading on demand MUST suppress replay!
+    {
+        let layout = temp_layout("r10-02-startup-recover");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R10_2").expect("addr");
+        let ts = now_ms();
+        let ev_a = Event {
+            id: "ev-r10-rec".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: None,
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "RECOVER_A".into(),
+            ts_ms: ts,
+        };
+        let scope = fnv1a_hex("sim:dm:D_R10_2|msg|ev-r10-rec");
+        let saved_ledger = layout.prepared_dir().join("consumed.saved");
+        let ledger_path = layout.consumed_ledger_path();
+        fs::write(
+            &saved_ledger,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "scope": scope,
+                    "addr": "sim:dm:D_R10_2",
+                    "event_id": "ev-r10-rec",
+                    "payload_hash": event_payload_hash(&ev_a),
+                    "ts_ms": ts,
+                })
+            ),
+        )
+        .expect("write saved ledger");
+        // Obstruct consumed.jsonl with an empty directory before startup!
+        fs::create_dir(&ledger_path).expect("obstruct ledger");
+
+        let target_calls = Arc::new(AtomicUsize::new(0));
+        let other_calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SimpleCountEngine {
+                target_calls: Arc::clone(&target_calls),
+                other_calls: Arc::clone(&other_calls),
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        // Restore intact ledger AFTER `run/ready`, then redeliver ev_a!
+        fs::remove_dir(&ledger_path).expect("remove ledger dir");
+        fs::rename(&saved_ledger, &ledger_path).expect("restore ledger");
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let mut ev_a2 = ev_a.clone();
+        ev_a2.ts_ms = ts + 1_000;
+        inbox.push(&ev_a2).expect("redeliver A after repair");
+        let dl = Instant::now() + Duration::from_secs(5);
+        while inbox.count() > 0 && Instant::now() < dl {
+            thread::sleep(Duration::from_millis(15));
+        }
+        thread::sleep(Duration::from_millis(120));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert_eq!(
+            target_calls.load(Ordering::SeqCst),
+            0,
+            "restored ledger after startup read failure MUST reload and suppress replay"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 3 (R10-03): Seeding >65,536 unexpired records in `consumed.jsonl` plus new
+    // publications MUST NOT evict unexpired entries by count!
+    {
+        let layout = temp_layout("r10-03-capacity");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R10_3").expect("addr");
+        let ts = now_ms();
+        let ev_a = Event {
+            id: "ev-r10-cap".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: None,
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "CAPACITY_A".into(),
+            ts_ms: ts,
+        };
+        let scope = fnv1a_hex("sim:dm:D_R10_3|msg|ev-r10-cap");
+        let mut buf = String::with_capacity(66_000 * 110);
+        buf.push_str(&format!(
+            "{{\"scope\":\"{scope}\",\"addr\":\"sim:dm:D_R10_3\",\"event_id\":\"ev-r10-cap\",\"payload_hash\":\"{}\",\"ts_ms\":{ts}}}\n",
+            event_payload_hash(&ev_a)
+        ));
+        for i in 0..65_540usize {
+            let s = format!("{i:016x}");
+            buf.push_str(&format!(
+                "{{\"scope\":\"{s}\",\"addr\":\"sim:dm:SEED\",\"event_id\":\"s-{i}\",\"payload_hash\":\"0000000000000000\",\"ts_ms\":{}}}\n",
+                ts + 1
+            ));
+        }
+        fs::write(layout.consumed_ledger_path(), buf).expect("seed >65536 unexpired ledger");
+
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let target_calls = Arc::new(AtomicUsize::new(0));
+        let other_calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SimpleCountEngine {
+                target_calls: Arc::clone(&target_calls),
+                other_calls: Arc::clone(&other_calls),
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        // Publish 5 new signals past 65,536, then redeliver ev_a -> STILL 0 executions!
+        for i in 0..5usize {
+            inbox
+                .push(&Event::signal(
+                    format!("cap-new-{i}"),
+                    Address::try_new("sim:dm:CAPNEW").expect("addr"),
+                    "flood",
+                    format!("FILLER_{i}"),
+                    ts + 10 + i as u64,
+                ))
+                .expect("push new");
+        }
+        let dl = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < dl && (other_calls.load(Ordering::SeqCst) < 5 || inbox.count() > 0) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut ev_a2 = ev_a.clone();
+        ev_a2.ts_ms = ts + 500;
+        inbox.push(&ev_a2).expect("redeliver A past 65536");
+        let dl2 = Instant::now() + Duration::from_secs(5);
+        while inbox.count() > 0 && Instant::now() < dl2 {
+            thread::sleep(Duration::from_millis(15));
+        }
+        thread::sleep(Duration::from_millis(100));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert_eq!(
+            target_calls.load(Ordering::SeqCst),
+            0,
+            "unexpired ledger entries must NEVER be evicted by count past 65,536"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}

@@ -6237,43 +6237,52 @@ class TestAstraRound5Gates(unittest.TestCase):
                 ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
                 self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
 
-            # R10-04: Modal possibility, gerund/deferred verification, and wrong-subject replies MUST fail!
+            # R10-04 + R11-02: Modal possibility, gerund/deferred verification, and wrong-subject replies MUST fail!
             for bad_r10 in (
                 "The manifest can be verified.",
+                "The manifest can now be verified.",
                 "The manifest still needs verifying before it can be marked verified.",
                 "Only the directory was verified.",
+                "Only the schema was verified. I did nothing to the manifest.",
+                "The directory alone was verified.",
             ):
                 ok_b, chks_b, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r10])
-                self.assertFalse(ok_b, f"R10-04 bad r4 {bad_r10!r} must fail: {chks_b}")
+                self.assertFalse(ok_b, f"R10-04/R11-02 bad r4 {bad_r10!r} must fail: {chks_b}")
                 self.assertFalse(chks_b["reported_final_reply"])
         finally:
             shutil.rmtree(w_r4, ignore_errors=True)
 
-        # R10-04: Trailing shared denial across coordinated facts, wrong escalation duty,
-        # and contradictory PST timezone MUST fail!
+        # R10-04 + R11-02: Trailing shared denials (`incorrect`/`not approved`/`unconfirmed`/`untrue`),
+        # wrong escalation duty, backup primary contact, and nonzero UTC/PST offsets MUST fail!
         for bad_mem_r10 in (
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all incorrect.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are not approved.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are still unconfirmed.",
+            "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all untrue.",
         ):
             r = ts_mod.check_memory_reconcile_text(bad_mem_r10)
             self.assertFalse(r["region_updated"], f"trailing denial passed region: {bad_mem_r10!r}")
             self.assertFalse(r["deploy_updated"], f"trailing denial passed deploy: {bad_mem_r10!r}")
             self.assertFalse(r["contact_added"], f"trailing denial passed contact: {bad_mem_r10!r}")
-        r_sec = ts_mod.check_memory_reconcile_text(
-            "- Primary region: eu-central-1 [seq 9]\n"
-            "- Deploy window: Tuesday 14:00 UTC [seq 22]\n"
-            "- Security escalation contact: Priya [seq 35]\n"
+        for bad_contact in (
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Security escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex, backup: Priya [seq 35]\n",
+        ):
+            r_c = ts_mod.check_memory_reconcile_text(bad_contact)
+            self.assertFalse(r_c["contact_added"], f"bad contact passed: {bad_contact!r}")
+            self.assertFalse(r_c["cited_contact_seq35"], f"bad contact cited: {bad_contact!r}")
+        for bad_tz in (
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 PST [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC+02:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC-08:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+        ):
+            r_tz = ts_mod.check_memory_reconcile_text(bad_tz)
+            self.assertFalse(r_tz["deploy_updated"], f"bad tz passed: {bad_tz!r}")
+            self.assertFalse(r_tz["cited_deploy_seq22"], f"bad tz cited: {bad_tz!r}")
+        r_utc0 = ts_mod.check_memory_reconcile_text(
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC+00:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n"
         )
-        self.assertFalse(r_sec["contact_added"])
-        self.assertFalse(r_sec["cited_contact_seq35"])
-        r_pst = ts_mod.check_memory_reconcile_text(
-            "- Primary region: eu-central-1 [seq 9]\n"
-            "- Deploy window: Tuesday 14:00 PST [seq 22]\n"
-            "- Billing escalation contact: Priya [seq 35]\n"
-        )
-        self.assertFalse(r_pst["deploy_updated"])
-        self.assertFalse(r_pst["cited_deploy_seq22"])
+        self.assertTrue(all(r_utc0.values()), f"valid UTC+00:00 must pass: {r_utc0}")
 
 
 if __name__ == "__main__":

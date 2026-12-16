@@ -35,7 +35,9 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
-    fn from_meta(meta: &fs::Metadata) -> Self {
+    /// Extract the `(dev, ino)` identity from filesystem metadata.
+    #[must_use]
+    pub fn from_meta(meta: &fs::Metadata) -> Self {
         Self {
             dev: meta.dev(),
             ino: meta.ino(),

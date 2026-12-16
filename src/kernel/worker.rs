@@ -14,8 +14,8 @@ use crate::store::{
     create_private_dirs, event_payload_hash, fnv1a_hex, iso_utc, next_id, now_ms,
     payload_hash_matches, read_regular_file_nofollow, verify_owned_dir_no_symlink,
     write_json_atomic, write_json_atomic_ephemeral, write_private_atomic, Address, CompleteOutcome,
-    Event, EventKind, EventLog, InboxSpool, Layout, LogDirection, NewMemoryEntry, Outbound,
-    OutboxSpool, PromoteMeta, RevalidateOutcome, SpooledEvent, TaskStatus, ThreadRecord,
+    Event, EventKind, EventLog, FileIdentity, InboxSpool, Layout, LogDirection, NewMemoryEntry,
+    Outbound, OutboxSpool, PromoteMeta, RevalidateOutcome, SpooledEvent, TaskStatus, ThreadRecord,
     ThreadStore, TimerStore, TrustTier, TurnProgress, EXPLICIT_RESET_REPLY,
 };
 use serde_json::{json, Value};
@@ -64,6 +64,14 @@ struct ConsumedScopeRecord {
 #[derive(Debug, Default)]
 struct ConsumedLedgerState {
     loaded: bool,
+    /// True after any startup or runtime read failure on `consumed.jsonl`. While true, a
+    /// temporarily absent path (e.g., during the `rmdir` -> `rename` repair gap) is NEVER treated
+    /// as a clean empty ledger; admissions remain deferred until a regular `consumed.jsonl` file
+    /// is present and successfully parsed (R11-01).
+    needs_recovery: bool,
+    /// `(dev, ino)` of the regular `consumed.jsonl` file last loaded/written so an external
+    /// replacement or post-gap restoration always triggers a reload & merge.
+    file_id: Option<FileIdentity>,
     entries: HashMap<String, ConsumedScopeRecord>,
     appends_since_compact: usize,
 }
@@ -216,8 +224,10 @@ impl KernelCore {
         max_concurrent: usize,
     ) -> Arc<Self> {
         let initial_consumed = match Self::load_consumed_ledger(&layout) {
-            Ok(entries) => ConsumedLedgerState {
+            Ok((file_id, entries)) => ConsumedLedgerState {
                 loaded: true,
+                needs_recovery: false,
+                file_id,
                 entries,
                 appends_since_compact: 0,
             },
@@ -225,7 +235,13 @@ impl KernelCore {
                 eprintln!(
                     "kernel: consumed ledger unreadable at startup (holding affected admissions until repaired): {err}"
                 );
-                ConsumedLedgerState::default()
+                ConsumedLedgerState {
+                    loaded: false,
+                    needs_recovery: true,
+                    file_id: None,
+                    entries: HashMap::new(),
+                    appends_since_compact: 0,
+                }
             }
         };
         let core = Arc::new(Self {
@@ -1641,11 +1657,30 @@ impl KernelCore {
 
     fn load_consumed_ledger(
         layout: &Layout,
-    ) -> crate::error::Result<HashMap<String, ConsumedScopeRecord>> {
+    ) -> crate::error::Result<(Option<FileIdentity>, HashMap<String, ConsumedScopeRecord>)> {
         verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false)?;
         let path = layout.consumed_ledger_path();
+        let meta = match fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((None, HashMap::new()));
+            }
+            Err(err) => {
+                return Err(Error::io(
+                    format!("inspecting consumed ledger {}", path.display()),
+                    err,
+                ));
+            }
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err(Error::invalid_input(format!(
+                    "consumed ledger {} must be a regular file",
+                    path.display()
+                )));
+            }
+            Ok(meta) => meta,
+        };
+        let file_id = FileIdentity::from_meta(&meta);
         let Some(raw) = read_regular_file_nofollow(&path)? else {
-            return Ok(HashMap::new());
+            return Ok((None, HashMap::new()));
         };
         let cutoff = now_ms().saturating_sub(CONSUMED_LEDGER_TTL_MS);
         let mut map = HashMap::new();
@@ -1668,37 +1703,78 @@ impl KernelCore {
                 map.insert(rec.scope.clone(), rec);
             }
         }
-        Ok(map)
+        Ok((Some(file_id), map))
     }
 
     fn ensure_consumed_ledger_loaded_locked(
         &self,
         guard: &mut ConsumedLedgerState,
     ) -> crate::error::Result<()> {
-        verify_owned_dir_no_symlink(self.layout.root(), &self.layout.prepared_dir(), false)?;
+        if let Err(err) =
+            verify_owned_dir_no_symlink(self.layout.root(), &self.layout.prepared_dir(), false)
+        {
+            guard.loaded = false;
+            guard.needs_recovery = true;
+            return Err(err);
+        }
         let path = self.layout.consumed_ledger_path();
-        match fs::symlink_metadata(&path) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        let disk_file_id = match fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Distinguish a genuinely new instance (`!needs_recovery && file_id.is_none()`)
+                // from an active repair gap after a prior read failure or vanished ledger:
+                // hold affected admissions until a regular `consumed.jsonl` returns and parses (R11-01).
+                if guard.needs_recovery || guard.file_id.is_some() {
+                    guard.loaded = false;
+                    guard.needs_recovery = true;
+                    return Err(Error::msg(format!(
+                        "consumed ledger {} absent while awaiting recovery",
+                        path.display()
+                    )));
+                }
+                None
+            }
             Err(err) => {
+                guard.loaded = false;
+                guard.needs_recovery = true;
                 return Err(Error::io(
                     format!("inspecting consumed ledger {}", path.display()),
                     err,
                 ));
             }
             Ok(meta) if !meta.file_type().is_file() => {
+                guard.loaded = false;
+                guard.needs_recovery = true;
                 return Err(Error::invalid_input(format!(
                     "consumed ledger {} must be a regular file",
                     path.display()
                 )));
             }
-            Ok(_) => {}
-        }
-        if !guard.loaded {
-            let disk_entries = Self::load_consumed_ledger(&self.layout)?;
-            for (scope, rec) in disk_entries {
-                guard.entries.entry(scope).or_insert(rec);
+            Ok(meta) => Some(FileIdentity::from_meta(&meta)),
+        };
+        let identity_changed = disk_file_id.is_some() && disk_file_id != guard.file_id;
+        if !guard.loaded || identity_changed {
+            match Self::load_consumed_ledger(&self.layout) {
+                Ok((loaded_id, disk_entries)) => {
+                    if guard.needs_recovery && loaded_id.is_none() {
+                        guard.loaded = false;
+                        return Err(Error::msg(format!(
+                            "consumed ledger {} vanished before recovery load completed",
+                            path.display()
+                        )));
+                    }
+                    for (scope, rec) in disk_entries {
+                        guard.entries.entry(scope).or_insert(rec);
+                    }
+                    guard.file_id = loaded_id;
+                    guard.loaded = true;
+                    guard.needs_recovery = false;
+                }
+                Err(err) => {
+                    guard.loaded = false;
+                    guard.needs_recovery = true;
+                    return Err(err);
+                }
             }
-            guard.loaded = true;
         }
         Ok(())
     }
@@ -1797,6 +1873,9 @@ impl KernelCore {
             .map_err(|e| Error::io(format!("appending consumed ledger {}", path.display()), e))?;
         fh.sync_all()
             .map_err(|e| Error::io(format!("syncing consumed ledger {}", path.display()), e))?;
+        if let Ok(meta) = fh.metadata() {
+            guard.file_id = Some(FileIdentity::from_meta(&meta));
+        }
         drop(fh);
 
         guard.entries.insert(rec.scope.clone(), rec);
@@ -1816,7 +1895,13 @@ impl KernelCore {
                         compact.push('\n');
                     }
                 }
-                let _ = write_private_atomic(&path, compact.as_bytes());
+                if write_private_atomic(&path, compact.as_bytes()).is_ok() {
+                    if let Ok(meta) = fs::symlink_metadata(&path) {
+                        if meta.file_type().is_file() {
+                            guard.file_id = Some(FileIdentity::from_meta(&meta));
+                        }
+                    }
+                }
             }
         }
         Ok(())

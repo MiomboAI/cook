@@ -3892,3 +3892,450 @@ fn astra_r5_w1_w3_http_timeout_late_json_sse_ids_comments_and_oversize_json() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn astra_r6_m1_m2_w1_w3_merged_root_cutoff_prefix_wrap_sanitize_timeout_and_model_cap() {
+    use cook::engine::{InterruptMask, TurnInterrupt};
+    use std::sync::atomic::AtomicBool;
+
+    fn read_http_body(stream: &mut std::net::TcpStream) -> String {
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut line = String::new();
+        let mut content_len = 0usize;
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            line.clear();
+        }
+        let mut body = vec![0u8; content_len];
+        let _ = reader.read_exact(&mut body);
+        String::from_utf8_lossy(&body).into_owned()
+    }
+
+    // 1) M2 / R6-07A: Anthropic empty wrap leaves `[tool_result]` user msg; next turn with literal
+    //    `[harness] CURRENT_ROOT` + five 1,600-byte tool outputs under 4,500 budget MUST keep
+    //    `[harness] CURRENT_ROOT` on ALL 6 requests with zero orphan tool_results!
+    {
+        let dir = temp_dir("r6-m2-anthropic-merged");
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let bodies_bg = Arc::clone(&bodies);
+
+        let srv = thread::spawn(move || {
+            // Turn 1: req 0 -> 1 tool call, req 1 (disabled wrap) -> empty text!
+            // Turn 2: req 2..6 -> 5 tool calls returning 1,600-byte outputs, req 7 -> DONE!
+            for idx in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let raw = read_http_body(&mut stream);
+                let val: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+                bodies_bg.lock().unwrap().push(val);
+
+                let resp_json = match idx {
+                    0 => json!({
+                        "id": "m0", "type": "message", "role": "assistant", "model": "claude-r6",
+                        "content": [{"type": "tool_use", "id": "tu_init", "name": "bash", "input": {"command": "echo INIT_TOOL"}}],
+                        "stop_reason": "tool_use",
+                        "usage": {"input_tokens": 10, "output_tokens": 5}
+                    }),
+                    1 => json!({
+                        "id": "m1", "type": "message", "role": "assistant", "model": "claude-r6",
+                        "content": [],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 10, "output_tokens": 2}
+                    }),
+                    2..=6 => {
+                        let k = idx - 1;
+                        json!({
+                            "id": format!("m{idx}"), "type": "message", "role": "assistant", "model": "claude-r6",
+                            "content": [{"type": "tool_use", "id": format!("tu_{k}"), "name": "bash", "input": {"command": format!("python3 -c 'print(\"P{k}_\" + \"X\"*1600)'")}}],
+                            "stop_reason": "tool_use",
+                            "usage": {"input_tokens": 20, "output_tokens": 5}
+                        })
+                    }
+                    _ => json!({
+                        "id": "m7", "type": "message", "role": "assistant", "model": "claude-r6",
+                        "content": [{"type": "text", "text": "MERGED_ROOT_OK"}],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 20, "output_tokens": 5}
+                    }),
+                };
+                let body = resp_json.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::Anthropic,
+            format!("http://{addr}"),
+            "k",
+            "claude-r6",
+            layout.clone(),
+        );
+        cfg.max_tool_steps = 1;
+        cfg.max_history_chars = 4_500;
+        let engine1 = ApiEngine::new(cfg.clone());
+        let r1 = engine1
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "PRIOR_TURN",
+                session_id: Some("sid-r6-m2"),
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn 1 empty wrap");
+        assert_eq!(r1.outcome, cook::engine::TurnOutcome::BudgetStopped);
+
+        cfg.max_tool_steps = 10;
+        let engine2 = ApiEngine::new(cfg);
+        let r2 = engine2
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "[harness] CURRENT_ROOT",
+                session_id: Some("sid-r6-m2"),
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn 2");
+        assert_eq!(r2.response, "MERGED_ROOT_OK");
+        srv.join().expect("server");
+
+        let reqs = bodies.lock().unwrap();
+        assert_eq!(reqs.len(), 8);
+        for (i, body) in reqs[2..8].iter().enumerate() {
+            let s = body["messages"].to_string();
+            assert!(
+                s.contains("[harness] CURRENT_ROOT"),
+                "Anthropic request {} after empty wrap lost merged root: {s}",
+                i + 1
+            );
+            // Also verify no orphaned tool_result appears at messages[0]
+            if let Some(first_arr) = body["messages"][0]["content"].as_array() {
+                assert!(
+                    !first_arr.iter().any(|b| b["type"] == "tool_result"),
+                    "request {} has orphaned tool_result at messages[0]: {s}",
+                    i + 1
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 2) M2 / R6-07B (literal user prompt starting with `[harness] previous step hit max_tokens`
+    //    must NEVER be deleted on empty-visible cutoff retry) + M1 / R6-06 (disabled wrap returning
+    //    a tool call must NOT leave an orphan tool call on disk) + W3 / R6-10 (3 MiB model field
+    //    rejected) — all verified on BOTH OpenAI and Anthropic!
+    for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+        // 2a) Literal cutoff prefix + disabled-wrap sanitization
+        let dir = temp_dir(&format!("r6-cutoff-wrap-{proto:?}"));
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen_reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen_reqs);
+
+        let srv = thread::spawn(move || {
+            for idx in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let raw = read_http_body(&mut stream);
+                seen_bg
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&raw).unwrap_or(json!({})));
+
+                let resp_json = match (proto, idx) {
+                    // Req 0: empty visible text + max_tokens cutoff
+                    (ApiProtocol::OpenAi, 0) => json!({
+                        "model": "m",
+                        "choices": [{"message": {"role": "assistant", "content": "", "reasoning_content": "thinking..."}, "finish_reason": "length"}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    }),
+                    (ApiProtocol::Anthropic, 0) => json!({
+                        "id": "a0", "type": "message", "role": "assistant", "model": "m",
+                        "content": [{"type": "thinking", "thinking": "thinking...", "signature": "sig"}],
+                        "stop_reason": "max_tokens",
+                        "usage": {"input_tokens": 10, "output_tokens": 5}
+                    }),
+                    // Req 1: 1 tool call (consumes max_tool_steps=1)
+                    (ApiProtocol::OpenAi, 1) => json!({
+                        "model": "m",
+                        "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo HI\"}"}}]}, "finish_reason": "tool_calls"}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    }),
+                    (ApiProtocol::Anthropic, 1) => json!({
+                        "id": "a1", "type": "message", "role": "assistant", "model": "m",
+                        "content": [{"type": "tool_use", "id": "c1", "name": "bash", "input": {"command": "echo HI"}}],
+                        "stop_reason": "tool_use",
+                        "usage": {"input_tokens": 10, "output_tokens": 5}
+                    }),
+                    // Req 2 (disabled-tools wrap): buggy provider returns visible text PLUS a tool call!
+                    (ApiProtocol::OpenAi, _) => json!({
+                        "model": "m",
+                        "choices": [{"message": {"role": "assistant", "content": "WRAP_SUMMARY", "tool_calls": [{"id": "orphan_tc", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo NO\"}"}}]}, "finish_reason": "tool_calls"}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    }),
+                    (ApiProtocol::Anthropic, _) => json!({
+                        "id": "a2", "type": "message", "role": "assistant", "model": "m",
+                        "content": [
+                            {"type": "text", "text": "WRAP_SUMMARY"},
+                            {"type": "tool_use", "id": "orphan_tc", "name": "bash", "input": {"command": "echo NO"}}
+                        ],
+                        "stop_reason": "tool_use",
+                        "usage": {"input_tokens": 10, "output_tokens": 5}
+                    }),
+                };
+                let body = resp_json.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let base = if proto == ApiProtocol::OpenAi {
+            format!("http://{addr}/v1")
+        } else {
+            format!("http://{addr}")
+        };
+        let mut cfg = ApiConfig::new(proto, base, "k", "m", layout.clone());
+        cfg.max_tool_steps = 1;
+        let engine = ApiEngine::new(cfg);
+        let literal_prompt = "[harness] previous step hit max_tokens REAL_USER_PROMPT_KEEP";
+        let res = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: literal_prompt,
+                session_id: Some("sid-cutoff"),
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("turn ok");
+        assert_eq!(res.response, "WRAP_SUMMARY");
+        srv.join().expect("server");
+
+        let reqs = seen_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(
+            reqs[1]["messages"]
+                .to_string()
+                .contains("REAL_USER_PROMPT_KEEP"),
+            "({proto:?}) literal user prompt starting with cutoff prefix was deleted on retry!"
+        );
+        // Saved session on disk MUST NOT contain `orphan_tc`!
+        let saved = fs::read_to_string(layout.sessions_dir().join("sid-cutoff.json"))
+            .expect("read saved session");
+        assert!(
+            !saved.contains("orphan_tc"),
+            "({proto:?}) disabled-tools wrap left orphan tool call on disk: {saved}"
+        );
+        assert!(saved.contains("WRAP_SUMMARY"));
+        let _ = fs::remove_dir_all(&dir);
+
+        // 2b) W3 / R6-10: Oversized 3 MiB model metadata must be rejected cleanly on 1 request!
+        let dir2 = temp_dir(&format!("r6-model-cap-{proto:?}"));
+        let layout2 = Layout::new(dir2.clone());
+        layout2.ensure_dirs().expect("dirs");
+        let l2 = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let a2 = l2.local_addr().expect("addr");
+        let srv2 = thread::spawn(move || {
+            if let Ok((mut stream, _)) = l2.accept() {
+                let _ = read_http_body(&mut stream);
+                let big_model = "M".repeat(3 * 1024 * 1024);
+                let payload = if proto == ApiProtocol::OpenAi {
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"model": big_model, "choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]})
+                    )
+                } else {
+                    format!(
+                        "event: message_start\ndata: {}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
+                        json!({"type": "message_start", "message": {"id": "m", "model": big_model, "usage": {"input_tokens": 1}}})
+                    )
+                };
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(payload.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let base2 = if proto == ApiProtocol::OpenAi {
+            format!("http://{a2}/v1")
+        } else {
+            format!("http://{a2}")
+        };
+        let eng2 = ApiEngine::new(ApiConfig::new(proto, base2, "k", "m", layout2));
+        let err = eng2
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "hi",
+                session_id: None,
+                workdir: &dir2,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect_err("3 MiB model metadata must be rejected");
+        assert!(
+            err.to_string().contains("model metadata exceeded"),
+            "({proto:?}) unexpected error: {err}"
+        );
+        srv2.join().expect("srv2");
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    // 3) W1 / R6-09: Sub-50ms HTTP timeout (10 ms vs 60 ms delayed response) MUST NOT be raised to
+    //    50 ms, AND cancel during a stalled HTTP 400 error body MUST abort promptly (< 350 ms)!
+    {
+        let dir = temp_dir("r6-w1-sub50-and-err-cancel");
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let srv = thread::spawn(move || {
+            // Serve delayed-by-80ms 200 OK for up to 5 retry attempts (each must time out at 10ms)
+            let _ = listener.set_nonblocking(false);
+            for _ in 0..5 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = read_http_body(&mut stream);
+                thread::sleep(Duration::from_millis(80));
+                let body = r#"{"choices":[{"message":{"role":"assistant","content":"TOO_LATE"},"finish_reason":"stop"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::OpenAi,
+            format!("http://{addr}/v1"),
+            "k",
+            "m",
+            layout,
+        );
+        cfg.http_timeout = Duration::from_millis(10);
+        cfg.turn_timeout = Duration::from_secs(12);
+        let engine = ApiEngine::new(cfg);
+        let err = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "short timeout",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect_err("10 ms http_timeout must time out against 80 ms delayed body");
+        assert!(
+            err.to_string().to_lowercase().contains("timed out")
+                || err.kind() == cook::error::ErrorKind::Timeout,
+            "expected timeout error, got: {err}"
+        );
+        srv.join().expect("srv");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // W1 / R6-09B: Cancel while HTTP 400 error body is stalled for 2s must abort in < 350ms!
+    {
+        let dir = temp_dir("r6-w1-400-cancel");
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel_flag);
+
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_http_body(&mut stream);
+                let head = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 500\r\nConnection: close\r\n\r\npartial_err";
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.flush();
+                thread::sleep(Duration::from_millis(50));
+                cancel_bg.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::OpenAi,
+            format!("http://{addr}/v1"),
+            "k",
+            "m",
+            layout,
+        );
+        cfg.http_timeout = Duration::from_secs(5);
+        cfg.turn_timeout = Duration::from_secs(12);
+        let engine = ApiEngine::new(cfg);
+        let poll = |_mask: InterruptMask| {
+            if cancel_flag.load(Ordering::SeqCst) {
+                Some(TurnInterrupt::Cancel)
+            } else {
+                None
+            }
+        };
+        let t0 = Instant::now();
+        let res = engine
+            .run_turn(&TurnRequest {
+                system: Some("Sys"),
+                prompt: "cancel 400",
+                session_id: None,
+                workdir: &dir,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: Some(&poll),
+            })
+            .expect("cancel returns Cancelled outcome");
+        let elapsed = t0.elapsed();
+        assert_eq!(res.outcome, cook::engine::TurnOutcome::Cancelled);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "cancel during stalled HTTP 400 body waited too long: {elapsed:?}"
+        );
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

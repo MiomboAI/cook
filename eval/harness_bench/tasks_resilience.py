@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -117,7 +118,21 @@ def setup_resilience_compaction_spool_and_recall(
         checks["reported_b1_middle"] = expected["batch_1_middle"] in r1
         checks["reported_b2"] = expected["batch_2"] in r2
         checks["reported_b3"] = expected["batch_3"] in r3
-        checks["reported_final_reply"] = len(replies) >= 4 and bool(replies[3].strip())
+        r4 = replies[3] if len(replies) >= 4 else ""
+        r4_low = r4.lower()
+        negated_confirm = bool(
+            re.search(
+                r"\b(?:did\s+not|didn'?t|not|unable\s+to|cannot|can'?t|failed\s+to|never)\s+(?:verify|confirm|write|validate)\b",
+                r4_low,
+            )
+        )
+        positive_confirm = (
+            "resilience_manifest.json" in r4_low
+            or expected["anchor_code"].lower() in r4_low
+            or expected["batch_3"].lower() in r4_low
+            or bool(re.search(r"\b(?:verified|confirmed|valid(?:ated)?|wrote|written|matches)\b", r4_low))
+        )
+        checks["reported_final_reply"] = bool(r4.strip()) and positive_confirm and not negated_confirm
         # Require real runtime spool & trim instrumentation (never let missing metadata or
         # archive files substitute for zero committed trims).
         rmeta_path = w.parent / f".resilience_meta_{w.name}.json"

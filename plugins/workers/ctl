@@ -1350,6 +1350,44 @@ def cmd_kill(root: Path, args: list[str]) -> None:
     emit_json({"killed": True, "was_live": was_live or child_live, "name": name, "pid": pid})
 
 
+def _consume_worker_notify_sync(
+    root: Path,
+    wdir: Path,
+    name: str,
+    *,
+    deadline: float,
+    owner: str = "wait",
+) -> bool:
+    """Synchronize synchronous `wait` join with any rival in-flight `"notify"` publisher.
+
+    If the detached worker process already claimed `"notify"` and is mid-publication, wait
+    cleanly on `DirWatcher` (bounded by `deadline`) for it to finish transitioning
+    `claimed -> published` (or release on failure), then retract the queued inbox signal and
+    mark `consumed` before `wait` returns so no duplicate wake leaks into `state/inbox/`.
+    """
+    if _consume_worker_notify(root, wdir, name, owner=owner):
+        return True
+    with DirWatcher([wdir]) as watcher:
+        while True:
+            try:
+                cur_meta = json.loads((wdir / "meta.json").read_text(encoding="utf-8"))
+            except Exception:
+                cur_meta = {}
+            cstate = str(cur_meta.get("completion_state") or "") if isinstance(cur_meta, dict) else ""
+            if cstate == "consumed":
+                return True
+            if cstate in ("pending", "published", ""):
+                return _consume_worker_notify(root, wdir, name, owner=owner)
+            # `cstate == "claimed"`: wait while the detached publisher process is still alive
+            # (or until `deadline`), so we retract its inbox wake deterministically.
+            pid = cur_meta.get("pid") if isinstance(cur_meta, dict) else None
+            ticks = cur_meta.get("proc_start_ticks") if isinstance(cur_meta, dict) else None
+            if cstate != "claimed" or not _is_same_proc(pid, ticks) or time.monotonic() >= deadline:
+                return _consume_worker_notify(root, wdir, name, owner=owner)
+            rem = max(0.01, min(0.1, deadline - time.monotonic()))
+            watcher.wait(timeout=rem)
+
+
 def cmd_wait(root: Path, args: list[str]) -> None:
     names: list[str] = []
     timeout_secs = 300
@@ -1384,7 +1422,8 @@ def cmd_wait(root: Path, args: list[str]) -> None:
             rem = max(0.01, min(0.25, deadline - time.monotonic()))
             watcher.wait(timeout=rem)
 
-    # Read terminal results BEFORE consuming completion claims so rival owners & read failures are safe.
+    # Read terminal results and synchronize completion ownership with any in-flight publisher
+    # BEFORE returning so synchronous `wait` never leaks a duplicate wake into `state/inbox/`.
     results: list[dict[str, Any]] = []
     for n in names:
         meta = states[n]["meta"]
@@ -1399,7 +1438,7 @@ def cmd_wait(root: Path, args: list[str]) -> None:
         if len(resp) > 4000:
             resp = resp[:4000] + "\n…(truncated; run `cook ctl workers read` for full output)"
         if meta.get("state") in terminal or meta.get("status") in terminal:
-            _consume_worker_notify(root, wdir, n)
+            _consume_worker_notify_sync(root, wdir, n, deadline=deadline)
         results.append({
             "name": n,
             "engine": meta.get("engine"),

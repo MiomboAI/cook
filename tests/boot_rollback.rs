@@ -761,7 +761,7 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
         let child = Command::new(&bin)
             .args(["boot", "--mock"])
             .env("COOK_ROOT", layout.root())
-            .env("COOK_MIN_UPTIME_SECS", "1")
+            .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -769,9 +769,20 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
             .expect("spawn boot");
         let _guard = ChildGuard(child);
         let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(1_400));
+        // Wait strictly PAST min_uptime (1s) + verification check cycles so real verification runs!
+        thread::sleep(Duration::from_millis(2_200));
 
-        // Promotion MUST remain unretired while the forged payload conflicts.
+        // 1) Forged `key-<occ>.json` MUST NOT have been consumed/executed by the child kernel
+        //    and promotion MUST remain unretired with the intended continuation note intact.
+        assert!(
+            forged_path.is_file(),
+            "child kernel must NOT consume or unlink conflicting key-<occ>.json while pending_verify=true"
+        );
+        let mem_log = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+        assert!(
+            !mem_log.contains("WRONG_CONTENT"),
+            "conflicting WRONG_CONTENT must never be admitted or executed: {mem_log}"
+        );
         let meta_after: PromoteMeta = serde_json::from_str(
             &fs::read_to_string(layout.promote_meta_path()).expect("read meta"),
         )
@@ -783,6 +794,34 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
         assert_eq!(
             meta_after.continuation_note.as_deref(),
             Some("MY_TEST_R5_REAL_NOTE")
+        );
+
+        // 2) Removing the forged file live allows boot to enqueue the genuine note, deliver
+        //    MY_TEST_R5_REAL_NOTE once, and retire `pending_verify = false`!
+        fs::remove_file(&forged_path).expect("remove forged key file");
+        let dl = Instant::now() + Duration::from_secs(10);
+        let mut delivered_real = false;
+        while Instant::now() < dl {
+            let meta_now = fs::read_to_string(layout.promote_meta_path())
+                .ok()
+                .and_then(|s| serde_json::from_str::<PromoteMeta>(&s).ok());
+            let log_now = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+            if meta_now.is_some_and(|m| !m.pending_verify && m.continuation_note.is_none())
+                && log_now.contains("MY_TEST_R5_REAL_NOTE")
+            {
+                delivered_real = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+        assert!(
+            delivered_real,
+            "removing conflicting key file live must deliver MY_TEST_R5_REAL_NOTE and retire pending_verify"
+        );
+        let final_log = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+        assert!(
+            !final_log.contains("WRONG_CONTENT"),
+            "WRONG_CONTENT must never appear in execution history"
         );
         drop(_guard);
         let _ = fs::remove_dir_all(layout.root());
@@ -819,7 +858,7 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
         let child = Command::new(&bin)
             .args(["boot", "--mock"])
             .env("COOK_ROOT", layout.root())
-            .env("COOK_MIN_UPTIME_SECS", "1")
+            .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -827,7 +866,7 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
             .expect("spawn boot");
         let _guard = ChildGuard(child);
         let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(1_400));
+        thread::sleep(Duration::from_millis(2_200));
 
         let meta_blocked: PromoteMeta = serde_json::from_str(
             &fs::read_to_string(layout.promote_meta_path()).expect("read meta"),

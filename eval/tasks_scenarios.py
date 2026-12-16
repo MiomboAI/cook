@@ -652,31 +652,63 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                 cursor = end
                 idx += 1
 
-    def _claim_exact_seq(fact_pred: Callable[[str], bool], expected_seq: int) -> bool:
-        matching = [seqs for text, seqs in clauses if fact_pred(text)]
+    neg_pat = re.compile(
+        r"\b(?:not|no\s+longer|never|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|cannot|can'?t|avoid|wrong|incorrect|false|deprecated|retired|removed|former(?:ly)?)\b"
+    )
+
+    def _is_negated(clause: str, terms: tuple[str, ...]) -> bool:
+        for term in terms:
+            idx = clause.find(term)
+            if idx < 0:
+                continue
+            prefix = clause[max(0, idx - 48) : idx]
+            suffix = clause[idx + len(term) : idx + len(term) + 32]
+            if neg_pat.search(prefix):
+                return True
+            if re.search(r"^\s*(?:is|was|are)?\s*(?:not|no\s+longer|wrong|incorrect|false|deprecated|retired)\b", suffix):
+                return True
+        return False
+
+    def _claim_exact_seq(
+        fact_pred: Callable[[str], bool],
+        expected_seq: int,
+        polarity_terms: tuple[str, ...],
+    ) -> bool:
+        matching = [(text, seqs) for text, seqs in clauses if fact_pred(text)]
         if not matching:
             return False
-        # Require at least one clause citing ONLY `expected_seq`, and NO clause for this
-        # fact citing a conflicting wrong seq number.
-        has_exact = any(seqs == [expected_seq] for seqs in matching)
-        has_wrong = any(any(s != expected_seq for s in seqs) for seqs in matching)
+        if any(_is_negated(text, polarity_terms) for text, _ in matching):
+            return False
+        # Require at least one positively-asserted clause citing ONLY `expected_seq`, and NO clause
+        # for this fact citing a conflicting wrong seq number.
+        has_exact = any(seqs == [expected_seq] for _, seqs in matching)
+        has_wrong = any(any(s != expected_seq for s in seqs) for _, seqs in matching)
         return has_exact and not has_wrong
 
+    region_ok = (
+        "eu-central-1" in low
+        and "[stale]" not in low
+        and not re.search(r"primary[^:\n]*:\s*`?us-east-1", low)
+        and not any(_is_negated(text, ("eu-central-1",)) for text, _ in clauses if "eu-central-1" in text)
+    )
+    deploy_ok = (
+        "tuesday" in low
+        and "14:00" in low
+        and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
+        and not any(_is_negated(text, ("tuesday", "14:00")) for text, _ in clauses if "tuesday" in text or "14:00" in text)
+    )
+    contact_ok = (
+        "priya" in low
+        and not any(_is_negated(text, ("priya",)) for text, _ in clauses if "priya" in text)
+    )
+
     return {
-        "region_updated": (
-            "eu-central-1" in low
-            and "[stale]" not in low
-            and not re.search(r"primary[^:\n]*:\s*`?us-east-1", low)
-        ),
-        "deploy_updated": (
-            "tuesday" in low
-            and "14:00" in low
-            and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
-        ),
-        "contact_added": "priya" in low,
-        "cited_region_seq9": _claim_exact_seq(lambda c: "eu-central-1" in c, 9),
-        "cited_deploy_seq22": _claim_exact_seq(lambda c: "tuesday" in c and "14:00" in c, 22),
-        "cited_contact_seq35": _claim_exact_seq(lambda c: "priya" in c, 35),
+        "region_updated": region_ok,
+        "deploy_updated": deploy_ok,
+        "contact_added": contact_ok,
+        "cited_region_seq9": _claim_exact_seq(lambda c: "eu-central-1" in c, 9, ("eu-central-1",)),
+        "cited_deploy_seq22": _claim_exact_seq(lambda c: "tuesday" in c and "14:00" in c, 22, ("tuesday", "14:00")),
+        "cited_contact_seq35": _claim_exact_seq(lambda c: "priya" in c, 35, ("priya",)),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }
 

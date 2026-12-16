@@ -83,7 +83,7 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
     trim_events = 0
     session_files = 0
     session_ids: set[str] = set()
-    has_typed_trim_counter = False
+    sessions_with_typed_counter: set[str] = set()
     if sess_dir.is_dir():
         for p in sorted(sess_dir.rglob("*")):
             if not p.is_file() or p.name.startswith("."):
@@ -92,28 +92,33 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                 archive_files.append(p.name)
             elif p.suffix == ".json":
                 session_files += 1
-                session_ids.add(p.stem)
+                sid = p.stem
+                session_ids.add(sid)
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
                     if isinstance(data, dict):
                         raw_tc = data.get("trim_count")
                         if isinstance(raw_tc, int) and not isinstance(raw_tc, bool) and raw_tc >= 0:
                             trim_events += raw_tc
-                            has_typed_trim_counter = True
+                            sessions_with_typed_counter.add(sid)
                         elif isinstance(data.get("trims"), list):
-                            trim_events += len(data["trims"])
-                            has_typed_trim_counter = True
+                            valid_trims = [t for t in data["trims"] if isinstance(t, dict) and t]
+                            if len(valid_trims) == len(data["trims"]):
+                                trim_events += len(valid_trims)
+                                sessions_with_typed_counter.add(sid)
                 except Exception:
                     pass
-    if not has_typed_trim_counter and trim_events == 0 and archive_files:
-        # Legacy fallback ONLY when sessions lack a typed `trim_count` counter: validate real Cook
-        # archive records (`{"archived_ms": int, "message": {"role": "user"|"assistant"|"tool"}}`)
-        # paired with a known session ID when session files exist, rejecting bare `{}` / fake roles.
+    if archive_files:
+        # Per-session legacy fallback ONLY for sessions lacking a valid typed trim counter:
+        # validate real Cook archive records (`{"archived_ms": int, "message": {"role": ..., content/tool_calls}}`)
+        # paired with a known session ID when session files exist, rejecting bare `{}` / null / empty msgs.
         valid_roles = {"user", "assistant", "tool"}
         for p in sorted(sess_dir.rglob("*.archive.jsonl")):
             if not p.is_file():
                 continue
             sid = p.name[: -len(".archive.jsonl")]
+            if sid in sessions_with_typed_counter:
+                continue
             if session_ids and sid not in session_ids:
                 continue
             try:
@@ -127,13 +132,22 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                         continue
                     ams = obj.get("archived_ms")
                     msg = obj.get("message")
-                    if (
+                    if not (
                         isinstance(ams, int)
                         and not isinstance(ams, bool)
                         and ams > 0
                         and isinstance(msg, dict)
                         and msg.get("role") in valid_roles
                     ):
+                        continue
+                    content = msg.get("content")
+                    tcs = msg.get("tool_calls")
+                    has_content = (
+                        (isinstance(content, str) and bool(content.strip()))
+                        or (isinstance(content, list) and len(content) > 0)
+                        or (isinstance(tcs, list) and len(tcs) > 0)
+                    )
+                    if has_content:
                         valid_msgs += 1
                 if valid_msgs > 0:
                     trim_events += 1

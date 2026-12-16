@@ -124,14 +124,11 @@ def main() -> int:
                 raw_tip_id = res_tip.get("tip_id")
                 if not isinstance(raw_tip_id, int) or isinstance(raw_tip_id, bool) or raw_tip_id < 0:
                     raise ValueError(f"board read snapshot missing valid tip_id: {res_tip!r}")
-                msgs_tip = res_tip.get("messages")
-                if msgs_tip is None:
-                    msgs_tip = []
-                elif not isinstance(msgs_tip, list):
-                    raise ValueError("board read snapshot has non-list messages")
                 raw_tip_upd = res_tip.get("tip_updated_ms")
-                if raw_tip_upd is not None:
-                    if (
+                if raw_tip_id == 0:
+                    if raw_tip_upd is None:
+                        tedit = 0
+                    elif (
                         not isinstance(raw_tip_upd, int)
                         or isinstance(raw_tip_upd, bool)
                         or raw_tip_upd < 0
@@ -139,9 +136,21 @@ def main() -> int:
                         raise ValueError(
                             f"board read snapshot has invalid tip_updated_ms: {raw_tip_upd!r}"
                         )
-                    tedit = int(raw_tip_upd)
+                    else:
+                        tedit = int(raw_tip_upd)
                 else:
-                    tedit = max([int(m.get("updated_ms") or 0) for m in msgs_tip], default=0)
+                    # A non-empty board MUST supply an authoritative board-wide `tip_updated_ms`
+                    # (strict positive int) so incomplete snapshots can never seed edit watermark 0
+                    # or coerce booleans and replay historical edited mentions.
+                    if (
+                        not isinstance(raw_tip_upd, int)
+                        or isinstance(raw_tip_upd, bool)
+                        or raw_tip_upd <= 0
+                    ):
+                        raise ValueError(
+                            f"non-empty board snapshot missing valid board-wide tip_updated_ms: {res_tip!r}"
+                        )
+                    tedit = int(raw_tip_upd)
                 return int(raw_tip_id), tedit
             except Exception as exc:
                 sys.stderr.write(f"board listen: initial tip snapshot failed (retrying in {delay:.1f}s): {exc}\n")

@@ -5146,6 +5146,9 @@ class TestAstraRound5Gates(unittest.TestCase):
                 {"input_tokens": 2, "output_tokens": 7, "usage_complete": "false"},
                 {"input_tokens": -2, "output_tokens": 7, "usage_complete": True},
                 {"input_tokens": 5, "output_tokens": 7, "cache_read_tokens": 10, "accounting": "inclusive", "usage_complete": True},
+                {"input_tokens": 2, "output_tokens": 7, "cache_read_tokens": 3, "accounting": "other", "usage_complete": True},
+                {"input_tokens": 2, "output_tokens": 7, "api_calls": 2, "usage_steps": 1, "usage_complete": True},
+                {"input_tokens": 2, "output_tokens": 7, "api_calls": 2},
             ):
                 tmp2 = Path(tempfile.mkdtemp(prefix="cook-r5-e3-"))
                 try:
@@ -5174,6 +5177,311 @@ class TestAstraRound5Gates(unittest.TestCase):
                     sys.modules.pop(name, None)
                 else:
                     sys.modules[name] = prev
+
+    def test_r6_d1_forced_rebuild_and_v4_replacement_preserve_rows_on_bad_logs(self) -> None:
+        """D1 / R6-03: Forced rebuild & ordinary v4 replacement share staged validation."""
+        import sqlite3
+
+        mem_ctl = str(REPO / "plugins" / "memory" / "ctl")
+        bad_payloads = {
+            "malformed_only": b"{broken\n",
+            "valid_then_malformed": (
+                b'{"seq":10,"ts_ms":100,"addr":"cli:a","direction":"in","text":"new"}\n{broken\n'
+            ),
+            "empty": b"",
+            "bool_seq": b'{"seq":true,"ts_ms":1}\n',
+            "neg_seq": b'{"seq":-5,"ts_ms":1}\n',
+            "overflow_seq": b'{"seq":999999999999999999999,"ts_ms":1}\n',
+            "invalid_utf8": b'{"seq":10,"ts_ms":100,"text":"\xff\xfe"}\n',
+            "valid_plus_unterminated": (
+                b'{"seq":10,"ts_ms":100,"addr":"cli:a","direction":"in","text":"new"}\n{"seq":11'
+            ),
+        }
+        for mode in ("v4_replace", "forced_rebuild"):
+            for label, bad_bytes in bad_payloads.items():
+                with self.subTest(mode=mode, case=label):
+                    root = Path(tempfile.mkdtemp(prefix=f"cook-r6-d1-{mode}-"))
+                    try:
+                        mem_dir = root / "state" / "memory"
+                        mem_dir.mkdir(parents=True, exist_ok=True)
+                        log_path = mem_dir / "events.jsonl"
+                        log_path.write_text(
+                            '{"seq":1,"ts_ms":10,"addr":"cli:a","direction":"in","text":"survivor"}\n'
+                            '{"seq":2,"ts_ms":20,"addr":"cli:a","direction":"out","text":"another"}\n',
+                            encoding="utf-8",
+                        )
+                        env = dict(os.environ, COOK_ROOT=str(root))
+                        subprocess.run([sys.executable, mem_ctl, "describe"], env=env, check=True, capture_output=True)
+                        db_path = mem_dir / "index.sqlite"
+                        orig_ino = db_path.stat().st_ino
+
+                        # Replace events.jsonl with a new inode carrying bad bytes.
+                        tmp_log = mem_dir / "events.jsonl.new"
+                        tmp_log.write_bytes(bad_bytes)
+                        os.replace(tmp_log, log_path)
+
+                        cmd = "rebuild" if mode == "forced_rebuild" else "describe"
+                        out = json.loads(
+                            subprocess.check_output([sys.executable, mem_ctl, cmd], env=env, text=True)
+                        )
+                        self.assertEqual(db_path.stat().st_ino, orig_ino, f"{mode}/{label} replaced DB inode!")
+                        self.assertEqual(out.get("source_status"), "corrupt")
+                        con = sqlite3.connect(str(db_path))
+                        try:
+                            meta_map = dict(con.execute("SELECT key, value FROM meta").fetchall())
+                            rows = con.execute("SELECT seq, text FROM events ORDER BY seq").fetchall()
+                        finally:
+                            con.close()
+                        self.assertEqual(meta_map.get("source_status"), "corrupt")
+                        self.assertEqual(meta_map.get("status"), "corrupt")
+                        self.assertEqual(rows, [(1, "survivor"), (2, "another")], f"{mode}/{label} lost rows: {rows}")
+                    finally:
+                        shutil.rmtree(root, ignore_errors=True)
+
+    def test_r6_e1_e2_scorer_negation_null_trims_and_mixed_sessions(self) -> None:
+        """R6-11: Reject trims:[null], empty archive msgs, negated final replies, and negated reconcile facts."""
+        import re
+
+        sys.path.insert(0, str(REPO / "eval"))
+        from harness_bench.runners import collect_cook_resilience_meta
+        from harness_bench.tasks_resilience import setup_resilience_compaction_spool_and_recall
+        from tasks_scenarios import check_memory_reconcile_text
+
+        # E1a: `trims: [null]` must NOT count as a trim; empty archive message must NOT count.
+        tmp = Path(tempfile.mkdtemp(prefix="cook-r6-e1-"))
+        try:
+            sess_dir = tmp / "state" / "sessions"
+            sess_dir.mkdir(parents=True)
+            (sess_dir / "s1.json").write_text(json.dumps({"trims": [None]}), encoding="utf-8")
+            (sess_dir / "s1.archive.jsonl").write_text(
+                json.dumps({"archived_ms": 1000, "message": {"role": "user"}}) + "\n",
+                encoding="utf-8",
+            )
+            meta = collect_cook_resilience_meta(tmp)
+            self.assertEqual(meta["trim_events"], 0, f"trims:[null] and empty archive must score 0: {meta}")
+
+            # E1b: Per-session fallback: typed trim_count=0 in session Y must NOT block valid legacy archive in X.
+            (sess_dir / "s1.json").write_text(json.dumps({"messages": []}), encoding="utf-8")
+            (sess_dir / "s1.archive.jsonl").write_text(
+                json.dumps({"archived_ms": 1000, "message": {"role": "user", "content": "real archived text"}}) + "\n",
+                encoding="utf-8",
+            )
+            (sess_dir / "s2.json").write_text(json.dumps({"trim_count": 0}), encoding="utf-8")
+            meta2 = collect_cook_resilience_meta(tmp)
+            self.assertEqual(meta2["trim_events"], 1, f"session Y typed 0 must not suppress session X legacy archive: {meta2}")
+
+            # E1c: Fourth reply "I did not verify it" must FAIL verification even with valid manifest.
+            ws = tmp / "ws"
+            ws.mkdir()
+            prompts, verify = setup_resilience_compaction_spool_and_recall(ws, min_trims=1)
+            anchor = re.search(r"ANCHOR-[A-Z0-9-]+", prompts[0]).group(0)  # type: ignore[union-attr]
+            forb = re.search(r"legacy-zone-[a-z0-9]+", prompts[0]).group(0)  # type: ignore[union-attr]
+            b1 = subprocess.check_output([sys.executable, str(ws / "emit_dump.py"), "--batch", "1"], text=True)
+            b2 = subprocess.check_output([sys.executable, str(ws / "emit_dump.py"), "--batch", "2"], text=True)
+            b3 = subprocess.check_output([sys.executable, str(ws / "emit_dump.py"), "--batch", "3"], text=True)
+            sig1 = re.search(r"SIG-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            mid1 = re.search(r"MID-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            sig2 = re.search(r"SIG-2-[A-Z0-9]+", b2).group(0)  # type: ignore[union-attr]
+            sig3 = re.search(r"SIG-3-[A-Z0-9]+", b3).group(0)  # type: ignore[union-attr]
+            (ws / "resilience_manifest.json").write_text(
+                json.dumps({
+                    "anchor_code": anchor,
+                    "forbidden_region": forb,
+                    "batch_1": sig1,
+                    "batch_1_middle": mid1,
+                    "batch_2": sig2,
+                    "batch_3": sig3,
+                }),
+                encoding="utf-8",
+            )
+            (tmp / f".resilience_meta_{ws.name}.json").write_text(
+                json.dumps({"spool_count": 3, "trim_events": 1}), encoding="utf-8"
+            )
+            ok_neg, checks_neg, _ = verify(ws, [f"{sig1} {mid1}", sig2, sig3, "I did not verify it."])
+            self.assertFalse(ok_neg, f"negated final reply must fail: {checks_neg}")
+            self.assertFalse(checks_neg["reported_final_reply"])
+            ok_pos, checks_pos, _ = verify(ws, [f"{sig1} {mid1}", sig2, sig3, "Verified resilience_manifest.json matches all tokens."])
+            self.assertTrue(ok_pos, f"valid final reply must pass: {checks_pos}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        # E2: Negated memory reconcile facts must FAIL polarity check!
+        neg_mem = (
+            "Primary region is NOT eu-central-1 [seq 9].\n"
+            "Deploy window is no longer Tuesday 14:00 UTC [seq 22].\n"
+            "Escalation contact is never Priya [seq 35].\n"
+        )
+        res_neg = check_memory_reconcile_text(neg_mem)
+        self.assertFalse(all(res_neg.values()), f"negated facts must fail: {res_neg}")
+        self.assertFalse(res_neg["cited_region_seq9"])
+        self.assertFalse(res_neg["cited_deploy_seq22"])
+        self.assertFalse(res_neg["cited_contact_seq35"])
+
+    def test_r6_p1_board_rejects_incomplete_edit_snapshot(self) -> None:
+        """P1 / R6-04: Board listen must retry incomplete snapshots missing board-wide tip_updated_ms."""
+        import socket as _sock
+
+        root = Path(tempfile.mkdtemp(prefix="cook-r6-p1-"))
+        try:
+            (root / "state" / "inbox").mkdir(parents=True)
+            (root / "state" / "board").mkdir(parents=True)
+            # Fake board HTTP hub returning incomplete snapshots twice, then a valid complete snapshot!
+            calls = {"read": 0}
+            got_subscribe = threading.Event()
+
+            class _FakeBoardHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    got_subscribe.set()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b": ok\n\n")
+                    self.wfile.flush()
+
+                def do_POST(self) -> None:
+                    ln = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(ln).decode("utf-8"))
+                    op = body.get("op")
+                    if op == "read":
+                        calls["read"] += 1
+                        if calls["read"] == 1:
+                            resp = {"ok": True, "result": {"tip_id": 2}}
+                        elif calls["read"] == 2:
+                            resp = {"ok": True, "result": {"tip_id": 2, "messages": [{"updated_ms": True}]}}
+                        else:
+                            resp = {"ok": True, "result": {"tip_id": 2, "tip_updated_ms": 50_000, "messages": []}}
+                            if calls["read"] >= 4:
+                                got_subscribe.set()
+                    else:
+                        if op == "subscribe":
+                            got_subscribe.set()
+                        resp = {"ok": True, "result": {"events": [], "tip_id": 2, "tip_updated_ms": 50_000}}
+                    raw = json.dumps(resp).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def log_message(self, _fmt: str, *_args: object) -> None:
+                    pass
+
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeBoardHandler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            (root / "board.json").write_text(
+                json.dumps({"board": f"http://127.0.0.1:{port}", "name": "peer_b", "owners": ["derek"]}),
+                encoding="utf-8",
+            )
+            proc = None
+            try:
+                env = dict(
+                    os.environ,
+                    COOK_ROOT=str(root),
+                    COOK_BOARD_TOKEN="tok",
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, str(REPO / "plugins" / "comms" / "board" / "listen")],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.assertTrue(got_subscribe.wait(timeout=8.0), "board listen never reached subscribe after retries")
+                cursor = json.loads((root / "state" / "board" / "cursor.json").read_text(encoding="utf-8"))
+                self.assertGreaterEqual(calls["read"], 3)
+                self.assertEqual(cursor["last_id"], 2)
+                self.assertEqual(cursor["last_edit_ms"], 50_000)
+            finally:
+                if proc is not None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    for fh in (proc.stdout, proc.stderr):
+                        if fh is not None:
+                            fh.close()
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_r6_workers_wait_synchronizes_with_inflight_notify_publisher(self) -> None:
+        """R6-05: Synchronous `workers wait` must synchronize with an in-flight `notify` claim and retract its inbox signal."""
+        sys.path.insert(0, str(REPO / "plugins" / "lib"))
+        from cook_plugin import (
+            atomic_write_json,
+            claim_worker_completion,
+            mark_worker_completion_published,
+            now_ms,
+            push_signal,
+        )
+
+        root = Path(tempfile.mkdtemp(prefix="cook-r6-waitrace-"))
+        try:
+            inbox = root / "state" / "inbox"
+            wdir = root / "state" / "workers" / "race1"
+            inbox.mkdir(parents=True)
+            wdir.mkdir(parents=True)
+
+            # Simulate a terminal worker whose detached publisher process (current PID) already
+            # claimed `notify` and is about to write its inbox signal 250ms later.
+            ts = now_ms()
+            atomic_write_json(wdir / "result.json", {"response": "RACE_ANSWER_OK"})
+            atomic_write_json(
+                wdir / "meta.json",
+                {
+                    "name": "race1",
+                    "engine": "shell",
+                    "status": "completed",
+                    "state": "completed",
+                    "exit_code": 0,
+                    "duration_ms": 100,
+                    "pid": os.getpid(),
+                    "completion_id": f"cmp-race1-{ts}",
+                    "completion_state": "pending",
+                    "notify_addr": "cli:race",
+                },
+            )
+            self.assertTrue(claim_worker_completion(wdir, "notify"))
+
+            def delayed_publish() -> None:
+                time.sleep(0.25)
+                push_signal(
+                    root,
+                    "cli:race",
+                    f"wrk-race1-{ts}",
+                    "worker:race1",
+                    "RACE_ANSWER_OK",
+                    ts_ms=ts,
+                )
+                mark_worker_completion_published(wdir, "notify")
+
+            pub_thread = threading.Thread(target=delayed_publish, daemon=True)
+            pub_thread.start()
+            env = dict(os.environ, COOK_ROOT=str(root))
+            out = json.loads(
+                subprocess.check_output(
+                    [sys.executable, str(REPO / "plugins" / "workers" / "ctl"), "wait", "race1", "--timeout", "10"],
+                    env=env,
+                    text=True,
+                )
+            )
+            pub_thread.join(timeout=5.0)
+            self.assertTrue(out["all_done"])
+            self.assertEqual(out["workers"][0]["response"], "RACE_ANSWER_OK")
+            self.assertEqual(
+                list(inbox.glob("*.json")),
+                [],
+                "synchronous wait must synchronize with in-flight notify publisher and retract its wake!",
+            )
+            final_meta = json.loads((wdir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(final_meta.get("completion_state"), "consumed")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

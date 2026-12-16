@@ -14,17 +14,18 @@ pub use self::fs::{
     build_fresh_child_env, build_path_with_shim, create_private_dirs, fnv1a_hex, fnv1a_u64,
     is_executable_file, is_safe_identifier, iso_utc, next_id, now_ms, parse_env_file,
     read_regular_file_nofollow, replace_symlink_atomic, sanitize_endpoint_url, sanitize_session_id,
-    write_json_atomic, write_json_atomic_ephemeral, write_json_compact_atomic,
-    write_private_atomic, write_private_atomic_ephemeral, COOK_ENV_FRESH_VAR,
+    verify_owned_dir_no_symlink, write_json_atomic, write_json_atomic_ephemeral,
+    write_json_compact_atomic, write_private_atomic, write_private_atomic_ephemeral,
+    COOK_ENV_FRESH_VAR,
 };
 pub use self::os::{host_name, is_pid_alive, signal_pgid, signal_pid, DirWatcher, FileLock};
 pub use self::plugins::{
     discover_plugins, discover_tool_plugins, find_plugin, find_tool_plugin, PluginInfo, PluginKind,
 };
 pub use self::spools::{
-    EventLog, InboxSpool, LogDirection, MemoryRecord, NewMemoryEntry, OutboxSpool, SpooledEvent,
-    ThreadRecord, ThreadStore, TimerEntry, TimerStore, EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS,
-    MAX_TIMER_DELAY_SECS, MAX_TIMER_PROMPT_CHARS,
+    CompleteOutcome, EventLog, FileIdentity, InboxSpool, LogDirection, MemoryRecord,
+    NewMemoryEntry, OutboxSpool, SpooledEvent, ThreadRecord, ThreadStore, TimerEntry, TimerStore,
+    EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS, MAX_TIMER_DELAY_SECS, MAX_TIMER_PROMPT_CHARS,
 };
 
 use crate::error::{Error, Result};
@@ -359,6 +360,32 @@ pub struct PromoteMeta {
     /// Optional post-reload continuation note delivered only after the promoted binary is verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_note: Option<String>,
+}
+
+impl PromoteMeta {
+    /// Deterministic occurrence key shared by Layer 0 (`cook boot`) and the kernel admission guard.
+    #[must_use]
+    pub fn occurrence_key(&self) -> String {
+        self.occurrence_id.clone().unwrap_or_else(|| {
+            format!(
+                "prom-{}",
+                fnv1a_hex(&format!("{}|{}", self.release_path, self.promoted_ms))
+            )
+        })
+    }
+
+    /// Canonical post-reload continuation payload text if `continuation_note` is non-empty.
+    #[must_use]
+    pub fn expected_continuation_text(&self) -> Option<String> {
+        let note = self.continuation_note.as_deref()?.trim();
+        if note.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Post-reload continuation (release {}):\n{note}",
+            self.release_path
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------

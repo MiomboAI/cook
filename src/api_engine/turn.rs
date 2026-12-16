@@ -2,15 +2,15 @@
 //! [`TurnGovernor`] (step/wall-clock limits, lossless live steering, and cancellation).
 
 use crate::api_engine::session::{
-    format_trim_note, history_wire_char_len, insert_trim_notice, trim_history_low_water,
+    format_trim_note, history_wire_char_len, insert_trim_notice, trim_history_low_water_at_root,
     SessionStore, StoredSession, TrimReport, TurnStepStats, IMAGE_BUDGET_CHARS,
 };
 use crate::api_engine::tools::{execute_tool_batch, truncate_chars, ToolContext, ToolOutput};
 use crate::api_engine::wire::{
     append_steer_message, append_tool_results, build_request_body, count_images_in_messages,
     evict_oldest_images_in_messages, messages_contain_images, read_step_response,
-    remove_trailing_harness_note, rollback_steer_edits, strip_tool_calls_from_assistant_message,
-    RequestOptions, SteerUndo, StepOutput, StopReason, StreamAbort, ToolMode,
+    rollback_steer_edits, strip_tool_calls_from_assistant_message, RequestOptions, SteerUndo,
+    StepOutput, StopReason, StreamAbort, ToolMode,
 };
 use crate::api_engine::{
     ApiConfig, ApiProtocol, ModelCaps, ModelCapsCache, DEFAULT_ANTHROPIC_MAX_TOKENS,
@@ -34,7 +34,7 @@ const MAX_TRUNCATED_RETRIES: usize = 3;
 const MAX_EOF_RETRIES: usize = 2;
 const MAX_ACTIVE_INLINE_IMAGES: usize = 4;
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
-const MIN_REQUEST_TIMEOUT: Duration = Duration::from_millis(50);
+const MIN_POSIX_TIMEOUT: Duration = Duration::from_millis(1);
 const LOW_TIME_WARN_SECS: u64 = 90;
 const MIN_BUDGET_FOR_TIME_WARN_SECS: u64 = 120;
 const BUDGET_SIGNAL_MIN_STEPS: usize = 4;
@@ -179,6 +179,7 @@ struct TurnState<'a> {
     session_id: &'a str,
     session: &'a mut StoredSession,
     active_turn_start: usize,
+    active_root_block_idx: usize,
     stats: TurnStepStats,
     served_model: Option<String>,
 }
@@ -260,9 +261,7 @@ impl TurnRuntime<'_> {
             if remaining.is_zero() {
                 return Err(ApiCallError::Other(Error::timeout("turn deadline reached")));
             }
-            let req_timeout = remaining
-                .min(self.cfg.http_timeout)
-                .max(MIN_REQUEST_TIMEOUT);
+            let req_timeout = remaining.min(self.cfg.http_timeout).max(MIN_POSIX_TIMEOUT);
             let mut req = self
                 .http
                 .post(url)
@@ -285,9 +284,15 @@ impl TurnRuntime<'_> {
                 Ok(resp) => return Ok(resp),
                 Err(ureq::Error::Status(code, resp)) => {
                     let retry_after = parse_retry_after_ms(&resp);
-                    let detail = match read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES) {
+                    let detail = match read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES, gov) {
                         Ok(s) => s,
-                        Err((partial, err)) => {
+                        Err(ErrorBodyReadErr::Cancelled) => return Err(ApiCallError::Cancelled),
+                        Err(ErrorBodyReadErr::Deadline) => {
+                            return Err(ApiCallError::Other(Error::timeout(format!(
+                                "HTTP {code} error body timed out at turn deadline"
+                            ))));
+                        }
+                        Err(ErrorBodyReadErr::Io(partial, err)) => {
                             gov.poll_cancel_only();
                             if gov.is_cancelled() {
                                 return Err(ApiCallError::Cancelled);
@@ -644,11 +649,12 @@ impl TurnRuntime<'_> {
         }
         let archive_hint = self.store.archive_path(state.session_id);
         let mut staged = state.session.messages.clone();
-        let trim = trim_history_low_water(
+        let trim = trim_history_low_water_at_root(
             &mut staged,
             max_chars,
             self.cfg.protocol,
             state.active_turn_start,
+            state.active_root_block_idx,
             send_active_reasoning,
             Some(archive_hint.as_path()),
         );
@@ -669,6 +675,7 @@ impl TurnRuntime<'_> {
         state.session.messages = staged;
         state.session.trim_count = state.session.trim_count.saturating_add(1);
         state.active_turn_start = trim.new_active_turn_start.min(state.session.messages.len());
+        state.active_root_block_idx = trim.new_active_root_block_idx;
         // Only insert a synthetic boundary notice when messages were actually dropped; in-place
         // tool-output compaction already marks each compacted tool result inline with its archive
         // path, leaving `messages[0]` untouched for KV-cache reuse and strict role alternation.
@@ -749,7 +756,18 @@ impl TurnRuntime<'_> {
                     state.served_model = Some(m);
                 }
                 if !out.text.trim().is_empty() {
-                    if out.has_assistant_content {
+                    // Tools are disabled during wrap-up: sanitize away any provider-emitted
+                    // tool_calls/tool_use blocks before persisting so no orphan ever lands on disk.
+                    if !out.tool_calls.is_empty() {
+                        if let Some(clean_msg) = strip_tool_calls_from_assistant_message(
+                            self.cfg.protocol,
+                            &out.assistant_message,
+                            &out.text,
+                            &out.thinking,
+                        ) {
+                            state.session.messages.push(clean_msg);
+                        }
+                    } else if out.has_assistant_content {
                         state.session.messages.push(out.assistant_message);
                     }
                     (out.text, true)
@@ -796,6 +814,7 @@ pub(super) fn run_unified_turn(
     session_id: &str,
     session: &mut StoredSession,
     active_turn_start: usize,
+    active_root_block_idx: usize,
     req: &TurnRequest<'_>,
 ) -> Result<UnifiedTurnOutput> {
     let url = rt.cfg.endpoint_url();
@@ -808,6 +827,7 @@ pub(super) fn run_unified_turn(
         session_id,
         session,
         active_turn_start,
+        active_root_block_idx,
         stats: TurnStepStats::default(),
         served_model: None,
     };
@@ -822,6 +842,7 @@ pub(super) fn run_unified_turn(
     let mut applied_steers = 0usize;
     let mut unapplied_steers = 0usize;
     let mut steer_undo: Vec<SteerUndo> = Vec::new();
+    let mut last_cutoff_note_undo: Option<SteerUndo> = None;
 
     rt.store.save_checkpoint(state.session_id, state.session);
 
@@ -841,6 +862,7 @@ pub(super) fn run_unified_turn(
         }
         let entry_steers = gov.take_steers();
         if !entry_steers.is_empty() {
+            last_cutoff_note_undo = None;
             for s in entry_steers {
                 if let Some(op) =
                     append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s)
@@ -1055,14 +1077,13 @@ pub(super) fn run_unified_turn(
                 max_tokens_retries += 1;
                 if step_out.text.trim().is_empty() {
                     // Reasoning exhausted max_tokens before emitting any visible reply or tool call:
-                    // avoid bloating history with a giant truncated CoT, replace any prior cutoff
-                    // steer instead of stacking duplicates, and hand off the final ~800 chars of
-                    // thought (OpenAI or Anthropic) so the model emits a small concrete step.
-                    remove_trailing_harness_note(
-                        rt.cfg.protocol,
-                        &mut state.session.messages,
-                        "[harness] previous step hit max_tokens",
-                    );
+                    // avoid bloating history with a giant truncated CoT, replace ONLY a synthetic
+                    // cutoff steer inserted by this loop (never a real user prompt matching text!),
+                    // and hand off the final ~800 chars of thought so the model emits a short step.
+                    if let Some(prev_op) = last_cutoff_note_undo.take() {
+                        let mut undo = vec![prev_op];
+                        rollback_steer_edits(&mut state.session.messages, &mut undo);
+                    }
                     let tail = tail_chars(step_out.thinking.trim(), 800);
                     let limit_label = rt
                         .cfg
@@ -1078,8 +1099,10 @@ pub(super) fn run_unified_turn(
                             "[harness] previous step hit max_tokens{limit_label} while reasoning before emitting output (ended with: \"...{tail}\"). Continue with a shorter step."
                         )
                     };
-                    append_steer_message(rt.cfg.protocol, &mut state.session.messages, &note);
+                    last_cutoff_note_undo =
+                        append_steer_message(rt.cfg.protocol, &mut state.session.messages, &note);
                 } else {
+                    last_cutoff_note_undo = None;
                     reply_prefix.push_str(&step_out.text);
                     if truncated_tool_batch {
                         // Never persist discarded tool_calls/tool_use blocks without tool results!
@@ -1161,6 +1184,7 @@ pub(super) fn run_unified_turn(
             });
         }
         max_tokens_retries = 0;
+        last_cutoff_note_undo = None;
         reply_prefix.clear();
 
         // Check for user cancel OR urgent live steer before spawning any side-effecting tools.
@@ -1385,18 +1409,62 @@ pub(super) fn run_unified_turn(
     }
 }
 
+enum ErrorBodyReadErr {
+    Cancelled,
+    Deadline,
+    Io(String, io::Error),
+}
+
 fn read_bounded_error_body(
     resp: ureq::Response,
     limit: usize,
-) -> std::result::Result<String, (String, io::Error)> {
-    let mut reader = resp.into_reader().take(limit as u64);
+    gov: &TurnGovernor<'_>,
+) -> std::result::Result<String, ErrorBodyReadErr> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+
+    let (tx, rx) = mpsc::sync_channel::<std::result::Result<Vec<u8>, io::Error>>(4);
+    let _ = thread::Builder::new()
+        .name("api-err-body".into())
+        .spawn(move || {
+            let mut reader = resp.into_reader().take(limit as u64);
+            let mut chunk = [0u8; 2048];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(Ok(chunk[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+        });
+
     let mut buf = Vec::new();
-    let mut chunk = [0u8; 2048];
     loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(err) => return Err((String::from_utf8_lossy(&buf).into_owned(), err)),
+        gov.poll_cancel_only();
+        if gov.is_cancelled() {
+            return Err(ErrorBodyReadErr::Cancelled);
+        }
+        let rem = gov.deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(ErrorBodyReadErr::Deadline);
+        }
+        let wait = rem.min(CANCEL_WATCH_POLL);
+        match rx.recv_timeout(wait) {
+            Ok(Ok(bytes)) => buf.extend_from_slice(&bytes),
+            Ok(Err(err)) => {
+                return Err(ErrorBodyReadErr::Io(
+                    String::from_utf8_lossy(&buf).into_owned(),
+                    err,
+                ));
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())

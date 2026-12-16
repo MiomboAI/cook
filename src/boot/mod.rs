@@ -12,8 +12,8 @@ use crate::error::{Error, Result};
 use crate::kernel::EXIT_RELOAD;
 use crate::store::{
     build_fresh_child_env, create_private_dirs, next_id, next_seq, now_ms, parse_env_file,
-    read_regular_file_nofollow, replace_symlink_atomic, signal_pid, write_json_atomic, Address,
-    Event, InboxSpool, Layout, PromoteMeta,
+    read_regular_file_nofollow, replace_symlink_atomic, signal_pid, verify_owned_dir_no_symlink,
+    write_json_atomic, Address, Event, InboxSpool, Layout, PromoteMeta,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -439,26 +439,22 @@ fn mark_promotion_verified(
     if !meta.pending_verify || Path::new(&meta.release_path) != active_bin {
         return true;
     }
-    let occ_key = meta.occurrence_id.clone().unwrap_or_else(|| {
-        format!(
-            "prom-{}",
-            crate::store::fnv1a_hex(&format!("{}|{}", meta.release_path, meta.promoted_ms))
-        )
-    });
+    let occ_key = meta.occurrence_key();
     let state_parent = path.parent().unwrap_or_else(|| layout.root());
+    if let Err(err) = verify_owned_dir_no_symlink(layout.root(), state_parent, true) {
+        eprintln!("boot: invalid promotion state dir (refusing to retire promotion): {err}");
+        return false;
+    }
     let receipt_path = state_parent.join(format!(
         ".promote-enqueued-{}.done",
         crate::store::fnv1a_hex(&occ_key)
     ));
     // Deliver any continuation note at most ONCE per promotion occurrence BEFORE clearing
-    // `pending_verify`. Both an in-memory set and a verified regular-file receipt containing
-    // the exact occurrence identity ensure invalid markers or failed writes never silently retire.
-    if let Some(note) = meta
-        .continuation_note
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
+    // `pending_verify`. The kernel defers any inbox entry matching `occ_key` while
+    // `pending_verify == true`, so `push_with_key` remains idempotent and rejects any conflicting
+    // payload; we only record `occ_key` in `enqueued_occurrences` AFTER the durable receipt marker
+    // persists so a failed marker write is always retried cleanly.
+    if let Some(expected_text) = meta.expected_continuation_text() {
         if !enqueued_occurrences.contains(&occ_key) {
             let receipt_already_valid = match check_promote_receipt(&receipt_path, &occ_key) {
                 Ok(valid) => valid,
@@ -470,14 +466,17 @@ fn mark_promotion_verified(
                 }
             };
             if !receipt_already_valid {
+                if let Err(err) =
+                    verify_owned_dir_no_symlink(layout.root(), &layout.inbox_dir(), false)
+                {
+                    eprintln!("boot: invalid promotion inbox dir (will retry): {err}");
+                    return false;
+                }
                 let ev = Event::signal(
                     occ_key.clone(),
                     meta.notify_addr.clone(),
                     "promote",
-                    format!(
-                        "Post-reload continuation (release {}):\n{note}",
-                        meta.release_path
-                    ),
+                    expected_text,
                     now_ms(),
                 );
                 if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&occ_key, &ev) {
@@ -490,11 +489,10 @@ fn mark_promotion_verified(
                     eprintln!(
                         "boot: failed persisting promotion receipt marker (will retry): {err}"
                     );
-                    enqueued_occurrences.insert(occ_key.clone());
                     return false;
                 }
-                enqueued_occurrences.insert(occ_key.clone());
             }
+            enqueued_occurrences.insert(occ_key.clone());
         }
     }
     meta.continuation_note = None;

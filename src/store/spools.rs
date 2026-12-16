@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -24,13 +24,44 @@ pub const MAX_PENDING_TIMERS: usize = 32;
 pub const MAX_TIMER_PROMPT_CHARS: usize = 4_000;
 const CORRUPT_QUARANTINE_GRACE: Duration = Duration::from_millis(500);
 
-/// One spooled inbound event on disk paired with its file path.
+/// Stable POSIX filesystem identity `(st_dev, st_ino)` for verifying spool files and directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity {
+    /// Device ID.
+    pub dev: u64,
+    /// Inode number.
+    pub ino: u64,
+}
+
+impl FileIdentity {
+    fn from_meta(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+}
+
+/// Outcome of verified inbox event retirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompleteOutcome {
+    /// The exact inbox file was unlinked from the verified inbox directory.
+    Removed,
+    /// The file was already absent inside the same verified non-symlink inbox directory.
+    AlreadyGoneSameDir,
+}
+
+/// One spooled inbound event on disk paired with its file path and filesystem identities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpooledEvent {
     /// File path to unlink once processed.
     pub path: PathBuf,
     /// Deserialized event.
     pub event: Event,
+    /// `(dev, ino)` of the `state/inbox/` directory when this event was scanned.
+    pub inbox_dir_id: Option<FileIdentity>,
+    /// `(dev, ino)` of the spooled file when it was scanned.
+    pub file_id: Option<FileIdentity>,
 }
 
 /// Durable inbound event directory (`state/inbox/`).
@@ -124,14 +155,33 @@ impl InboxSpool {
     ///
     /// Returns an error if the directory cannot be listed.
     pub fn scan_excluding(&self, already_seen: &HashSet<PathBuf>) -> Result<Vec<SpooledEvent>> {
+        let dir_meta = fs::symlink_metadata(&self.dir).map_err(|err| {
+            Error::io(format!("inspecting inbox dir {}", self.dir.display()), err)
+        })?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(Error::invalid_input(format!(
+                "inbox path must be a real directory: {}",
+                self.dir.display()
+            )));
+        }
+        let inbox_dir_id = Some(FileIdentity::from_meta(&dir_meta));
         let mut out = Vec::new();
         for path in list_sorted_json(&self.dir)? {
             if already_seen.contains(&path) {
                 continue;
             }
+            let file_id = fs::symlink_metadata(&path)
+                .ok()
+                .filter(|m| m.file_type().is_file())
+                .map(|m| FileIdentity::from_meta(&m));
             match fs::read_to_string(&path) {
                 Ok(raw) => match serde_json::from_str::<Event>(&raw) {
-                    Ok(event) => out.push(SpooledEvent { path, event }),
+                    Ok(event) => out.push(SpooledEvent {
+                        path,
+                        event,
+                        inbox_dir_id,
+                        file_id,
+                    }),
                     Err(err) => {
                         if is_older_than(&path, CORRUPT_QUARANTINE_GRACE) {
                             eprintln!("inbox: quarantining corrupt {} ({err})", path.display());
@@ -201,6 +251,85 @@ impl InboxSpool {
         }
         if let Some(sidecar) = attempt_sidecar_path(path) {
             let _ = fs::remove_file(sidecar);
+        }
+    }
+
+    /// Verify that `self.dir` has not been replaced/symlinked since `spooled` was scanned, then
+    /// unlink the exact inbox file and its attempt sidecar.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the inbox directory was replaced or symlinked, if the path points to a
+    /// different file inode or non-regular file, or if unlinking fails.
+    pub fn try_complete_verified(&self, spooled: &SpooledEvent) -> Result<CompleteOutcome> {
+        let dir_meta = fs::symlink_metadata(&self.dir).map_err(|err| {
+            Error::io(
+                format!("verifying inbox directory {}", self.dir.display()),
+                err,
+            )
+        })?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(Error::invalid_input(format!(
+                "inbox directory {} is not a real directory",
+                self.dir.display()
+            )));
+        }
+        if let Some(expected_dir) = spooled.inbox_dir_id {
+            if FileIdentity::from_meta(&dir_meta) != expected_dir {
+                return Err(Error::msg(format!(
+                    "inbox directory {} was replaced before event {} could be retired",
+                    self.dir.display(),
+                    spooled.event.id
+                )));
+            }
+        }
+        match fs::symlink_metadata(&spooled.path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(sidecar) = attempt_sidecar_path(&spooled.path) {
+                    let _ = fs::remove_file(sidecar);
+                }
+                return Ok(CompleteOutcome::AlreadyGoneSameDir);
+            }
+            Err(err) => {
+                return Err(Error::io(
+                    format!("inspecting {}", spooled.path.display()),
+                    err,
+                ));
+            }
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(Error::invalid_input(format!(
+                        "inbox entry {} is not a regular file",
+                        spooled.path.display()
+                    )));
+                }
+                if let Some(expected_file) = spooled.file_id {
+                    if FileIdentity::from_meta(&meta) != expected_file {
+                        return Err(Error::msg(format!(
+                            "inbox entry {} inode changed before retirement",
+                            spooled.path.display()
+                        )));
+                    }
+                }
+            }
+        }
+        match fs::remove_file(&spooled.path) {
+            Ok(()) => {
+                if let Some(sidecar) = attempt_sidecar_path(&spooled.path) {
+                    let _ = fs::remove_file(sidecar);
+                }
+                Ok(CompleteOutcome::Removed)
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(sidecar) = attempt_sidecar_path(&spooled.path) {
+                    let _ = fs::remove_file(sidecar);
+                }
+                Ok(CompleteOutcome::AlreadyGoneSameDir)
+            }
+            Err(err) => Err(Error::io(
+                format!("removing {}", spooled.path.display()),
+                err,
+            )),
         }
     }
 

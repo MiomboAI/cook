@@ -228,6 +228,63 @@ pub fn create_private_dirs(path: &Path) -> Result<()> {
         .map_err(|err| Error::io(format!("creating private dir {}", path.display()), err))
 }
 
+/// Verify every component of `dir` beneath `root` is a real directory (never a symlink or regular
+/// file), without rejecting legitimate OS symlinks above `root` (e.g. `/var` -> `/private/var`).
+///
+/// # Errors
+///
+/// Returns an error if any checked component is a symlink, non-directory, inaccessible, or (when
+/// `require_exists` is `true`) missing.
+pub fn verify_owned_dir_no_symlink(root: &Path, dir: &Path, require_exists: bool) -> Result<()> {
+    if let Ok(rel) = dir.strip_prefix(root) {
+        let mut cur = root.to_path_buf();
+        for comp in rel.components() {
+            cur.push(comp);
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(Error::invalid_input(format!(
+                        "storage directory must not be a symlink: {}",
+                        cur.display()
+                    )));
+                }
+                Ok(meta) if !meta.file_type().is_dir() => {
+                    return Err(Error::invalid_input(format!(
+                        "storage path must be a directory: {}",
+                        cur.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    if require_exists {
+                        return Err(Error::io(
+                            format!("missing directory {}", cur.display()),
+                            err,
+                        ));
+                    }
+                    return Ok(());
+                }
+                Err(err) => {
+                    return Err(Error::io(format!("inspecting {}", cur.display()), err));
+                }
+            }
+        }
+        return Ok(());
+    }
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error::invalid_input(format!(
+            "storage directory must not be a symlink: {}",
+            dir.display()
+        ))),
+        Ok(meta) if !meta.file_type().is_dir() => Err(Error::invalid_input(format!(
+            "storage path must be a directory: {}",
+            dir.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !require_exists => Ok(()),
+        Err(err) => Err(Error::io(format!("inspecting {}", dir.display()), err)),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WriteDurability {
     Synced,

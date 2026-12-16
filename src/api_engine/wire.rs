@@ -39,6 +39,9 @@ const MAX_SSE_WIRE_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum distinct tool calls / content blocks retained in a single model step.
 const MAX_SSE_TOOL_CALLS: usize = 256;
 const MAX_SSE_BLOCKS: usize = 256;
+/// Maximum byte length of retained provider `model` metadata so oversized metadata cannot escape
+/// the per-step retained content budget.
+const MAX_SERVED_MODEL_BYTES: usize = 4_096;
 
 /// Exact reversible edit record for an uncommitted live steer appended to `messages`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -746,51 +749,15 @@ pub(super) fn rollback_steer_edits(messages: &mut Vec<Value>, undo_stack: &mut V
     }
 }
 
-/// Remove a trailing synthetic `[harness] previous step hit max_tokens...` steer message/block
-/// before adding a refreshed one, handling both OpenAI string and Anthropic array user content.
-pub(super) fn remove_trailing_harness_note(
-    protocol: ApiProtocol,
-    messages: &mut Vec<Value>,
-    prefix: &str,
-) {
-    match protocol {
-        ApiProtocol::OpenAi => {
-            if messages.last().is_some_and(|m| {
-                m.get("role").and_then(Value::as_str) == Some("user")
-                    && m.get("content")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.starts_with(prefix))
-            }) {
-                messages.pop();
-            }
-        }
-        ApiProtocol::Anthropic => {
-            let pop_whole = if let Some(last) = messages.last_mut() {
-                if last.get("role").and_then(Value::as_str) == Some("user") {
-                    if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
-                        if arr.last().is_some_and(|b| {
-                            b.get("type").and_then(Value::as_str) == Some("text")
-                                && b.get("text")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|s| s.starts_with(prefix))
-                        }) {
-                            arr.pop();
-                        }
-                        arr.is_empty()
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if pop_whole {
-                messages.pop();
-            }
-        }
+fn validate_served_model(model: &str, content_bytes: &mut usize, label: &str) -> Result<String> {
+    if model.len() > MAX_SERVED_MODEL_BYTES {
+        return Err(Error::invalid_input(format!(
+            "{label} model metadata exceeded safety limit ({} > {MAX_SERVED_MODEL_BYTES} bytes)",
+            model.len()
+        )));
     }
+    charge_content(content_bytes, model.len(), label)?;
+    Ok(model.to_string())
 }
 
 /// Attach an ephemeral prompt-cache breakpoint in-place to the last block of the latest user
@@ -1269,7 +1236,7 @@ fn read_openai_response(
         }
         if served_model.is_none() {
             if let Some(m) = chunk.get("model").and_then(Value::as_str) {
-                served_model = Some(m.to_string());
+                served_model = Some(validate_served_model(m, &mut content_bytes, "OpenAI")?);
             }
         }
         if let Some(u) = chunk.get("usage").filter(|v| v.is_object()) {
@@ -1413,10 +1380,11 @@ fn parse_openai_json(resp: &Value, on_delta: Option<StreamCallback<'_>>) -> Resu
             truncate_chars(&err.to_string(), 320)
         )));
     }
-    let served_model = resp
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let mut content_bytes: usize = 0;
+    let served_model = match resp.get("model").and_then(Value::as_str) {
+        Some(m) => Some(validate_served_model(m, &mut content_bytes, "OpenAI")?),
+        None => None,
+    };
     let choice = resp
         .get("choices")
         .and_then(Value::as_array)
@@ -1583,7 +1551,8 @@ fn read_anthropic_response(
             Some("message_start") => {
                 if let Some(msg) = ev.get("message") {
                     if let Some(m) = msg.get("model").and_then(Value::as_str) {
-                        served_model = Some(m.to_string());
+                        served_model =
+                            Some(validate_served_model(m, &mut content_bytes, "Anthropic")?);
                     }
                     if let Some(u) = msg.get("usage").filter(|v| v.is_object()) {
                         usage.merge_anthropic(u);
@@ -1830,10 +1799,11 @@ fn parse_anthropic_json(resp: &Value, on_delta: Option<StreamCallback<'_>>) -> R
             truncate_chars(&detail, 320)
         )));
     }
-    let served_model = resp
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let mut content_bytes: usize = 0;
+    let served_model = match resp.get("model").and_then(Value::as_str) {
+        Some(m) => Some(validate_served_model(m, &mut content_bytes, "Anthropic")?),
+        None => None,
+    };
     let blocks = resp
         .get("content")
         .and_then(Value::as_array)

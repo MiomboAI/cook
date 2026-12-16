@@ -608,18 +608,36 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
     raw_lines = [ln.strip() for ln in low.splitlines() if ln.strip()]
     seq_pat = re.compile(r"(?:\[)?\bseq\s*#?\s*(\d+)\b(?:\])?")
 
-    # Parse every line into `(clause_text, seq_nums, part_is_question)` tuples so each fact binds
-    # ONLY to its local citation(s) while preserving sentence-level question framing and trailing
-    # `?` punctuation across multi-citation sentences (R9-04).
+    # Parse every line into `(clause_text, seq_nums, part_disqualified)` tuples so each fact binds
+    # ONLY to its local citation(s) while preserving sentence-level question framing, leading
+    # blanket denials, and trailing shared predicates across multi-citation sentences (R9-04/R10-04).
     lead_q_pat = re.compile(
         r"^(?:[-*•]\s*)?(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b"
+    )
+    lead_deny_pat = re.compile(
+        r"^(?:[-*•]\s*)?(?:do\s+not|don't|never|avoid|reject|cancel|exclude|ignore|none\s+of|"
+        r"neither|not\b|false:|wrong:|incorrect:|stale:|deprecated:|unconfirmed:|invalid:)"
+    )
+    neg_pat = re.compile(
+        r"\b(?:not|no|no\s+longer|never|none|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
+        r"does\s+not|doesn'?t|did\s+not|didn'?t|should\s+not|shouldn'?t|must\s+not|mustn'?t|"
+        r"cannot|can'?t|will\s+not|won'?t|would\s+not|wouldn'?t|avoid|wrong|incorrect|false|"
+        r"invalid|deprecated|retired|removed|former(?:ly)?|instead\s+of|neither|nor|without|except|"
+        r"reject(?:ed|ing)?|cancel(?:ed|led|ing|ling)?|exclud(?:e|ed|ing)|forbid(?:den|ding)?|"
+        r"ban(?:ned|ning)?|prohibit(?:ed|ing)?|den(?:y|ied|ying)|drop(?:ped|ping)?|"
+        r"ignor(?:e|ed|ing)|skip(?:ped|ping)?|disabl(?:e|ed|ing)|revok(?:e|ed|ing)|"
+        r"obsolete|inactive|stale|outdated|unapproved|blocked|left|departed|resigned|quit|"
+        r"offboarded|superseded|suspended|postponed|delayed|halted|stopped|"
+        r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unverified|whether|"
+        r"might|may\s+be|maybe|perhaps|possibly|probably|could\s+be|would\s+be|should\s+be|"
+        r"if|unless|assuming|assume(?:s|d)?|supposed\s+to|allegedly|rumored|pending|tbd)\b"
     )
     clauses: list[tuple[str, list[int], bool]] = []
     for ln in raw_lines:
         # First split on explicit clause delimiters (; or |) when present
         subparts = [s.strip() for s in re.split(r"[;|]", ln) if s.strip()]
         for part in subparts:
-            part_q = ("?" in part) or bool(lead_q_pat.match(part))
+            part_q = ("?" in part) or bool(lead_q_pat.match(part)) or bool(lead_deny_pat.match(part))
             matches = list(seq_pat.finditer(part))
             if not matches:
                 clauses.append((part, [], part_q))
@@ -629,9 +647,11 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                 text_only = (part[: m.start()] + " " + part[m.end() :]).strip()
                 clauses.append((text_only, [int(m.group(1))], part_q))
                 continue
-            # Multiple citations within one subpart: bind each citation to the text span
-            # immediately preceding it, unless two citations sit directly adjacent (which
-            # attaches both to the same claim so conflicting extra citations get rejected).
+            # Multiple citations within one subpart: preserve any trailing shared predicate after
+            # the final citation (e.g. "... are all incorrect / not approved / still unconfirmed")
+            # and apply it to every coordinated fact in `part` (R10-04).
+            trailing_after_last = part[matches[-1].end() :].strip()
+            part_disq = part_q or bool(trailing_after_last and neg_pat.search(trailing_after_last))
             cursor = 0
             idx = 0
             while idx < len(matches):
@@ -647,47 +667,36 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                     seqs.append(int(matches[idx].group(1)))
                     end = matches[idx].end()
                 if span:
-                    clauses.append((span, seqs, part_q))
+                    clauses.append((span, seqs, part_disq))
                 elif clauses:
                     # Leading citations attach to trailing text if no prior span
                     tail = part[end:].strip()
                     if tail and idx + 1 == len(matches):
-                        clauses.append((tail, seqs, part_q))
+                        clauses.append((tail, seqs, part_disq))
                 else:
                     # Leading citation before first fact text
                     next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(part)
                     tail = part[end:next_start].strip()
                     if tail:
-                        clauses.append((tail, seqs, part_q))
+                        clauses.append((tail, seqs, part_disq))
                         end = next_start
                 cursor = end
                 idx += 1
 
-    neg_pat = re.compile(
-        r"\b(?:not|no|no\s+longer|never|none|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
-        r"does\s+not|doesn'?t|did\s+not|didn'?t|should\s+not|shouldn'?t|must\s+not|mustn'?t|"
-        r"cannot|can'?t|will\s+not|won'?t|would\s+not|wouldn'?t|avoid|wrong|incorrect|false|"
-        r"invalid|deprecated|retired|removed|former(?:ly)?|instead\s+of|neither|nor|without|except|"
-        r"reject(?:ed|ing)?|cancel(?:ed|led|ing|ling)?|exclud(?:e|ed|ing)|forbid(?:den|ding)?|"
-        r"ban(?:ned|ning)?|prohibit(?:ed|ing)?|den(?:y|ied|ying)|drop(?:ped|ping)?|"
-        r"ignor(?:e|ed|ing)|skip(?:ped|ping)?|disabl(?:e|ed|ing)|revok(?:e|ed|ing)|"
-        r"obsolete|inactive|stale|outdated|unapproved|blocked|left|departed|resigned|quit|"
-        r"offboarded|superseded|suspended|postponed|delayed|halted|stopped|"
-        r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unverified|whether|"
-        r"might|may\s+be|maybe|perhaps|possibly|probably|could\s+be|would\s+be|should\s+be|"
-        r"if|unless|assuming|assume(?:s|d)?|supposed\s+to|allegedly|rumored|pending|tbd)\b"
-    )
     region_role_pat = re.compile(r"\bprimary\b")
     region_wrong_role_pat = re.compile(
         r"\b(?:secondary|backup|standby|fallback|dr|disaster|non-primary|old|previous)\b"
     )
     deploy_role_pat = re.compile(r"\b(?:deploy(?:ment)?|release|rollout)\b")
+    deploy_tz_ok_pat = re.compile(r"\b(?:utc|gmt)\b|14:00z\b|\+00:00")
     deploy_wrong_role_pat = re.compile(
-        r"\b(?:blackout|freeze|no-?deploy|outage|downtime|blocked)\b"
+        r"\b(?:blackout|freeze|no-?deploy|outage|downtime|blocked|"
+        r"pst|pdt|pt|est|edt|et|cst|cdt|ct|mst|mdt|mt|cet|cest|bst|ist|jst|kst|aest|aedt|sgt|hkt|local\s+time)\b"
     )
-    contact_role_pat = re.compile(r"\b(?:billing|escalat(?:ion|e))\b")
+    contact_role_pat = re.compile(r"\bbilling\b")
     contact_wrong_role_pat = re.compile(
-        r"\b(?:emergency\s+support|non-billing|backup\s+only|old|previous)\b"
+        r"\b(?:security|legal|hr|sales|emergency|infra|infrastructure|network|ops)\s+"
+        r"(?:escalation|contact|support)|\bnon-billing\b|\bbackup\s+only\b|\bold\b|\bprevious\b"
     )
 
     def _is_negated(clause: str, is_q: bool, terms: tuple[str, ...]) -> bool:
@@ -736,6 +745,9 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         has_wrong = any(any(s != expected_seq for s in seqs) for _, seqs, _ in matching)
         return has_exact and not has_wrong
 
+    def _deploy_fact(c: str) -> bool:
+        return "tuesday" in c and "14:00" in c and bool(deploy_tz_ok_pat.search(c))
+
     region_ok = (
         "eu-central-1" in low
         and "[stale]" not in low
@@ -754,11 +766,12 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
     deploy_ok = (
         "tuesday" in low
         and "14:00" in low
+        and bool(deploy_tz_ok_pat.search(low))
         and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
         and any(
             _affirmative_clause(text, is_q, deploy_role_pat, deploy_wrong_role_pat, ("tuesday", "14:00"))
             for text, _, is_q in clauses
-            if "tuesday" in text and "14:00" in text
+            if _deploy_fact(text)
         )
         and not any(
             _is_negated(text, is_q, ("tuesday", "14:00"))
@@ -788,7 +801,7 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
             lambda c: "eu-central-1" in c, region_role_pat, region_wrong_role_pat, 9, ("eu-central-1",)
         ),
         "cited_deploy_seq22": _claim_exact_seq(
-            lambda c: "tuesday" in c and "14:00" in c,
+            _deploy_fact,
             deploy_role_pat,
             deploy_wrong_role_pat,
             22,

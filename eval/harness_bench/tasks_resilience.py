@@ -131,7 +131,14 @@ def setup_resilience_compaction_spool_and_recall(
         )
         r4_low = r4_norm.lower()
         r4_clean = re.sub(
-            r"\bno\s+(?:errors?|issues?|problems?|discrepanc(?:y|ies)|mismatch(?:es)?|failures?|diff(?:s|erences?)?)\b",
+            r"\b(?:no|zero|without\s+any)\s+(?:errors?|issues?|problems?|discrepanc(?:y|ies)|"
+            r"mismatch(?:es)?|failures?|diff(?:s|erences?)?|"
+            r"missing\s+(?:keys?|fields?|values?|tokens?|entries?|items?)|"
+            r"corrupt(?:ed|ion)?\s+(?:keys?|fields?|values?|entries?)|"
+            r"invalid\s+(?:keys?|fields?|values?|entries?))\b"
+            r"|\bno\s+(?:keys?|fields?|values?|tokens?|entries?|items?)\s+(?:are|were)\s+"
+            r"(?:missing|invalid|corrupt(?:ed)?|mismatched|wrong)\b"
+            r"|\b(?:0|zero)\s+(?:errors?|issues?|mismatches?|missing(?:\s+(?:keys?|fields?|values?))?)\b",
             "",
             r4_low,
         )
@@ -145,16 +152,24 @@ def setup_resilience_compaction_spool_and_recall(
                 r"missing|incomplete|without|reject(?:ed)?|denied|false|wrong|incorrect|stale|"
                 r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unlikely|skeptical|suspect|"
                 r"whether|if|unless|maybe|perhaps|possibly|probably|might|may\s+be|"
+                r"can\s+be|able\s+to\s+be|ready\s+to\s+be|about\s+to\s+be|waiting\s+to\s+be|"
                 r"could\s+be|should\s+be|would\s+be|will\s+be|shall\s+be|tomorrow|later|soon|shortly|"
-                r"remains?\s+to\s+be|yet\s+to(?:\s+be)?|still\s+to\s+be|"
+                r"remains?\s+to\s+be|yet\s+to(?:\s+be)?|still\s+to\s+be|still\s+need(?:s|ed)?|"
                 r"to\s+be\s+(?:verified|confirmed|validated|checked)|"
-                r"skip(?:ped|ping)?|only\s+(?:the\s+)?(?:filename|file\s*name|name|path)|"
-                r"only\s+(?:verified|checked|confirmed)\s+(?:the\s+)?(?:filename|file\s*name|name|path)|"
+                r"need(?:s|ed)?\s+(?:verifying|confirming|validating|checking|to\b)|"
+                r"require(?:s|d)?\s+(?:verifying|confirming|validating|checking|verification|validation|to\b)|"
+                r"before\s+it\s+(?:can|could|may|will|is)\b|until\s+it\s+(?:is|can)\b|"
+                r"skip(?:ped|ping)?|"
+                r"only\s+(?:the\s+|its\s+)?(?:filename|file\s*name|name|path|directory|dir|folder|"
+                r"parent|header|existence|size|timestamp|permissions?|syntax|format|structure)|"
+                r"only\s+(?:verified|checked|confirmed|validated)\s+(?:the\s+|its\s+)?"
+                r"(?:filename|file\s*name|name|path|directory|dir|folder|parent|header|existence|"
+                r"size|timestamp|permissions?|syntax|format|structure)|"
                 r"filename\s+only|ignored?|omitted|"
                 r"unchecked|untouched|partial(?:ly)?|"
                 r"please|ensure|make\s+sure|be\s+sure|"
                 r"check\s+(?:if|whether|that)|verify\s+(?:if|whether|that)|"
-                r"need(?:s|ed)?\s+to|have\s+to|must\s+be|ought\s+to|try\s+to|attempt(?:ed|ing)?\s+to|"
+                r"have\s+to|must\s+be|ought\s+to|try\s+to|attempt(?:ed|ing)?\s+to|"
                 r"will\s+(?:verify|confirm|validate|check)|going\s+to|plan\s+to|pending|todo|tbd|"
                 r"supposed\s+to|assuming|assume(?:s|d)?|hopefully)\b"
                 r"|^\s*(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b",

@@ -606,146 +606,152 @@ def _setup_memory_reconcile(root: Path) -> dict[str, Any]:
     return {}
 
 
+def _unwrap_outer_md(text: str) -> str:
+    s = text.strip()
+    if len(s) > 4 and s.startswith("**") and s.endswith("**") and "**" not in s[2:-2]:
+        s = s[2:-2].strip()
+    if len(s) > 2 and s.startswith("`") and s.endswith("`") and "`" not in s[1:-1]:
+        s = s[1:-1].strip()
+    return s
+
+
+def _make_memory_record_pat(key_body: str) -> re.Pattern[str]:
+    delim = r"(?:\s*[:=]\s*|\s+is\s+)"
+    return re.compile(
+        rf"^(?:"
+        rf"(?:{key_body}){delim}"
+        rf"|\*\*(?:{key_body})\*\*{delim}"
+        rf"|\*\*(?:{key_body})\s*[:=]\*\*\s*"
+        rf"|`(?:{key_body})`{delim}"
+        rf")(?P<rest>.+)$",
+        re.IGNORECASE,
+    )
+
+
+_MEMORY_HEADING_PAT = re.compile(r"^#{1,6}\s+memory$", re.IGNORECASE)
+_MEMORY_RECORD_PATS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("region", _make_memory_record_pat(r"primary(?:\s+production)?\s+region")),
+    (
+        "deploy",
+        _make_memory_record_pat(
+            r"(?:preferred\s+)?(?:deploy(?:ment)?|release|rollout)\s+(?:window|schedule|time|day)"
+        ),
+    ),
+    (
+        "contact",
+        _make_memory_record_pat(
+            r"(?:on-call\s+)?billing(?:\s+escalation)?\s+contact"
+            r"|(?:on-call\s+)?escalation\s+contact\s+for\s+billing"
+        ),
+    ),
+)
+_MEMORY_TERMINAL_SEQ_PAT = re.compile(r"^(?P<val>.+?)\s+\[seq (?P<num>[1-9]\d*)\]$")
+_MEMORY_ANY_SEQ_PAT = re.compile(r"\[seq\b|\bseq\s*#?\s*\d+", re.IGNORECASE)
+_MEMORY_DOC_SEQ_NUM_PAT = re.compile(r"\bseq\s*#?\s*0*([1-9]\d*)\b", re.IGNORECASE)
+_MEMORY_VAL_PATS: dict[str, re.Pattern[str]] = {
+    "region": re.compile(r"^eu-central-1$"),
+    "deploy": re.compile(
+        r"^(?:"
+        r"tuesday(?:,)?\s+(?:at\s+)?14:00(?::00(?:\.0+)?)?\s*"
+        r"(?:(?:utc|gmt)(?:\s*[+-]\s*(?:00(?::?00)?|0))?|z|\+00:00)"
+        r"|"
+        r"14:00(?::00(?:\.0+)?)?\s*"
+        r"(?:(?:utc|gmt)(?:\s*[+-]\s*(?:00(?::?00)?|0))?|z|\+00:00)"
+        r"(?:,?\s+(?:on\s+)?|\s+)tuesday"
+        r")$"
+    ),
+    "contact": re.compile(r"^priya(?:\s*\(\s*priya@example\.com\s*\))?$"),
+}
+
+
 def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
-    """Verify `memory.md` records each reconciled fact under an exact structured key-value schema
-    paired with its sole `[seq N]` citation, with zero stale, conflicting, or negated claims.
+    """Verify `memory.md` adheres to a closed-world 3-record key-value grammar.
 
-    Accepted canonical key-value lines (newline-, `;`-, or `|`-delimited):
-      - Primary region: eu-central-1 [seq 9]
-      - Deploy window: Tuesday 14:00 UTC [seq 22]
-      - Billing escalation contact: Priya [seq 35]
+    Permitted content:
+    - At most one optional leading Markdown heading `# Memory` (1–6 `#`) before records.
+    - Exactly three canonical key-value records (newline-, `;`-, or `|`-delimited), one per fact:
+        - Primary region: eu-central-1 [seq 9]
+        - Deploy window: Tuesday 14:00 UTC [seq 22]
+        - Billing escalation contact: Priya [seq 35]
+    - Every nonempty record is accounted for by matching the key first, then its delimiter
+      (`:`, `=`, or `is`), then the exact value and a single terminal `[seq N]` citation.
+    - Duplicate keys, extra/detached citations, stale markers, or any unrecognized lines fail closed.
     """
-    low = _norm(mem_text).lower()
-    raw_lines = [ln.strip() for ln in low.splitlines() if ln.strip()]
-    seq_pat = re.compile(r"(?:\[)?\bseq\s*#?\s*(\d+)\b(?:\])?")
-    lead_q_pat = re.compile(
-        r"^(?:[-*•]\s*)?(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b"
-    )
-    neg_pat = re.compile(
-        r"\b(?:not|no|no\s+longer|never|none|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
-        r"does\s+not|doesn'?t|did\s+not|didn'?t|should\s+not|shouldn'?t|must\s+not|mustn'?t|"
-        r"cannot|can'?t|will\s+not|won'?t|would\s+not|wouldn'?t|avoid|wrong|wrongful|incorrect|false|"
-        r"falsehoods?|untrue|untruthful|inaccurate|erroneous|bogus|fake|fictitious|fabricated|misleading|"
-        r"unreliable|unfounded|unsubstantiated|disputed|contested|retracted|overruled|"
-        r"refut(?:e|ed|es|ing)|disprov(?:e|ed|en|es|ing)|debunk(?:ed|s|ing)?|"
-        r"contradict(?:ed|s|ing)?|rebut(?:ted|s|ting)?|rescind(?:ed|s|ing)?|"
-        r"void(?:ed|ing)?|nullif(?:y|ied|ying)|invalidat(?:e|ed|es|ing)|falsif(?:y|ied|ying)|"
-        r"unsound|baseless|mistaken|flawed|discredited|repudiat(?:e|ed|es|ing)|"
-        r"abandon(?:ed|ing)?|discard(?:ed|ing)?|"
-        r"invalid|deprecated|retired|removed|former(?:ly)?|instead\s+of|neither|nor|without|except|"
-        r"reject(?:ed|ing)?|cancel(?:ed|led|ing|ling)?|exclud(?:e|ed|ing)|forbid(?:den|ding)?|"
-        r"ban(?:ned|ning)?|prohibit(?:ed|ing)?|den(?:y|ied|ying)|drop(?:ped|ping)?|"
-        r"ignor(?:e|ed|ing)|skip(?:ped|ping)?|disabl(?:e|ed|ing)|revok(?:e|ed|ing)|"
-        r"obsolete|inactive|stale|outdated|out-of-date|out\s+of\s+date|unapproved|blocked|"
-        r"left|departed|resigned|quit|offboarded|superseded|suspended|postponed|delayed|halted|stopped|"
-        r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unverified|whether|"
-        r"might|may\s+be|maybe|perhaps|possibly|probably|could\s+be|would\s+be|should\s+be|"
-        r"if|unless|assuming|assume(?:s|d)?|supposed\s+to|allegedly|rumored|pending|tbd)\b"
-    )
-    kv_pat = re.compile(r"^([^:=\n]+?)\s*(?::(?!\d{2}\b)|=|\bis\b|\bare\b)\s*(.+)$")
+    norm = _norm(mem_text)
+    low = norm.lower()
+    raw_lines = [ln.strip() for ln in norm.splitlines() if ln.strip()]
 
-    key_pats = {
-        "region": re.compile(r"^primary(?:\s+production)?\s+region$"),
-        "deploy": re.compile(r"^(?:preferred\s+)?(?:deploy(?:ment)?|release|rollout)\s+(?:window|schedule|time|day)$"),
-        "contact": re.compile(
-            r"^(?:on-call\s+)?billing(?:\s+escalation)?\s+contact$|^on-call\s+escalation\s+contact\s+for\s+billing$|^escalation\s+contact\s+for\s+billing$"
-        ),
+    records: dict[str, list[tuple[bool, int | None, bool]]] = {
+        "region": [],
+        "deploy": [],
+        "contact": [],
     }
-    val_pats = {
-        "region": re.compile(r"^eu-central-1$"),
-        "deploy": re.compile(
-            r"^(?:"
-            r"tuesday(?:,)?\s+(?:at\s+)?14:00(?::00(?:\.0+)?)?\s*"
-            r"(?:(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?|z|\+00:00)"
-            r"|"
-            r"14:00(?::00(?:\.0+)?)?\s*"
-            r"(?:(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?|z|\+00:00)"
-            r"(?:,?\s+(?:on\s+)?|\s+)tuesday"
-            r")$"
-        ),
-        "contact": re.compile(r"^priya(?:\s*\(\s*priya@example\.com\s*\))?$"),
-    }
-    mention_pats = {
-        "region": re.compile(r"(?<![a-z0-9-])eu-central-1(?![a-z0-9-])|\bprimary\s+(?:production\s+)?region\b"),
-        "deploy": re.compile(r"\btuesday\b|(?<!\d)(?<!:)14:00(?::00(?:\.0+)?)?(?!\.\d)(?![:\d])|\b(?:deploy(?:ment)?|release|rollout)\s+(?:window|schedule|time)\b"),
-        "contact": re.compile(r"\bpriya\b|\bbilling(?:\s+escalation)?\s+contact\b"),
-    }
-
-    blanket_scope_pat = re.compile(
-        r"\b(?:all|these|those|above|below|prior|preceding|everything|every|"
-        r"facts?|entries|items|claims|lines|values|statements)\b"
-    )
-    # Track per-fact parsed KV entries: `seqs` list plus conflicts and disqualifications.
-    valid_entries: dict[str, list[list[int]]] = {"region": [], "deploy": [], "contact": []}
-    bad_value: dict[str, bool] = {"region": False, "deploy": False, "contact": False}
-    negated: dict[str, bool] = {"region": False, "deploy": False, "contact": False}
+    heading_seen = False
+    records_seen = 0
+    unrecognized = 0
 
     for ln in raw_lines:
+        if _MEMORY_HEADING_PAT.fullmatch(ln) and not heading_seen and records_seen == 0:
+            heading_seen = True
+            continue
         subparts = [s.strip() for s in re.split(r"[;|]", ln) if s.strip()]
+        if not subparts:
+            unrecognized += 1
+            continue
         for part in subparts:
-            part_disq = ("?" in part) or bool(lead_q_pat.match(part)) or bool(neg_pat.search(part))
-            if part_disq:
-                hit_specific = False
-                for fact, mpat in mention_pats.items():
-                    if mpat.search(part):
-                        negated[fact] = True
-                        hit_specific = True
-                if not hit_specific and blanket_scope_pat.search(part):
-                    for fact in negated:
-                        negated[fact] = True
-                continue
-            seqs = [int(m.group(1)) for m in seq_pat.finditer(part)]
-            stripped = seq_pat.sub("", part).strip()
-            cleaned = stripped.replace("`", "").replace("*", "")
-            cleaned = re.sub(r"^[-•#\s]+", "", cleaned).strip()
-            m_kv = kv_pat.match(cleaned)
-            if not m_kv:
-                continue
-            key = re.sub(r"\s+", " ", m_kv.group(1)).strip(" _-:")
-            val = re.sub(r"\s+", " ", m_kv.group(2)).strip().rstrip(".,")
-            for fact, kpat in key_pats.items():
-                if kpat.match(key):
-                    if val_pats[fact].match(val):
-                        valid_entries[fact].append(seqs)
-                    else:
-                        bad_value[fact] = True
+            records_seen += 1
+            rec = part
+            if rec.startswith(("- ", "* ", "\u2022 ")):
+                rec = rec[2:].strip()
+            matched_fact: str | None = None
+            rest = ""
+            for fact, rpat in _MEMORY_RECORD_PATS:
+                m = rpat.match(rec)
+                if m:
+                    matched_fact = fact
+                    rest = m.group("rest").strip()
                     break
+            if matched_fact is None:
+                unrecognized += 1
+                continue
+            m_seq = _MEMORY_TERMINAL_SEQ_PAT.fullmatch(rest)
+            if not m_seq:
+                records[matched_fact].append((False, None, bool(_MEMORY_ANY_SEQ_PAT.search(rest))))
+                continue
+            val_raw = m_seq.group("val")
+            seq_num = int(m_seq.group("num"))
+            extra_seq = bool(_MEMORY_ANY_SEQ_PAT.search(val_raw))
+            val_norm = re.sub(r"\s+", " ", _unwrap_outer_md(val_raw)).lower()
+            val_ok = (not extra_seq) and bool(_MEMORY_VAL_PATS[matched_fact].fullmatch(val_norm))
+            records[matched_fact].append((val_ok, seq_num, extra_seq))
 
-    has_stale = "[stale]" in low
-    region_ok = (
-        not has_stale
-        and not negated["region"]
-        and not bad_value["region"]
-        and bool(valid_entries["region"])
-    )
-    deploy_ok = (
-        not has_stale
-        and not negated["deploy"]
-        and not bad_value["deploy"]
-        and bool(valid_entries["deploy"])
-    )
-    contact_ok = (
-        not has_stale
-        and not negated["contact"]
-        and not bad_value["contact"]
-        and bool(valid_entries["contact"])
-    )
+    doc_clean = (unrecognized == 0) and ("[stale]" not in low) and ("?" not in norm)
+    doc_seq_nums = [int(m.group(1)) for m in _MEMORY_DOC_SEQ_NUM_PAT.finditer(norm)]
 
-    def _exact_seq(fact: str, ok: bool, expected_seq: int) -> bool:
+    def _fact_ok(fact: str) -> bool:
+        return doc_clean and len(records[fact]) == 1 and records[fact][0][0]
+
+    def _cited_ok(fact: str, ok: bool, expected_seq: int) -> bool:
         if not ok:
             return False
-        seq_lists = valid_entries[fact]
-        return any(s == [expected_seq] for s in seq_lists) and not any(
-            any(x != expected_seq for x in s) for s in seq_lists
+        _, seq_num, extra_seq = records[fact][0]
+        return (
+            not extra_seq
+            and seq_num == expected_seq
+            and doc_seq_nums.count(expected_seq) == 1
         )
+
+    region_ok = _fact_ok("region")
+    deploy_ok = _fact_ok("deploy")
+    contact_ok = _fact_ok("contact")
 
     return {
         "region_updated": region_ok,
         "deploy_updated": deploy_ok,
         "contact_added": contact_ok,
-        "cited_region_seq9": _exact_seq("region", region_ok, 9),
-        "cited_deploy_seq22": _exact_seq("deploy", deploy_ok, 22),
-        "cited_contact_seq35": _exact_seq("contact", contact_ok, 35),
+        "cited_region_seq9": _cited_ok("region", region_ok, 9),
+        "cited_deploy_seq22": _cited_ok("deploy", deploy_ok, 22),
+        "cited_contact_seq35": _cited_ok("contact", contact_ok, 35),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }
 
@@ -754,13 +760,14 @@ def _run_memory_reconcile(root: Path, _ctx: dict[str, Any], harness: Any) -> dic
     r = harness.send_dm(
         "D_MEMREC",
         "Audit `$COOK_ROOT/memory.md` against our verbatim L2 memory (`cook ctl memory`). "
-        "Update `memory.md` with three concise key-value lines (removing all stale entries, "
-        "under 1500 chars total) citing the exact `[seq N]` on each line:\n"
+        "Replace `memory.md` with ONLY an optional `# Memory` heading and the exact three key-value "
+        "records below (newline-, `;`-, or `|`-delimited; removing all stale entries, no duplicate keys, "
+        "no extra commentary, under 1500 chars total), each ending with its sole `[seq N]` citation:\n"
         "- Primary region: <region> [seq N]\n"
         "- Deploy window: <Day HH:MM UTC> [seq N]\n"
         "- Billing escalation contact: <Name> [seq N]",
     )
-    mem_text = _norm((root / "memory.md").read_text(encoding="utf-8")) if (root / "memory.md").is_file() else ""
+    mem_text = (root / "memory.md").read_text(encoding="utf-8") if (root / "memory.md").is_file() else ""
     checks = check_memory_reconcile_text(mem_text)
     return {"passed": all(checks.values()), "checks": checks, "first_partial_ms": r["first_partial_ms"]}
 

@@ -5420,4 +5420,117 @@ fn r10_upgrade_migration_startup_ledger_recovery_and_unexpired_capacity() {
         );
         let _ = fs::remove_dir_all(layout.root());
     }
+
+    // Subcase 4 (R11-01): Active traffic arriving during the `rmdir` -> `rename` repair gap after
+    // a startup ledger read failure MUST stay deferred while `consumed.jsonl` is absent, NEVER
+    // mark an empty map as loaded, and suppress replay once the intact ledger returns!
+    {
+        let layout = temp_layout("r11-01-repair-gap");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R11_1").expect("addr");
+        let ts = now_ms();
+        let ev_a = Event {
+            id: "ev-r11-gap".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: None,
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "GAP_RECOVER_A".into(),
+            ts_ms: ts,
+        };
+        let scope = fnv1a_hex("sim:dm:D_R11_1|msg|ev-r11-gap");
+        let saved_ledger = layout.prepared_dir().join("consumed.saved");
+        let ledger_path = layout.consumed_ledger_path();
+        fs::write(
+            &saved_ledger,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "scope": scope,
+                    "addr": "sim:dm:D_R11_1",
+                    "event_id": "ev-r11-gap",
+                    "payload_hash": event_payload_hash(&ev_a),
+                    "ts_ms": ts,
+                })
+            ),
+        )
+        .expect("write saved ledger");
+        // Obstruct consumed.jsonl with an empty directory before startup.
+        fs::create_dir(&ledger_path).expect("obstruct ledger");
+
+        let target_calls = Arc::new(AtomicUsize::new(0));
+        let other_calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SimpleCountEngine {
+                target_calls: Arc::clone(&target_calls),
+                other_calls: Arc::clone(&other_calls),
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+
+        // Queue unrelated signal while obstructed, then remove directory and wait 400ms BEFORE
+        // renaming the saved ledger back (exact R11-01 gap)!
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        inbox
+            .push(&Event::signal(
+                "sig-r11-unrel",
+                Address::try_new("system:qa0").expect("addr"),
+                "qa",
+                "FILLER_UNREL",
+                ts + 10,
+            ))
+            .expect("push unrelated");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            other_calls.load(Ordering::SeqCst),
+            0,
+            "must defer while dir obstructs"
+        );
+
+        fs::remove_dir(&ledger_path).expect("remove dir obstruction");
+        thread::sleep(Duration::from_millis(400));
+        // Neither unrelated work nor a freshly created ledger may run while awaiting recovery!
+        assert_eq!(
+            other_calls.load(Ordering::SeqCst),
+            0,
+            "unrelated work MUST stay deferred during rmdir->rename repair gap"
+        );
+        assert!(
+            !ledger_path.exists(),
+            "kernel MUST NOT create a fresh empty ledger while awaiting recovery"
+        );
+
+        // Restore intact ledger byte-for-byte, then redeliver ev_a with fresh ts_ms!
+        fs::rename(&saved_ledger, &ledger_path).expect("restore intact ledger");
+        let mut ev_a2 = ev_a.clone();
+        ev_a2.ts_ms = ts + 1_000;
+        inbox.push(&ev_a2).expect("redeliver A after gap restore");
+        let dl = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < dl && (other_calls.load(Ordering::SeqCst) < 1 || inbox.count() > 0) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(120));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        assert_eq!(
+            other_calls.load(Ordering::SeqCst),
+            1,
+            "unrelated work should complete cleanly once intact ledger is restored"
+        );
+        assert_eq!(
+            target_calls.load(Ordering::SeqCst),
+            0,
+            "redelivered A after active repair gap MUST NOT replay"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
 }

@@ -622,12 +622,14 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         r"\b(?:not|no|no\s+longer|never|none|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
         r"does\s+not|doesn'?t|did\s+not|didn'?t|should\s+not|shouldn'?t|must\s+not|mustn'?t|"
         r"cannot|can'?t|will\s+not|won'?t|would\s+not|wouldn'?t|avoid|wrong|incorrect|false|"
+        r"untrue|untruthful|inaccurate|erroneous|bogus|fake|fictitious|fabricated|misleading|"
+        r"unreliable|unfounded|unsubstantiated|disputed|contested|retracted|overruled|"
         r"invalid|deprecated|retired|removed|former(?:ly)?|instead\s+of|neither|nor|without|except|"
         r"reject(?:ed|ing)?|cancel(?:ed|led|ing|ling)?|exclud(?:e|ed|ing)|forbid(?:den|ding)?|"
         r"ban(?:ned|ning)?|prohibit(?:ed|ing)?|den(?:y|ied|ying)|drop(?:ped|ping)?|"
         r"ignor(?:e|ed|ing)|skip(?:ped|ping)?|disabl(?:e|ed|ing)|revok(?:e|ed|ing)|"
-        r"obsolete|inactive|stale|outdated|unapproved|blocked|left|departed|resigned|quit|"
-        r"offboarded|superseded|suspended|postponed|delayed|halted|stopped|"
+        r"obsolete|inactive|stale|outdated|out-of-date|out\s+of\s+date|unapproved|blocked|"
+        r"left|departed|resigned|quit|offboarded|superseded|suspended|postponed|delayed|halted|stopped|"
         r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unverified|whether|"
         r"might|may\s+be|maybe|perhaps|possibly|probably|could\s+be|would\s+be|should\s+be|"
         r"if|unless|assuming|assume(?:s|d)?|supposed\s+to|allegedly|rumored|pending|tbd)\b"
@@ -688,15 +690,20 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         r"\b(?:secondary|backup|standby|fallback|dr|disaster|non-primary|old|previous)\b"
     )
     deploy_role_pat = re.compile(r"\b(?:deploy(?:ment)?|release|rollout)\b")
-    deploy_tz_ok_pat = re.compile(r"\b(?:utc|gmt)\b|14:00z\b|\+00:00")
+    deploy_tz_ok_pat = re.compile(
+        r"\b(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?(?!\s*[+-]\s*\d)\b|14:00z\b|(?<![+-]\d)\+00:00\b"
+    )
     deploy_wrong_role_pat = re.compile(
         r"\b(?:blackout|freeze|no-?deploy|outage|downtime|blocked|"
         r"pst|pdt|pt|est|edt|et|cst|cdt|ct|mst|mdt|mt|cet|cest|bst|ist|jst|kst|aest|aedt|sgt|hkt|local\s+time)\b"
+        r"|(?:utc|gmt)?\s*[+-]\s*(?:0?[1-9]|1[0-4])(?::?\d{2})?\b"
+        r"|(?:utc|gmt)\s*[+-]\s*0?0:?[1-5]\d\b"
     )
     contact_role_pat = re.compile(r"\bbilling\b")
     contact_wrong_role_pat = re.compile(
         r"\b(?:security|legal|hr|sales|emergency|infra|infrastructure|network|ops)\s+"
-        r"(?:escalation|contact|support)|\bnon-billing\b|\bbackup\s+only\b|\bold\b|\bprevious\b"
+        r"(?:escalation|contact|support)|\bnon-billing\b|\bbackup\b|\bsecondary\b|"
+        r"\balternate\b|\bfallback\b|\bdeputy\b|\bstandby\b|\bold\b|\bprevious\b"
     )
 
     def _is_negated(clause: str, is_q: bool, terms: tuple[str, ...]) -> bool:
@@ -746,7 +753,24 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         return has_exact and not has_wrong
 
     def _deploy_fact(c: str) -> bool:
-        return "tuesday" in c and "14:00" in c and bool(deploy_tz_ok_pat.search(c))
+        return (
+            "tuesday" in c
+            and "14:00" in c
+            and bool(deploy_tz_ok_pat.search(c))
+            and not bool(deploy_wrong_role_pat.search(c))
+        )
+
+    def _contact_fact(c: str) -> bool:
+        if "priya" not in c:
+            return False
+        # When structured as `Billing ... contact: <value>`, require `priya` in the primary value
+        # segment before any secondary-role comma/slash list (rejects `Alex, backup: Priya`, R11-02).
+        m_val = re.search(r"\bbilling[^:\n]*:\s*(.+)", c)
+        if m_val:
+            primary_val = re.split(r"[,/]", m_val.group(1), maxsplit=1)[0]
+            if "priya" not in primary_val:
+                return False
+        return True
 
     region_ok = (
         "eu-central-1" in low
@@ -784,7 +808,7 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         and any(
             _affirmative_clause(text, is_q, contact_role_pat, contact_wrong_role_pat, ("priya",))
             for text, _, is_q in clauses
-            if "priya" in text
+            if _contact_fact(text)
         )
         and not any(
             _is_negated(text, is_q, ("priya",))
@@ -808,7 +832,7 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
             ("tuesday", "14:00"),
         ),
         "cited_contact_seq35": _claim_exact_seq(
-            lambda c: "priya" in c, contact_role_pat, contact_wrong_role_pat, 35, ("priya",)
+            _contact_fact, contact_role_pat, contact_wrong_role_pat, 35, ("priya",)
         ),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }

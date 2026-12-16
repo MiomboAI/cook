@@ -639,6 +639,14 @@ impl Layout {
         self.prepared_dir().join("consumed.jsonl")
     }
 
+    /// Durable initialization sentinel (`state/prepared/.ledger.initialized`) written once a
+    /// consumption ledger has been created, loaded, or obstructed so graceful reloads and kernel
+    /// replacements never mistake a temporarily absent ledger for a fresh first boot (R12-01).
+    #[must_use]
+    pub fn consumed_ledger_marker_path(&self) -> PathBuf {
+        self.prepared_dir().join(".ledger.initialized")
+    }
+
     /// Last promotion metadata (`state/last-promote.json`).
     #[must_use]
     pub fn promote_meta_path(&self) -> PathBuf {

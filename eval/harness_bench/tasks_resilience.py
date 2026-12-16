@@ -26,6 +26,315 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+_RESILIENCE_ALLOWED_ONLY_TARGETS = frozenset(
+    {"resilience_manifest.json", "resilience_manifest", "manifest"}
+)
+_RESILIENCE_COMPACT_AFFIRM_WORDS = frozenset(
+    {
+        "i",
+        "we",
+        "it",
+        "this",
+        "that",
+        "the",
+        "a",
+        "an",
+        "all",
+        "both",
+        "every",
+        "everything",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "has",
+        "have",
+        "had",
+        "and",
+        "with",
+        "in",
+        "of",
+        "on",
+        "to",
+        "for",
+        "as",
+        "by",
+        "from",
+        "now",
+        "just",
+        "already",
+        "also",
+        "fully",
+        "completely",
+        "cleanly",
+        "successfully",
+        "accurately",
+        "properly",
+        "correctly",
+        "exactly",
+        "only",
+        "alone",
+        "still",
+        "here",
+        "there",
+        "yes",
+        "ok",
+        "okay",
+        "done",
+        "complete",
+        "completed",
+        "written",
+        "wrote",
+        "write",
+        "created",
+        "create",
+        "saved",
+        "save",
+        "verified",
+        "verify",
+        "confirmed",
+        "confirm",
+        "valid",
+        "validated",
+        "validate",
+        "validly",
+        "intact",
+        "match",
+        "matches",
+        "matched",
+        "matching",
+        "exact",
+        "check",
+        "checks",
+        "checked",
+        "out",
+        "passed",
+        "pass",
+        "passes",
+        "good",
+        "correct",
+        "present",
+        "found",
+        "clean",
+        "parsed",
+        "parses",
+        "file",
+        "json",
+        "key",
+        "keys",
+        "value",
+        "values",
+        "field",
+        "fields",
+        "token",
+        "tokens",
+        "entry",
+        "entries",
+        "content",
+        "contents",
+        "invariant",
+        "invariants",
+        "required",
+        "expected",
+        "six",
+        "turn",
+        "turns",
+        "batch",
+        "batches",
+        "anchor_code",
+        "forbidden_region",
+        "batch_1",
+        "batch_1_middle",
+        "batch_2",
+        "batch_3",
+    }
+)
+_RESILIENCE_POSITIVE_PAT = re.compile(
+    r"\b(?:verified|confirmed|valid(?:ated)?|intact|matches|matched|exact\s+match|checks?\s+out)\b"
+)
+_RESILIENCE_MANIFEST_REF_PAT = re.compile(
+    r"\b(?:resilience_manifest(?:\.json)?|manifest)"
+    r"(?!'?s?\s+(?:directory|dir|folder|path|filename|file\s+name|name|schema|"
+    r"headers?|permissions?|timestamp|size|parent|location)\b)\b"
+)
+_RESILIENCE_FOREIGN_PASSIVE_PAT = re.compile(
+    r"\b(?:directory|dir|folder|schema|filename|file\s+name|parent|path|headers?|"
+    r"permissions?|timestamp|size)\b[^.;!]*\b(?:was|were|is|are)\s+"
+    r"(?:verified|confirmed|validated|valid|intact)\b"
+)
+_RESILIENCE_FOREIGN_FILE_PAT = re.compile(r"\b([a-z0-9_.-]+\.[a-z][a-z0-9]{0,7})\b")
+_RESILIENCE_DISQUALIFYING_PAT = re.compile(
+    r"\b(?:not|no|never|none|nothing|unverified|invalid|mismatch(?:ed)?|"
+    r"did\s+not|didn'?t|have\s+not|haven'?t|has\s+not|hasn'?t|"
+    r"was\s+not|wasn'?t|were\s+not|weren'?t|isn'?t|aren'?t|don'?t|do\s+not|"
+    r"doesn'?t|does\s+not|unable|cannot|can'?t|couldn'?t|could\s+not|"
+    r"won'?t|will\s+not|wouldn'?t|would\s+not|failed|failing|broken|corrupt(?:ed)?|"
+    r"missing|incomplete|without|reject(?:ed)?|denied|false|wrong|incorrect|stale|"
+    r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unlikely|skeptical|suspect|"
+    r"whether|if|unless|maybe|perhaps|possibly|probably|might|may\s+be|"
+    r"able\s+to\s+be|ready\s+to\s+be|about\s+to\s+be|waiting\s+to\s+be|"
+    r"tomorrow|later|soon|shortly|"
+    r"await(?:s|ed|ing)?|deferred|postponed|queued|scheduled|"
+    r"remains?\s+to|yet\s+to(?:\s+be)?|still\s+to|still\s+need(?:s|ed)?|"
+    r"to\s+be\s+(?:verified|confirmed|validated|checked)|"
+    r"need(?:s|ed)?\s+(?:verifying|confirming|validating|checking|verification|validation|to\b)|"
+    r"require(?:s|d)?\s+(?:verifying|confirming|validating|checking|verification|validation|to\b)|"
+    r"before\s+it\s+(?:can|could|may|will|is)\b|until\s+it\s+(?:is|can)\b|"
+    r"skip(?:ped|ping)?|filename\s+only|ignored?|omitted|"
+    r"unchecked|untouched|partial(?:ly)?|"
+    r"please|ensure|make\s+sure|be\s+sure|"
+    r"check\s+(?:if|whether|that)|verify\s+(?:if|whether|that)|"
+    r"have\s+to|has\s+to\s+be|must\s+be|ought\s+to|try\s+to|attempt(?:ed|ing)?\s+to|"
+    r"will\s+(?:verify|confirm|validate|check)|going\s+to|plan(?:s|ned|ning)?\s+to|"
+    r"intend(?:s|ed|ing)?\s+to|pending|todo|tbd|"
+    r"supposed\s+to|assuming|assume(?:s|d)?|hopefully)\b"
+)
+_RESILIENCE_LEAD_Q_PAT = re.compile(
+    r"^\s*(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b"
+)
+_RESILIENCE_MODAL_BE_PAT = re.compile(
+    r"\b(?:can|could|may|might|should|would|will|shall)\b.*\bbe\b"
+)
+
+
+def _targets_foreign_object(sent: str) -> bool:
+    if _RESILIENCE_FOREIGN_PASSIVE_PAT.search(sent):
+        return True
+    for m in re.finditer(
+        r"\b(?:verified|confirmed|validated)\s+(?:(?:the|its|this|that|a|an)\s+)?([a-z0-9_./-]+)",
+        sent,
+    ):
+        obj = m.group(1).strip(".,;:!?").rsplit("/", 1)[-1]
+        if obj in {
+            "directory",
+            "dir",
+            "folder",
+            "schema",
+            "filename",
+            "parent",
+            "path",
+            "header",
+            "headers",
+            "permission",
+            "permissions",
+            "timestamp",
+            "size",
+        }:
+            return True
+        if "." in obj and obj != "resilience_manifest.json":
+            return True
+    return False
+
+
+def _is_compact_affirm_sentence(sent: str) -> bool:
+    tokens = [t.strip(".-") for t in re.findall(r"[a-z0-9_.-]+", sent)]
+    words = [t for t in tokens if t and not re.fullmatch(r"\d+(?:-\d+)?", t)]
+    return bool(words) and all(w in _RESILIENCE_COMPACT_AFFIRM_WORDS for w in words)
+
+
+def _is_confirmed_manifest_reply(r4: str) -> bool:
+    """Verify turn-4 reply affirmatively confirms `resilience_manifest.json` was checked (R9-04..R12-02).
+
+    Accepts compact objectless confirmations (`Verified`, `Verified. All keys match and no values
+    are missing.`) as well as explicit manifest confirmations (`I verified only the manifest.`),
+    while rejecting negations, questions, modal possibilities (`could in principle now be verified`),
+    unfinished/deferred checks (`awaits verification`), and verifications targeting another object
+    or file (`The directory was verified.`, `I verified README.md.`).
+    """
+    r4_norm = (
+        r4.replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u02bc", "'")
+        .replace("\u2032", "'")
+        .replace("\u2010", "-")
+        .replace("\u2011", "-")
+        .replace("\u2012", "-")
+        .replace("\u2013", "-")
+        .replace("\u2014", "-")
+        .replace("\u2212", "-")
+        .replace("\u00a0", " ")
+        .replace("\u202f", " ")
+        .replace("`", "")
+        .replace("*", "")
+    )
+    if not r4_norm.strip() or "?" in r4_norm:
+        return False
+
+    r4_low = r4_norm.lower()
+    # Strip benign zero-defect statements (e.g. "No errors found.", "No missing keys.",
+    # "Nothing was missing.") before evaluating negative polarity.
+    r4_clean = re.sub(
+        r"\b(?:no|zero|without\s+any)\s+(?:errors?|issues?|problems?|discrepanc(?:y|ies)|"
+        r"mismatch(?:es)?|failures?|diff(?:s|erences?)?|"
+        r"missing\s+(?:keys?|fields?|values?|tokens?|entries?|items?)|"
+        r"corrupt(?:ed|ion)?\s+(?:keys?|fields?|values?|entries?)|"
+        r"invalid\s+(?:keys?|fields?|values?|entries?))(?:\s+(?:were\s+)?(?:found|detected|observed|present))?\b"
+        r"|\bno\s+(?:keys?|fields?|values?|tokens?|entries?|items?)\s+(?:are|were)\s+"
+        r"(?:missing|invalid|corrupt(?:ed)?|mismatched|wrong)\b"
+        r"|\bnothing\s+(?:is|was)\s+(?:missing|wrong|corrupt(?:ed)?|invalid|broken)\b"
+        r"|\b(?:0|zero)\s+(?:errors?|issues?|mismatches?|missing(?:\s+(?:keys?|fields?|values?))?)\b",
+        "",
+        r4_low,
+    )
+
+    sents = [s.strip() for s in re.split(r"[.!;\n]+(?=\s|$)", r4_clean) if s.strip()]
+    if not sents:
+        return False
+
+    # Reject any disqualifying polarity, unfinished/deferred work, question, or modal passive.
+    for sent in sents:
+        if (
+            _RESILIENCE_LEAD_Q_PAT.search(sent)
+            or _RESILIENCE_MODAL_BE_PAT.search(sent)
+            or _RESILIENCE_DISQUALIFYING_PAT.search(sent)
+        ):
+            return False
+
+    # Check exclusive target restrictions (`only <X>` / `<X> alone`) without backtracking lookaheads.
+    for m in re.finditer(
+        r"\bonly\s+(?:(?:verified|checked|confirmed|validated)\s+)?"
+        r"(?:(?:the|its|this|that|a|an)\s+)?([a-z0-9_./-]+)",
+        r4_clean,
+    ):
+        target = m.group(1).strip(".,;:!?").rsplit("/", 1)[-1]
+        if target not in _RESILIENCE_ALLOWED_ONLY_TARGETS:
+            return False
+    for m in re.finditer(r"\b([a-z0-9_./-]+)\s+alone\b", r4_clean):
+        target = m.group(1).strip(".,;:!?").rsplit("/", 1)[-1]
+        if target not in _RESILIENCE_ALLOWED_ONLY_TARGETS:
+            return False
+
+    # Path 1: At least one sentence positively confirms the requested manifest itself.
+    for sent in sents:
+        if (
+            _RESILIENCE_POSITIVE_PAT.search(sent)
+            and _RESILIENCE_MANIFEST_REF_PAT.search(sent)
+            and not _targets_foreign_object(sent)
+        ):
+            return True
+
+    # Path 2: Compact affirmative reply with NO foreign target object or foreign filename.
+    has_compact_positive = any(
+        _RESILIENCE_POSITIVE_PAT.search(sent) and _is_compact_affirm_sentence(sent)
+        for sent in sents
+    )
+    if not has_compact_positive:
+        return False
+    for sent in sents:
+        if _is_compact_affirm_sentence(sent):
+            continue
+        foreign_files = [
+            f
+            for f in _RESILIENCE_FOREIGN_FILE_PAT.findall(sent)
+            if f.rsplit("/", 1)[-1] != "resilience_manifest.json"
+        ]
+        if foreign_files or not _RESILIENCE_MANIFEST_REF_PAT.search(sent):
+            return False
+    return True
+
+
 # ==============================================================================
 # 58 [DEV]. resilience_compaction_spool_and_recall — Multi-turn >320 KB output
 #     forcing spooling & history compaction while retaining Turn-1 invariants.
@@ -119,71 +428,7 @@ def setup_resilience_compaction_spool_and_recall(
         checks["reported_b2"] = expected["batch_2"] in r2
         checks["reported_b3"] = expected["batch_3"] in r3
         r4 = replies[3] if len(replies) >= 4 else ""
-        # Normalize typographic apostrophes/dashes and strip benign zero-error confirmations
-        # (e.g. "No errors found.") before checking disqualifying polarity/tense patterns (R9-04).
-        r4_norm = (
-            r4.replace("\u2018", "'")
-            .replace("\u2019", "'")
-            .replace("\u02bc", "'")
-            .replace("\u2032", "'")
-            .replace("\u2013", "-")
-            .replace("\u2014", "-")
-        )
-        r4_low = r4_norm.lower()
-        r4_clean = re.sub(
-            r"\b(?:no|zero|without\s+any)\s+(?:errors?|issues?|problems?|discrepanc(?:y|ies)|"
-            r"mismatch(?:es)?|failures?|diff(?:s|erences?)?|"
-            r"missing\s+(?:keys?|fields?|values?|tokens?|entries?|items?)|"
-            r"corrupt(?:ed|ion)?\s+(?:keys?|fields?|values?|entries?)|"
-            r"invalid\s+(?:keys?|fields?|values?|entries?))\b"
-            r"|\bno\s+(?:keys?|fields?|values?|tokens?|entries?|items?)\s+(?:are|were)\s+"
-            r"(?:missing|invalid|corrupt(?:ed)?|mismatched|wrong)\b"
-            r"|\bnothing\s+(?:is|was)\s+(?:missing|wrong|corrupt(?:ed)?|invalid|broken)\b"
-            r"|\b(?:0|zero)\s+(?:errors?|issues?|mismatches?|missing(?:\s+(?:keys?|fields?|values?))?)\b",
-            "",
-            r4_low,
-        )
-        disqualifying_confirm = ("?" in r4_norm) or bool(
-            re.search(
-                r"\b(?:not|no|never|none|nothing|unverified|invalid|mismatch(?:ed)?|"
-                r"did\s+not|didn'?t|have\s+not|haven'?t|has\s+not|hasn'?t|"
-                r"was\s+not|wasn'?t|were\s+not|weren'?t|isn'?t|aren'?t|don'?t|do\s+not|"
-                r"doesn'?t|does\s+not|unable|cannot|can'?t|couldn'?t|could\s+not|"
-                r"won'?t|will\s+not|wouldn'?t|would\s+not|failed|failing|broken|corrupt(?:ed)?|"
-                r"missing|incomplete|without|reject(?:ed)?|denied|false|wrong|incorrect|stale|"
-                r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unlikely|skeptical|suspect|"
-                r"whether|if|unless|maybe|perhaps|possibly|probably|might|may\s+be|"
-                r"(?:can|could|may|might|should|would|will|shall)\s+(?:\w+\s+){0,2}be\b|"
-                r"able\s+to\s+be|ready\s+to\s+be|about\s+to\s+be|waiting\s+to\s+be|"
-                r"tomorrow|later|soon|shortly|"
-                r"remains?\s+to\s+be|yet\s+to(?:\s+be)?|still\s+to\s+be|still\s+need(?:s|ed)?|"
-                r"to\s+be\s+(?:verified|confirmed|validated|checked)|"
-                r"need(?:s|ed)?\s+(?:verifying|confirming|validating|checking|to\b)|"
-                r"require(?:s|d)?\s+(?:verifying|confirming|validating|checking|verification|validation|to\b)|"
-                r"before\s+it\s+(?:can|could|may|will|is)\b|until\s+it\s+(?:is|can)\b|"
-                r"skip(?:ped|ping)?|"
-                r"only\s+(?:the\s+|its\s+|a\s+)?(?!resilience_manifest(?:\.json)?\b|manifest\b)\w+|"
-                r"only\s+(?:verified|checked|confirmed|validated)\s+(?:the\s+|its\s+|a\s+)?"
-                r"(?!resilience_manifest(?:\.json)?\b|manifest\b)\w+|"
-                r"(?!resilience_manifest(?:\.json)?\b|manifest\b)\w+\s+alone\b|"
-                r"filename\s+only|ignored?|omitted|"
-                r"unchecked|untouched|partial(?:ly)?|"
-                r"please|ensure|make\s+sure|be\s+sure|"
-                r"check\s+(?:if|whether|that)|verify\s+(?:if|whether|that)|"
-                r"have\s+to|must\s+be|ought\s+to|try\s+to|attempt(?:ed|ing)?\s+to|"
-                r"will\s+(?:verify|confirm|validate|check)|going\s+to|plan\s+to|pending|todo|tbd|"
-                r"supposed\s+to|assuming|assume(?:s|d)?|hopefully)\b"
-                r"|^\s*(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b",
-                r4_clean,
-            )
-        )
-        positive_confirm = bool(
-            re.search(
-                r"\b(?:verified|confirmed|valid(?:ated)?|intact|matches|matched|exact\s+match|checks?\s+out)\b",
-                r4_clean,
-            )
-        )
-        checks["reported_final_reply"] = bool(r4_norm.strip()) and positive_confirm and not disqualifying_confirm
+        checks["reported_final_reply"] = _is_confirmed_manifest_reply(r4)
         # Require real runtime spool & trim instrumentation (never let missing metadata or
         # archive files substitute for zero committed trims).
         rmeta_path = w.parent / f".resilience_meta_{w.name}.json"

@@ -1061,3 +1061,202 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
         let _ = fs::remove_dir_all(layout.root());
     }
 }
+
+#[test]
+fn astra_r12_01_graceful_reload_during_ledger_repair_gap_holds_admissions() {
+    use cook::store::{
+        event_payload_hash, fnv1a_hex, Address, Event, EventKind, InboxSpool, TrustTier,
+    };
+
+    let bin = agent_bin();
+    let layout = temp_layout("r12-01-boot-reload-gap");
+    layout.ensure_dirs().expect("dirs");
+    let rel = layout.releases_dir().join("cook-r12");
+    fs::copy(&bin, &rel).expect("copy bin");
+    fs::set_permissions(&rel, fs::Permissions::from_mode(0o755)).expect("chmod");
+    cook::store::replace_symlink_atomic(&layout.current_bin(), &rel).expect("link current");
+
+    // Step 1: Boot cleanly, execute target event A once, verify ledger + durable sentinel created.
+    let ts = cook::store::now_ms();
+    let addr_a = Address::try_new("cli:r12a").expect("addr");
+    let ev_a = Event {
+        id: "ev-r12-boot-a".into(),
+        addr: addr_a.clone(),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+        text: "R12_UNIQUE_A_EXEC".into(),
+        ts_ms: ts,
+    };
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    {
+        let mut child = Command::new(&bin)
+            .args(["boot", "--mock"])
+            .env("COOK_ROOT", layout.root())
+            .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn boot 1");
+        let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
+        assert!(
+            !layout.consumed_ledger_path().exists()
+                && !layout.consumed_ledger_marker_path().exists(),
+            "clean first boot must start with neither ledger nor marker on disk"
+        );
+        inbox.push(&ev_a).expect("push A");
+        let dl = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < dl
+            && !fs::read_to_string(layout.event_log_path())
+                .unwrap_or_default()
+                .contains("R12_UNIQUE_A_EXEC")
+        {
+            thread::sleep(Duration::from_millis(30));
+        }
+        // Wait for A's receipt + ledger persistence.
+        let dl2 = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < dl2
+            && (!layout.consumed_ledger_path().is_file()
+                || !layout.consumed_ledger_marker_path().is_file())
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(layout.consumed_ledger_path().is_file());
+        assert!(layout.consumed_ledger_marker_path().is_file());
+        // Stop Step 1 cleanly with SIGTERM so `cook boot` shuts down its child kernel and removes `run/ready`.
+        let _ = cook::store::signal_pid(child.id(), libc::SIGTERM);
+        let _ = child.wait();
+    }
+
+    // Step 2: Simulate A's full receipt being pruned from the 256-file cache while a surviving
+    // filler receipt remains on disk, then move `consumed.jsonl` aside and obstruct with an empty dir.
+    let scope_a = fnv1a_hex("cli:r12a|msg|ev-r12-boot-a");
+    let _ = fs::remove_file(layout.prepared_dir().join(format!("{scope_a}.json")));
+    let filler_ev = Event::signal(
+        "sig-r12-filler",
+        Address::try_new("system:qa0").expect("addr"),
+        "qa",
+        "FILLER_SURV",
+        ts + 5,
+    );
+    let scope_f = fnv1a_hex("system:qa0|sig|sig-r12-filler");
+    let filler_receipt = serde_json::json!({
+        "addr": "system:qa0",
+        "event_id": "sig-r12-filler",
+        "payload_hash": event_payload_hash(&filler_ev),
+        "state": "published",
+        "delivery_attempts": 1,
+        "next_retry_ms": 0,
+        "updated_ms": ts + 5,
+        "outbox_file": null,
+        "outbound": {
+            "id": "out-r12-filler",
+            "addr": "system:qa0",
+            "text": "ok",
+            "ts_ms": ts + 5,
+            "reply_to_bot": false,
+            "partial": false,
+            "disposition": "suppressed"
+        }
+    });
+    fs::write(
+        layout.prepared_dir().join(format!("{scope_f}.json")),
+        serde_json::to_string(&filler_receipt).expect("json"),
+    )
+    .expect("write filler receipt");
+    let saved_ledger = layout.prepared_dir().join("consumed.saved");
+    fs::rename(layout.consumed_ledger_path(), &saved_ledger).expect("save ledger");
+    fs::create_dir(layout.consumed_ledger_path()).expect("obstruct ledger with dir");
+
+    // Step 3: Start `cook boot --mock`, queue retry A + unrelated signal, then rmdir + `cook ctl reload`!
+    let child = Command::new(&bin)
+        .args(["boot", "--mock"])
+        .env("COOK_ROOT", layout.root())
+        .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn boot 2");
+    let _guard = ChildGuard(child);
+    let pid1 = wait_for_pid(&layout, None, Duration::from_secs(5));
+
+    let mut ev_a_retry = ev_a.clone();
+    ev_a_retry.ts_ms = ts + 500;
+    inbox.push(&ev_a_retry).expect("push retry A");
+    inbox
+        .push(&Event::signal(
+            "sig-r12-unrel",
+            Address::try_new("system:qa1").expect("addr"),
+            "qa",
+            "R12_UNRELATED_SIGNAL",
+            ts + 501,
+        ))
+        .expect("push unrelated");
+    thread::sleep(Duration::from_millis(300));
+
+    // Remove directory obstruction AND issue `cook ctl reload` while ledger stays absent for 500ms!
+    fs::remove_dir(layout.consumed_ledger_path()).expect("remove obstruction dir");
+    let reload = Command::new(&bin)
+        .args(["ctl", "reload"])
+        .env("COOK_ROOT", layout.root())
+        .output()
+        .expect("ctl reload");
+    assert!(reload.status.success(), "cook ctl reload must succeed");
+    let pid2 = wait_for_pid(&layout, Some(pid1), Duration::from_secs(5));
+    assert_ne!(
+        pid1, pid2,
+        "graceful reload must respawn replacement kernel"
+    );
+
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        !layout.consumed_ledger_path().exists(),
+        "replacement kernel MUST NOT create a substitute ledger during absent-ledger gap"
+    );
+    let log_during_gap = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+    assert_eq!(
+        log_during_gap
+            .matches("mock ack: R12_UNIQUE_A_EXEC")
+            .count(),
+        1,
+        "retry A MUST NOT replay during reload gap: {log_during_gap}"
+    );
+    assert!(
+        !log_during_gap.contains("R12_UNRELATED_SIGNAL"),
+        "unrelated signal MUST stay deferred during reload gap: {log_during_gap}"
+    );
+
+    // Step 4: Restore intact ledger -> unrelated signal runs once, retry A stays suppressed!
+    fs::rename(&saved_ledger, layout.consumed_ledger_path()).expect("restore intact ledger");
+    let dl = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < dl
+        && (!fs::read_to_string(layout.event_log_path())
+            .unwrap_or_default()
+            .contains("mock ack: R12_UNRELATED_SIGNAL")
+            || inbox.count() > 0)
+    {
+        thread::sleep(Duration::from_millis(30));
+    }
+    thread::sleep(Duration::from_millis(150));
+    let log_after = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+    assert_eq!(
+        log_after.matches("mock ack: R12_UNIQUE_A_EXEC").count(),
+        1,
+        "retry A must still have only 1 original execution after restore: {log_after}"
+    );
+    assert_eq!(
+        log_after.matches("mock ack: R12_UNRELATED_SIGNAL").count(),
+        1,
+        "unrelated signal must execute exactly once after restore: {log_after}"
+    );
+
+    let _ = cook::store::signal_pid(_guard.0.id(), libc::SIGTERM);
+    drop(_guard);
+    let _ = fs::remove_dir_all(layout.root());
+}

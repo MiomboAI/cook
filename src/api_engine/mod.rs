@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use turn::{run_unified_turn, TurnRuntime};
-use wire::push_user_message;
+use wire::{push_user_message, SteerUndo};
 
 const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
 const DEFAULT_ANTHROPIC_BASE: &str = "https://api.anthropic.com/v1";
@@ -354,11 +354,17 @@ impl ApiEngine {
     /// Construct a new direct-API engine with a persistent keep-alive HTTP/TLS agent.
     #[must_use]
     pub fn new(cfg: ApiConfig) -> Self {
+        let connect_timeout = Duration::from_secs(10)
+            .min(cfg.http_timeout)
+            .max(Duration::from_millis(1));
+        let write_timeout = Duration::from_secs(30)
+            .min(cfg.http_timeout)
+            .max(Duration::from_millis(1));
         let http = ureq::AgentBuilder::new()
             .max_idle_connections_per_host(16)
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(cfg.http_timeout)
-            .timeout_write(Duration::from_secs(30))
+            .timeout_connect(connect_timeout)
+            .timeout_read(cfg.http_timeout.max(Duration::from_millis(1)))
+            .timeout_write(write_timeout)
             .build();
 
         // Pre-warm TCP + TLS connection pool in the background on HTTPS endpoints (never fails boot).
@@ -458,8 +464,20 @@ impl Engine for ApiEngine {
             );
         }
 
-        let active_turn_start = session.messages.len();
-        push_user_message(turn_cfg.protocol, &mut session.messages, req.prompt);
+        let (active_turn_start, active_root_block_idx) =
+            match push_user_message(turn_cfg.protocol, &mut session.messages, req.prompt) {
+                SteerUndo::PushedMessage => (session.messages.len().saturating_sub(1), 0),
+                SteerUndo::AppendedBlock => {
+                    let msg_idx = session.messages.len().saturating_sub(1);
+                    let block_idx = session
+                        .messages
+                        .get(msg_idx)
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_array)
+                        .map_or(0, |arr| arr.len().saturating_sub(1));
+                    (msg_idx, block_idx)
+                }
+            };
 
         let started = Instant::now();
         let rt = TurnRuntime {
@@ -468,7 +486,14 @@ impl Engine for ApiEngine {
             store: &self.store,
             caps_by_model: &self.caps_by_model,
         };
-        let run_res = run_unified_turn(&rt, &session_id, &mut session, active_turn_start, req);
+        let run_res = run_unified_turn(
+            &rt,
+            &session_id,
+            &mut session,
+            active_turn_start,
+            active_root_block_idx,
+            req,
+        );
         if ephemeral {
             self.store.delete(&session_id);
         }

@@ -309,34 +309,63 @@ class CookHarborAgent(BaseAgent):
         cache_present = usage is not None and usage.get("cache_read_tokens") is not None
         cache_tok = _opt_int(usage.get("cache_read_tokens")) if usage is not None else None
         cache_valid = (not cache_present) or (cache_tok is not None)
-        accounting = usage.get("accounting") if isinstance(usage, dict) else None
-        if accounting is None and self.protocol == "openai":
-            accounting = "inclusive"
+        raw_accounting = usage.get("accounting") if isinstance(usage, dict) else None
+        if raw_accounting is None and self.protocol == "openai":
+            accounting: str | None = "inclusive"
+        elif raw_accounting is None and self.protocol == "anthropic":
+            accounting = "exclusive"
+        elif isinstance(raw_accounting, str):
+            accounting = raw_accounting.strip().lower()
+        else:
+            accounting = None
+        accounting_valid = accounting in ("inclusive", "exclusive")
         cache_consistent = True
         if accounting == "inclusive" and in_tok is not None and cache_tok is not None:
             cache_consistent = cache_tok <= in_tok
+
+        api_calls_present = usage is not None and "api_calls" in usage
+        usage_steps_present = usage is not None and "usage_steps" in usage
+        ac = _opt_int(usage.get("api_calls")) if usage is not None else None
+        su = _opt_int(usage.get("usage_steps")) if usage is not None else None
+        counts_consistent = True
+        if api_calls_present and usage_steps_present:
+            counts_consistent = ac is not None and su is not None and ac == su
+        elif api_calls_present and ac is None:
+            counts_consistent = False
+        elif usage_steps_present and su is None:
+            counts_consistent = False
 
         usage_complete: bool | None = None
         if usage is not None:
             if "usage_complete" in usage:
                 raw_uc = usage.get("usage_complete")
-                usage_complete = raw_uc if isinstance(raw_uc, bool) else False
-            elif "api_calls" in usage and "usage_steps" in usage:
-                ac = _opt_int(usage.get("api_calls"))
-                su = _opt_int(usage.get("usage_steps"))
-                usage_complete = (ac is not None and su is not None and ac == su)
+                usage_complete = (
+                    (raw_uc is True) and counts_consistent
+                    if isinstance(raw_uc, bool)
+                    else False
+                )
+            elif api_calls_present and usage_steps_present:
+                usage_complete = counts_consistent
+            elif api_calls_present or usage_steps_present:
+                # Partial modern usage telemetry (e.g. only `api_calls` with no `usage_complete`
+                # or `usage_steps`) cannot prove complete step coverage.
+                usage_complete = False
             else:
-                # Versioned legacy Cook envelope lacking `usage_complete` / `usage_steps`.
+                # True legacy Cook envelope lacking modern step counters (`api_calls`, `usage_steps`, `usage_complete`).
                 usage_complete = None
 
         usage_known = bool(
             usage is not None
+            and accounting_valid
+            and counts_consistent
             and (usage_complete is True or usage_complete is None)
             and in_tok is not None
             and out_tok is not None
             and cache_valid
             and cache_consistent
         )
+        if not usage_known and usage_complete is True:
+            usage_complete = False
         if usage_known:
             context.n_input_tokens = in_tok
             context.n_cache_tokens = cache_tok

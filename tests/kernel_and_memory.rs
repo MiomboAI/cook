@@ -3614,3 +3614,430 @@ fn astra_r5_m3_fallback_catchup_overflow_keeps_newest_outcomes() {
     );
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn astra_r6_k1_missing_pending_json_symlink_prepared_parent_and_swapped_inbox_never_replay() {
+    use cook::store::fnv1a_hex;
+    use std::os::unix::fs::symlink;
+
+    struct CountEngine {
+        calls: Arc<AtomicUsize>,
+        gate_before_return: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
+    }
+
+    impl Engine for CountEngine {
+        fn run_turn(&self, _req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some((entered, release)) = &self.gate_before_return {
+                entered.store(true, Ordering::SeqCst);
+                let dl = Instant::now() + Duration::from_secs(5);
+                while !release.load(Ordering::SeqCst) && Instant::now() < dl {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Ok(TurnResult {
+                response: format!("OK_{n}"),
+                session_id: Some("s-r6-k1".into()),
+                served_model: Some("mock".into()),
+                ..TurnResult::default()
+            })
+        }
+        fn info(&self) -> serde_json::Value {
+            serde_json::json!({"kind": "mock", "engine": "mock-r6-k1"})
+        }
+    }
+
+    let mk_sys_msg = |id: &str| Event {
+        id: id.into(),
+        addr: Address::try_new("system:boot").expect("addr"),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        text: "DO_EFFECT".into(),
+        ts_ms: 1_000,
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+    };
+
+    // Subcase 1 (R6-01A): Blocked sink creates pending JSON + retains `.inflight`; after stop,
+    // removing ONLY the pending JSON and unblocking sink MUST quarantine (never replay a 2nd time!).
+    {
+        let layout = temp_layout("r6-k1-missing-pending");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("system:boot").expect("addr");
+        let sink_path = layout
+            .threads_dir()
+            .join(format!("{}.last_reply.txt", fnv1a_hex(addr.as_str())));
+        fs::create_dir_all(&sink_path).expect("block sink with dir");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop1 = Arc::new(AtomicBool::new(false));
+        let k1 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountEngine {
+                calls: Arc::clone(&calls),
+                gate_before_return: None,
+            });
+            let stop = Arc::clone(&stop1);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let ev = mk_sys_msg("ev-r6-missing");
+        let scoped = fnv1a_hex(&format!("{}|msg|{}", ev.addr, ev.id));
+        let pending_json = layout.prepared_dir().join(format!("{scoped}.json"));
+        let inflight_file = layout.prepared_dir().join(format!("{scoped}.inflight"));
+        InboxSpool::new(layout.inbox_dir()).push(&ev).expect("push");
+
+        let dl = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl && !pending_json.is_file() {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(pending_json.is_file(), "expected pending JSON");
+        assert!(
+            inflight_file.is_file(),
+            ".inflight claim MUST remain alive while inbox event is pending delivery retry"
+        );
+        stop1.store(true, Ordering::Relaxed);
+        let _ = k1.join();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Move ONLY the pending JSON aside, unblock sink, restart!
+        fs::remove_file(&pending_json).expect("remove pending json");
+        fs::remove_dir_all(&sink_path).expect("unblock sink");
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountEngine {
+                calls: Arc::clone(&calls),
+                gate_before_return: None,
+            });
+            let stop = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl2 = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl2 {
+            if unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().count() >= 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "missing pending JSON after stop must quarantine, NEVER execute a second time"
+        );
+        assert!(unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().count() == 1);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 2 (R6-01B): Symlinked `state/prepared` parent dir must defer (zero execution,
+    // zero writes into redirected target); replacing symlink with real dir executes exactly ONCE.
+    {
+        let layout = temp_layout("r6-k1-symlink-parent");
+        layout.ensure_dirs().expect("dirs");
+        let target_dir = layout.root().join("redirected_prepared");
+        fs::create_dir_all(&target_dir).expect("create target");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountEngine {
+                calls: Arc::clone(&calls),
+                gate_before_return: None,
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        fs::remove_dir_all(layout.prepared_dir()).expect("remove prepared dir");
+        symlink(&target_dir, layout.prepared_dir()).expect("symlink prepared dir");
+
+        InboxSpool::new(layout.inbox_dir())
+            .push(&mk_sys_msg("ev-r6-symlink"))
+            .expect("push");
+        thread::sleep(Duration::from_millis(450));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "symlinked state/prepared must defer without execution"
+        );
+        assert_eq!(
+            fs::read_dir(&target_dir).unwrap().count(),
+            0,
+            "must never write receipts or claims into redirected symlink target"
+        );
+
+        // Replace symlink with real directory -> executes cleanly once!
+        fs::remove_file(layout.prepared_dir()).expect("unlink prepared symlink");
+        fs::create_dir_all(layout.prepared_dir()).expect("recreate real prepared dir");
+        let dl = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl && calls.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 3 (R6-01C): Compound fault — block receipt write + park & replace inbox dir with
+    // empty dir mid-turn -> `.inflight` MUST stay intact so restoring original inbox quarantines!
+    {
+        let layout = temp_layout("r6-k1-swapped-inbox");
+        layout.ensure_dirs().expect("dirs");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let stop1 = Arc::new(AtomicBool::new(false));
+        let k1 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountEngine {
+                calls: Arc::clone(&calls),
+                gate_before_return: Some((Arc::clone(&entered), Arc::clone(&release))),
+            });
+            let stop = Arc::clone(&stop1);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let ev = mk_sys_msg("ev-r6-compound");
+        let scoped = fnv1a_hex(&format!("{}|msg|{}", ev.addr, ev.id));
+        let receipt_block = layout.prepared_dir().join(format!("{scoped}.json"));
+        let inflight_file = layout.prepared_dir().join(format!("{scoped}.inflight"));
+        InboxSpool::new(layout.inbox_dir()).push(&ev).expect("push");
+
+        let dl = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl && !entered.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(entered.load(Ordering::SeqCst));
+        // Block scoped receipt writes AND park original inbox dir behind an empty replacement dir!
+        fs::create_dir_all(&receipt_block).expect("block receipt path with dir");
+        let parked_inbox = layout.root().join("state").join("inbox_parked");
+        fs::rename(layout.inbox_dir(), &parked_inbox).expect("park inbox");
+        fs::create_dir_all(layout.inbox_dir()).expect("create empty inbox replacement");
+        release.store(true, Ordering::SeqCst);
+
+        let sink_path = layout
+            .threads_dir()
+            .join(format!("{}.last_reply.txt", fnv1a_hex("system:boot")));
+        let dl2 = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl2 && !sink_path.is_file() {
+            thread::sleep(Duration::from_millis(15));
+        }
+        thread::sleep(Duration::from_millis(150));
+        stop1.store(true, Ordering::Relaxed);
+        let _ = k1.join();
+        assert!(
+            inflight_file.is_file(),
+            "replaced inbox dir + failed receipt write MUST retain .inflight claim"
+        );
+
+        // Repair storage and restore parked inbox -> restart MUST quarantine without 2nd execution!
+        fs::remove_dir_all(&receipt_block).expect("clear receipt dir blocker");
+        fs::remove_dir_all(layout.inbox_dir()).expect("remove empty replacement inbox");
+        fs::rename(&parked_inbox, layout.inbox_dir()).expect("restore original inbox");
+
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountEngine {
+                calls: Arc::clone(&calls),
+                gate_before_return: None,
+            });
+            let stop = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl3 = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl3 {
+            if unc_dir.is_dir() && fs::read_dir(&unc_dir).unwrap().count() >= 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "compound fault recovery must quarantine, NEVER execute a second time"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}
+
+#[test]
+fn astra_r6_m3_single_fallback_with_fourteen_steers_preserves_outcome_pointer_and_cap() {
+    use cook::engine::{InterruptMask, TurnInterrupt};
+    use cook::store::{ThreadRecord, ThreadStore};
+
+    struct PrimaryEngine {
+        fail_once: Arc<AtomicBool>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+    impl Engine for PrimaryEngine {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            self.seen.lock().unwrap().push(req.prompt.to_string());
+            if self.fail_once.swap(false, Ordering::SeqCst) {
+                return Err(cook::error::Error::msg("HTTP 401 primary outage"));
+            }
+            Ok(TurnResult {
+                response: "PRIMARY_RESTORED".into(),
+                session_id: Some("sid-r6-m3".into()),
+                served_model: Some("primary".into()),
+                ..TurnResult::default()
+            })
+        }
+        fn supports_steer(&self) -> bool {
+            true
+        }
+        fn info(&self) -> serde_json::Value {
+            serde_json::json!({"kind": "mock", "engine": "primary-r6-m3"})
+        }
+    }
+
+    struct SteeredFallbackEngine {
+        ready_for_steers: Arc<AtomicBool>,
+        steers_pushed: Arc<AtomicBool>,
+    }
+    impl Engine for SteeredFallbackEngine {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            self.ready_for_steers.store(true, Ordering::SeqCst);
+            let dl = Instant::now() + Duration::from_secs(4);
+            while !self.steers_pushed.load(Ordering::SeqCst) && Instant::now() < dl {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let mut count = 0usize;
+            if let Some(poll) = req.poll_interrupt {
+                while let Some(TurnInterrupt::Steer(_)) = poll(InterruptMask::CancelOrSteer) {
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 14, "fallback engine must collect all 14 live steers");
+            Ok(TurnResult {
+                response: "FALLBACK_3_FINAL_ANSWER_MUST_SURVIVE".into(),
+                session_id: Some("sid-fb-r6-m3".into()),
+                served_model: Some("fallback".into()),
+                applied_steers: Some(count),
+                ..TurnResult::default()
+            })
+        }
+        fn supports_steer(&self) -> bool {
+            true
+        }
+        fn info(&self) -> serde_json::Value {
+            serde_json::json!({"kind": "mock", "engine": "fallback-r6-m3"})
+        }
+    }
+
+    let layout = temp_layout("r6-m3-14-steers");
+    layout.ensure_dirs().expect("dirs");
+    let addr = Address::try_new("cli:r6-m3").expect("addr");
+    let threads = ThreadStore::new(layout.threads_dir());
+    threads
+        .save(&ThreadRecord {
+            addr: addr.clone(),
+            session_id: Some("sid-r6-m3".into()),
+            last_model: Some("primary".into()),
+            updated_ms: 1,
+            usage: Default::default(),
+            revision: 1,
+            engine: Some("primary-r6-m3".into()),
+            prompt_hash: None,
+            fallback_catchup: None,
+        })
+        .expect("seed thread");
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ready = Arc::new(AtomicBool::new(false));
+    let pushed = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let primary: Arc<dyn Engine> = Arc::new(PrimaryEngine {
+            fail_once: Arc::new(AtomicBool::new(true)),
+            seen: Arc::clone(&seen),
+        });
+        let fallback: Arc<dyn Engine> = Arc::new(SteeredFallbackEngine {
+            ready_for_steers: Arc::clone(&ready),
+            steers_pushed: Arc::clone(&pushed),
+        });
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            cook::kernel::run_kernel_with_fallback(layout, primary, Some(fallback), stop)
+        })
+    };
+    wait_ready(&layout);
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    let mk = |id: String, text: String, ts: u64| Event {
+        id,
+        addr: addr.clone(),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        text,
+        ts_ms: ts,
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+    };
+    inbox
+        .push(&mk("ev-fb-root".into(), "ROOT_WORK".into(), 1_000))
+        .expect("push root");
+    let dl = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < dl && !ready.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    for i in 1..=14u64 {
+        inbox
+            .push(&mk(
+                format!("ev-steer-{i:02}"),
+                format!("STEER_{i:02}_{}", "S".repeat(300)),
+                1_000 + i,
+            ))
+            .expect("push steer");
+    }
+    thread::sleep(Duration::from_millis(120));
+    pushed.store(true, Ordering::SeqCst);
+
+    let outbox_dir = layout.outbox_dir("cli");
+    let dl2 = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < dl2 && fs::read_dir(&outbox_dir).map(|d| d.count()).unwrap_or(0) < 1 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let rec = threads
+        .load(&addr)
+        .expect("load thread")
+        .expect("thread record");
+    let catchup = rec.fallback_catchup.expect("fallback_catchup");
+    assert!(
+        catchup.chars().count() <= 4_000,
+        "fallback_catchup must stay strictly <= 4,000 chars, got {}",
+        catchup.chars().count()
+    );
+    assert!(
+        catchup.contains("FALLBACK_3_FINAL_ANSWER_MUST_SURVIVE"),
+        "newest fallback outcome MUST survive even with 14 steers: {catchup}"
+    );
+    assert!(
+        catchup.contains("[earlier fallback outcomes omitted;"),
+        "omission pointer MUST be present when steers were trimmed: {catchup}"
+    );
+    assert!(
+        catchup.contains("ev-steer-14"),
+        "newest applied steer should be preserved: {catchup}"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = k.join();
+    let _ = fs::remove_dir_all(layout.root());
+}

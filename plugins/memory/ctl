@@ -129,13 +129,19 @@ def _is_index_current(log_path: Path, db_path: Path) -> bool:
         return False
 
 
-def _is_strict_int(val: Any) -> bool:
-    return isinstance(val, int) and not isinstance(val, bool)
+MAX_SQLITE_INT64 = (1 << 63) - 1
+
+
+def _is_strict_nonneg_i64(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and 0 <= val <= MAX_SQLITE_INT64
 
 
 def _parse_event_row(raw: bytes) -> tuple[str, tuple[Any, ...] | None]:
     """Strictly parse one newline-terminated events.jsonl line into a 12-column SQLite row."""
-    line = raw.decode("utf-8", errors="replace").strip()
+    try:
+        line = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return "bad", None
     if not line:
         return "blank", None
     try:
@@ -146,7 +152,7 @@ def _parse_event_row(raw: bytes) -> tuple[str, tuple[Any, ...] | None]:
         return "bad", None
     seq_raw = rec.get("seq")
     ts_raw = rec.get("ts_ms")
-    if not _is_strict_int(seq_raw) or not _is_strict_int(ts_raw):
+    if not _is_strict_nonneg_i64(seq_raw) or not _is_strict_nonneg_i64(ts_raw):
         return "bad", None
     trust_val = rec.get("trust")
     ev_id_val = str(rec["event_id"]) if rec.get("event_id") is not None else None
@@ -217,6 +223,158 @@ def _flush_events_batch(con: sqlite3.Connection, rows_batch: list[tuple[Any, ...
     return collisions
 
 
+def _mark_existing_status(con: sqlite3.Connection, status: str) -> None:
+    con.execute("BEGIN IMMEDIATE")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', ?)", (status,))
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', ?)", (status,))
+    con.commit()
+
+
+def _validated_staged_rebuild(
+    log_path: Path,
+    db_path: Path,
+    existing_con: sqlite3.Connection | None,
+    prev_count: int,
+) -> bool:
+    """Validate `events.jsonl` from a single open FD, build a complete staged v4 DB, and atomically
+    swap it into `db_path` ONLY when every record is valid and unambiguous.
+
+    Shared across v3->v4 schema upgrade, forced `rebuild`, and v4 source replacement (shrink or
+    inode change). If validation fails while a prior non-empty index exists, marks the existing
+    index `corrupt` in place without discarding any cached rows and returns `False`.
+    """
+    bad_lines = 0
+    unterminated_tail = False
+    staged_rows: list[tuple[Any, ...]] = []
+    staged_offset = 0
+    staged_inode = ""
+    try:
+        with log_path.open("rb") as vf:
+            st = os.fstat(vf.fileno())
+            staged_inode = str(st.st_ino)
+            for raw in vf:
+                if not raw.endswith(b"\n"):
+                    unterminated_tail = True
+                    break
+                staged_offset += len(raw)
+                kind_res, parsed_row = _parse_event_row(raw)
+                if kind_res == "blank":
+                    continue
+                if kind_res == "ok" and parsed_row is not None:
+                    staged_rows.append(parsed_row)
+                else:
+                    bad_lines += 1
+    except OSError:
+        bad_lines += 1
+
+    # Any malformed line, invalid UTF-8, out-of-range integer, unterminated trailing fragment on a
+    # replacement/upgrade/rebuild, or empty replacement for a non-empty prior index must preserve
+    # the last good searchable DB intact and surface `corrupt`.
+    if bad_lines > 0 or unterminated_tail or (prev_count > 0 and not staged_rows):
+        if existing_con is not None:
+            _mark_existing_status(existing_con, "corrupt")
+            return False
+        # No prior DB existed yet; create an empty v4 index flagged `corrupt` cleanly.
+        staged_path = db_path.with_name(f".index.sqlite.stage.{os.getpid()}")
+        for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+            p.unlink(missing_ok=True)
+        sc = sqlite3.connect(str(staged_path), timeout=15.0)
+        try:
+            try:
+                os.chmod(staged_path, 0o600)
+            except OSError:
+                pass
+            sc.execute("PRAGMA journal_mode = WAL")
+            sc.execute("PRAGMA busy_timeout = 15000")
+            sc.executescript(SCHEMA_SQL)
+            sc.execute("BEGIN IMMEDIATE")
+            sc.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
+            sc.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', '0')")
+            sc.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)", (staged_inode,))
+            sc.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', '0')")
+            sc.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'corrupt')")
+            sc.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'corrupt')")
+            sc.commit()
+            sc.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            sc.execute("PRAGMA journal_mode = DELETE")
+        finally:
+            sc.close()
+        for sidecar in (Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+            sidecar.unlink(missing_ok=True)
+        os.chmod(staged_path, 0o600)
+        os.replace(staged_path, db_path)
+        for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+            old_sidecar.unlink(missing_ok=True)
+        return False
+
+    staged_path = db_path.with_name(f".index.sqlite.stage.{os.getpid()}")
+    for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+        p.unlink(missing_ok=True)
+    staged_con = sqlite3.connect(str(staged_path), timeout=15.0)
+    try:
+        try:
+            os.chmod(staged_path, 0o600)
+        except OSError:
+            pass
+        staged_con.execute("PRAGMA journal_mode = WAL")
+        staged_con.execute("PRAGMA busy_timeout = 15000")
+        staged_con.executescript(SCHEMA_SQL)
+        staged_con.execute("BEGIN IMMEDIATE")
+        staged_con.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
+            (SCHEMA_VERSION,),
+        )
+        seq_collisions = 0
+        for start in range(0, len(staged_rows), 2000):
+            seq_collisions += _flush_events_batch(
+                staged_con, staged_rows[start : start + 2000]
+            )
+        status_val = "degraded_collision" if seq_collisions > 0 else "ok"
+        staged_con.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)",
+            (str(staged_offset),),
+        )
+        staged_con.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)",
+            (staged_inode,),
+        )
+        staged_con.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', ?)",
+            (str(seq_collisions),),
+        )
+        staged_con.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', ?)",
+            (status_val,),
+        )
+        staged_con.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('status', ?)",
+            (status_val,),
+        )
+        staged_con.commit()
+        ic = staged_con.execute("PRAGMA integrity_check").fetchone()
+        if not ic or ic[0] != "ok":
+            raise sqlite3.DatabaseError(f"staged memory index failed integrity_check: {ic}")
+        staged_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        staged_con.execute("PRAGMA journal_mode = DELETE")
+    except Exception:
+        staged_con.close()
+        for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+            p.unlink(missing_ok=True)
+        raise
+    else:
+        staged_con.close()
+
+    if existing_con is not None:
+        existing_con.close()
+    for sidecar in (Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
+        sidecar.unlink(missing_ok=True)
+    os.chmod(staged_path, 0o600)
+    os.replace(staged_path, db_path)
+    for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+        old_sidecar.unlink(missing_ok=True)
+    return True
+
+
 def sync_index(root: Path, force_rebuild: bool = False) -> Path:
     import fcntl
 
@@ -231,164 +389,66 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
         if not force_rebuild and _is_index_current(log_path, db_path):
             return db_path
 
-        # Protect existing indexed records if a forced rebuild is invoked while events.jsonl is missing.
-        if force_rebuild and not log_path.is_file() and db_path.is_file():
-            con = sqlite3.connect(str(db_path), timeout=15.0)
-            try:
-                con.execute("PRAGMA busy_timeout = 15000")
-                con.execute("BEGIN IMMEDIATE")
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'missing')")
-                con.commit()
-            finally:
-                con.close()
-            return db_path
-
-        # On force_rebuild, build into a sibling temp DB and atomically replace under `.index.lock`.
-        target_path = (
-            db_path.with_name(f".index.sqlite.rebuild.{os.getpid()}")
-            if force_rebuild
-            else db_path
-        )
-        if force_rebuild:
-            for p in (
-                target_path,
-                Path(f"{target_path}-wal"),
-                Path(f"{target_path}-shm"),
-            ):
-                p.unlink(missing_ok=True)
-
-        con = sqlite3.connect(str(target_path), timeout=15.0)
+        db_existed = db_path.is_file()
+        con = sqlite3.connect(str(db_path), timeout=15.0)
         con_open = True
         try:
             try:
-                os.chmod(target_path, 0o600)
+                os.chmod(db_path, 0o600)
             except OSError:
                 pass
             con.execute("PRAGMA journal_mode = WAL")
             con.execute("PRAGMA busy_timeout = 15000")
 
-            # Upgrade schema cleanly (e.g. v1 unicode61 -> v2 porter unicode61) by staging a complete
-            # validated replacement DB and atomically swapping it only after full replay succeeds.
+            # Inspect existing schema & row count BEFORE mutating anything.
+            has_events_table = False
+            prev_count = 0
             need_upgrade = False
             try:
-                ver_row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-                if ver_row is None or ver_row[0] != SCHEMA_VERSION:
-                    has_events = con.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'"
+                has_events_table = bool(
+                    con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"
                     ).fetchone()
-                    need_upgrade = bool(has_events)
-            except sqlite3.OperationalError:
-                pass
-            if need_upgrade and not log_path.is_file():
-                # Never drop cached searchable history during a schema upgrade if events.jsonl is
-                # missing; preserve existing rows intact and mark source_status='missing' in place.
-                con.execute("BEGIN IMMEDIATE")
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'missing')")
-                con.commit()
-                return db_path
-            if need_upgrade:
-                # Validate EVERY complete line from one consistent open FD snapshot BEFORE touching
-                # the working pre-upgrade index. Any malformed line, non-integer seq/ts_ms, or empty
-                # replacement for a non-empty prior index aborts and preserves the old index intact.
-                try:
+                )
+                if has_events_table:
                     prev_row = con.execute("SELECT COUNT(*) FROM events").fetchone()
                     prev_count = int(prev_row[0]) if prev_row is not None else 0
-                except sqlite3.OperationalError:
-                    prev_count = 0
+                ver_row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+                if ver_row is None or ver_row[0] != SCHEMA_VERSION:
+                    has_fts = con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'"
+                    ).fetchone()
+                    need_upgrade = bool(has_fts)
+            except sqlite3.OperationalError:
+                pass
 
-                bad_lines = 0
-                staged_rows: list[tuple[Any, ...]] = []
-                staged_offset = 0
-                staged_inode = ""
-                try:
-                    with log_path.open("rb") as vf:
-                        st = os.fstat(vf.fileno())
-                        staged_inode = str(st.st_ino)
-                        for raw in vf:
-                            if not raw.endswith(b"\n"):
-                                break
-                            staged_offset += len(raw)
-                            kind_res, parsed_row = _parse_event_row(raw)
-                            if kind_res == "blank":
-                                continue
-                            if kind_res == "ok" and parsed_row is not None:
-                                staged_rows.append(parsed_row)
-                            else:
-                                bad_lines += 1
-                except OSError:
-                    bad_lines += 1
-
-                if bad_lines > 0 or (prev_count > 0 and not staged_rows):
+            if not log_path.is_file():
+                # Never drop cached searchable history when events.jsonl is missing.
+                if not has_events_table:
+                    con.executescript(SCHEMA_SQL)
                     con.execute("BEGIN IMMEDIATE")
-                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'corrupt')")
-                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'corrupt')")
-                    con.commit()
-                    return db_path
-
-                staged_path = db_path.with_name(f".index.sqlite.upgrade.{os.getpid()}")
-                for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
-                    p.unlink(missing_ok=True)
-                staged_con = sqlite3.connect(str(staged_path), timeout=15.0)
-                try:
-                    try:
-                        os.chmod(staged_path, 0o600)
-                    except OSError:
-                        pass
-                    staged_con.execute("PRAGMA journal_mode = WAL")
-                    staged_con.execute("PRAGMA busy_timeout = 15000")
-                    staged_con.executescript(SCHEMA_SQL)
-                    staged_con.execute("BEGIN IMMEDIATE")
-                    staged_con.execute(
+                    con.execute(
                         "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                         (SCHEMA_VERSION,),
                     )
-                    seq_collisions = 0
-                    for start in range(0, len(staged_rows), 2000):
-                        seq_collisions += _flush_events_batch(
-                            staged_con, staged_rows[start : start + 2000]
-                        )
-                    status_val = "degraded_collision" if seq_collisions > 0 else "ok"
-                    staged_con.execute(
-                        "INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)",
-                        (str(staged_offset),),
-                    )
-                    staged_con.execute(
-                        "INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)",
-                        (staged_inode,),
-                    )
-                    staged_con.execute(
-                        "INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', ?)",
-                        (str(seq_collisions),),
-                    )
-                    staged_con.execute(
-                        "INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', ?)",
-                        (status_val,),
-                    )
-                    staged_con.execute(
-                        "INSERT OR REPLACE INTO meta(key, value) VALUES('status', ?)",
-                        (status_val,),
-                    )
-                    staged_con.commit()
-                    staged_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                    staged_con.execute("PRAGMA journal_mode = DELETE")
-                except Exception:
-                    staged_con.close()
-                    for p in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
-                        p.unlink(missing_ok=True)
-                    raise
+                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
+                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'missing')")
+                    con.commit()
                 else:
-                    staged_con.close()
+                    _mark_existing_status(con, "missing")
+                return db_path
 
-                con.close()
-                con_open = False
-                for sidecar in (Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm")):
-                    sidecar.unlink(missing_ok=True)
-                os.chmod(staged_path, 0o600)
-                os.replace(staged_path, db_path)
-                for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
-                    old_sidecar.unlink(missing_ok=True)
+            # Route 1 (schema upgrade) & Route 2 (forced rebuild): ALWAYS use shared validated staging.
+            if need_upgrade or force_rebuild:
+                existing_for_swap = con if (db_existed and has_events_table) else None
+                if existing_for_swap is None:
+                    con.close()
+                    con_open = False
+                swapped = _validated_staged_rebuild(
+                    log_path, db_path, existing_for_swap, prev_count
+                )
+                if swapped:
+                    con_open = False
                 return db_path
 
             con.executescript(SCHEMA_SQL)
@@ -396,7 +456,7 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
             cols = {row[1] for row in con.execute("PRAGMA table_info(events)").fetchall()}
             if "event_id" not in cols:
                 con.execute("ALTER TABLE events ADD COLUMN event_id TEXT")
-            con.execute("BEGIN IMMEDIATE")
+
             meta_rows = dict(
                 con.execute(
                     "SELECT key, value FROM meta WHERE key IN ('log_offset', 'log_inode', 'seq_collisions')"
@@ -405,71 +465,83 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
             offset = int(meta_rows.get("log_offset", "0"))
             prev_inode = meta_rows.get("log_inode")
             seq_collisions = int(meta_rows.get("seq_collisions", "0"))
-            con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
 
-            if not log_path.is_file():
-                # Mark source degraded without silently discarding previously indexed records.
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', 'missing')")
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', 'missing')")
-                con.commit()
+            st = log_path.stat()
+            size = st.st_size
+            cur_inode = str(st.st_ino)
+            # Route 3 (source replacement / shrink / inode change / pre-v4 unknown inode):
+            # share the EXACT same validated staged-rebuild path so bad/empty replacements never
+            # wipe an existing v4 index and commit as `ok`.
+            if (
+                size < offset
+                or (prev_inode is None and offset > 0)
+                or (prev_inode is not None and prev_inode != cur_inode)
+            ):
+                swapped = _validated_staged_rebuild(log_path, db_path, con, prev_count)
+                if swapped:
+                    con_open = False
+                return db_path
+
+            # Normal incremental append on the same inode.
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
+                (SCHEMA_VERSION,),
+            )
+            bad_append = 0
+            if size > offset or prev_inode != cur_inode:
+                with log_path.open("rb") as f:
+                    f.seek(offset)
+                    batch: list[tuple[Any, ...]] = []
+                    new_offset = offset
+                    for raw in f:
+                        if not raw.endswith(b"\n"):
+                            break
+                        new_offset += len(raw)
+                        kind_res, parsed_row = _parse_event_row(raw)
+                        if kind_res == "blank":
+                            continue
+                        if kind_res != "ok" or parsed_row is None:
+                            bad_append += 1
+                            continue
+                        batch.append(parsed_row)
+                        if len(batch) >= 2000:
+                            seq_collisions += _flush_events_batch(con, batch)
+                            batch.clear()
+                if batch:
+                    seq_collisions += _flush_events_batch(con, batch)
+                    batch.clear()
+                con.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)",
+                    (str(new_offset),),
+                )
+                con.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)",
+                    (cur_inode,),
+                )
+
+            if bad_append > 0:
+                status_val = "corrupt"
+            elif seq_collisions > 0:
+                status_val = "degraded_collision"
             else:
-                st = log_path.stat()
-                size = st.st_size
-                cur_inode = str(st.st_ino)
-                # Rebuild whenever log shrank, inode changed, OR an upgraded pre-v4 index had
-                # `offset > 0` without a recorded `log_inode` (unknown log generation).
-                if (
-                    size < offset
-                    or (prev_inode is None and offset > 0)
-                    or (prev_inode is not None and prev_inode != cur_inode)
-                ):
-                    # Stay inside the BEGIN IMMEDIATE transaction (never call executescript here!).
-                    con.execute("DELETE FROM events")
-                    con.execute("INSERT INTO events_fts(events_fts) VALUES('rebuild')")
-                    offset = 0
-                    seq_collisions = 0
-
-                if size > offset or prev_inode != cur_inode:
-                    with log_path.open("rb") as f:
-                        f.seek(offset)
-                        batch: list[tuple[Any, ...]] = []
-                        new_offset = offset
-                        for raw in f:
-                            if not raw.endswith(b"\n"):
-                                break
-                            new_offset += len(raw)
-                            kind_res, parsed_row = _parse_event_row(raw)
-                            if kind_res != "ok" or parsed_row is None:
-                                continue
-                            batch.append(parsed_row)
-                            if len(batch) >= 2000:
-                                seq_collisions += _flush_events_batch(con, batch)
-                                batch.clear()
-                    if batch:
-                        seq_collisions += _flush_events_batch(con, batch)
-                        batch.clear()
-                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_offset', ?)", (str(new_offset),))
-                    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('log_inode', ?)", (cur_inode,))
-
-                status_val = "degraded_collision" if seq_collisions > 0 else "ok"
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', ?)", (str(seq_collisions),))
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', ?)", (status_val,))
-                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('status', ?)", (status_val,))
-                con.commit()
-            if force_rebuild:
-                con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                con.execute("PRAGMA journal_mode = DELETE")
+                status_val = "ok"
+            con.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', ?)",
+                (str(seq_collisions),),
+            )
+            con.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('source_status', ?)",
+                (status_val,),
+            )
+            con.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('status', ?)",
+                (status_val,),
+            )
+            con.commit()
         finally:
             if con_open:
                 con.close()
-
-        if force_rebuild:
-            for sidecar in (Path(f"{target_path}-wal"), Path(f"{target_path}-shm")):
-                sidecar.unlink(missing_ok=True)
-            os.chmod(target_path, 0o600)
-            os.replace(target_path, db_path)
-            for old_sidecar in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
-                old_sidecar.unlink(missing_ok=True)
         return db_path
     finally:
         try:

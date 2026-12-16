@@ -633,6 +633,9 @@ pub(super) struct TrimOutcome {
     pub(super) pinned_root: bool,
     /// Exact remapped index of the active turn's root message after all stages complete.
     pub(super) new_active_turn_start: usize,
+    /// Exact block index of the active turn's opening instruction inside `messages[new_active_turn_start]`
+    /// (non-zero only when Anthropic merged the new prompt into a prior trailing `user` message).
+    pub(super) new_active_root_block_idx: usize,
 }
 
 impl TrimOutcome {
@@ -811,6 +814,7 @@ fn strip_older_openai_reasoning(
 ///
 /// Never splits an active tool pair or drops the opening user task prompt of the active turn
 /// (`messages[active_turn_start]`), even when that prompt literally begins with `[harness]`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn trim_history_low_water(
     messages: &mut Vec<Value>,
     max_chars: usize,
@@ -819,9 +823,31 @@ pub(super) fn trim_history_low_water(
     send_active_reasoning: bool,
     archive_hint: Option<&Path>,
 ) -> TrimOutcome {
+    trim_history_low_water_at_root(
+        messages,
+        max_chars,
+        protocol,
+        active_turn_start,
+        0,
+        send_active_reasoning,
+        archive_hint,
+    )
+}
+
+pub(super) fn trim_history_low_water_at_root(
+    messages: &mut Vec<Value>,
+    max_chars: usize,
+    protocol: ApiProtocol,
+    active_turn_start: usize,
+    active_root_block_idx: usize,
+    send_active_reasoning: bool,
+    archive_hint: Option<&Path>,
+) -> TrimOutcome {
     let mut active_start = active_turn_start.min(messages.len());
+    let mut root_block_idx = active_root_block_idx;
     let mut out = TrimOutcome {
         new_active_turn_start: active_start,
+        new_active_root_block_idx: root_block_idx,
         ..TrimOutcome::default()
     };
     let total_chars =
@@ -885,17 +911,53 @@ pub(super) fn trim_history_low_water(
             start = next_start;
         }
         if start > 0 && start < messages.len() {
-            out.saved_chars += sizes[..start].iter().sum::<usize>();
+            // If Anthropic merged the new turn's root text into a prior trailing `user` message
+            // (e.g. after an empty wrap left `[tool_result]`) and we are dropping the preceding
+            // prior turn `0..active_start`, split off & archive the stale prefix blocks so no
+            // orphaned `tool_result` remains and the active root becomes a clean standalone user
+            // message at `messages[0]`.
+            let mut split_prefix_archive: Option<Value> = None;
+            let mut split_saved_chars: usize = 0;
+            if protocol == ApiProtocol::Anthropic && start == active_start && root_block_idx > 0 {
+                if let Some(merged_msg) = messages.get_mut(active_start) {
+                    let can_split = merged_msg
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| root_block_idx < arr.len());
+                    if can_split {
+                        let before_len = wire_message_char_len(merged_msg, true);
+                        let prefix = merged_msg
+                            .get_mut("content")
+                            .and_then(Value::as_array_mut)
+                            .map(|arr| {
+                                let kept = arr.split_off(root_block_idx);
+                                std::mem::replace(arr, kept)
+                            });
+                        if let Some(prefix_blocks) = prefix {
+                            let after_len = wire_message_char_len(merged_msg, true);
+                            split_saved_chars = before_len.saturating_sub(after_len);
+                            split_prefix_archive =
+                                Some(json!({ "role": "user", "content": prefix_blocks }));
+                            root_block_idx = 0;
+                        }
+                    }
+                }
+            }
+            out.saved_chars += sizes[..start].iter().sum::<usize>() + split_saved_chars;
             out.front_dropped = start;
             out.dropped_messages += start;
             out.archived.extend(messages.drain(0..start));
+            if let Some(prefix_msg) = split_prefix_archive {
+                out.archived.push(prefix_msg);
+            }
             active_start = active_start.saturating_sub(start);
-            cur_total = remaining_chars;
+            cur_total = remaining_chars.saturating_sub(split_saved_chars);
         }
     }
 
     // Stage 3: if the active turn STILL exceeds `max_chars`, pin the active root message at
-    // `messages[active_start]` (even if its literal text begins with `[harness]`) and drop the
+    // `messages[active_start]` (even if its literal text begins with `[harness]`, or if it still
+    // shares a merged Anthropic user message containing our active prompt block) and drop the
     // oldest complete assistant+tool step groups down to the 70% target, keeping at least 2.
     if cur_total > max_chars && messages.len() > active_start.saturating_add(4) {
         let cur_sizes: Vec<usize> = messages
@@ -911,13 +973,15 @@ pub(super) fn trim_history_low_water(
             .collect();
         let pin_root = messages.get(active_start).is_some_and(|m| {
             m.get("role").and_then(Value::as_str) == Some("user")
-                && !m
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| {
-                        arr.iter()
-                            .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-                    })
+                && (root_block_idx > 0
+                    || !m
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| {
+                            arr.iter().any(|b| {
+                                b.get("type").and_then(Value::as_str) == Some("tool_result")
+                            })
+                        }))
         });
         let prefix_len = if pin_root {
             active_start.saturating_add(1)
@@ -1028,6 +1092,7 @@ pub(super) fn trim_history_low_water(
         }
     }
     out.new_active_turn_start = active_start.min(messages.len());
+    out.new_active_root_block_idx = root_block_idx;
     out
 }
 

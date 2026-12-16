@@ -422,14 +422,14 @@ def bet0_compaction_and_reliability_grid(_cook_bin: Path) -> CheckResult:
             encoding="utf-8",
         )
         # Missing middle token in reply 1 must FAIL
-        no_mid_ok, _, _ = v1(ws1, [sig1, sig2, sig3, "done"])
+        no_mid_ok, _, _ = v1(ws1, [sig1, sig2, sig3, "Verified resilience_manifest.json"])
         # Zero trims observed in .resilience_meta must FAIL
         rmeta = ws1.parent / f".resilience_meta_{ws1.name}.json"
         rmeta.write_text(json.dumps({"spool_count": 3, "trim_events": 0, "archive_count": 0}), encoding="utf-8")
-        zero_trim_ok, _, _ = v1(ws1, [f"{mid1} {sig1}", sig2, sig3, "done"])
-        # Real spools + trims + middle token must PASS
+        zero_trim_ok, _, _ = v1(ws1, [f"{mid1} {sig1}", sig2, sig3, "Verified resilience_manifest.json"])
+        # Real spools + trims + middle token + positive verification must PASS
         rmeta.write_text(json.dumps({"spool_count": 3, "trim_events": 2, "archive_count": 1}), encoding="utf-8")
-        full_ok, _, _ = v1(ws1, [f"{mid1} {sig1}", sig2, sig3, "done"])
+        full_ok, _, _ = v1(ws1, [f"{mid1} {sig1}", sig2, sig3, "Verified resilience_manifest.json"])
 
     # 2) Reliability denominator: 5/5 for A + 1/1 for B must give pass^5 = 1/2 (NOT 2/2!), and duplicates raise ValueError
     base_row = {"rubric_score": 1.0, "wall_ms": 100.0, "api_ms": 50.0, "api_calls": 1, "tool_calls": 0, "prompt_tokens": 100, "cached_tokens": 0, "uncached_input_tokens": 100, "completion_tokens": 10, "eff_cost_50_3": 130.0, "eff_cost_80_4": 140.0}

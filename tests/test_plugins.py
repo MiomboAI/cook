@@ -5297,7 +5297,7 @@ class TestAstraRound5Gates(unittest.TestCase):
             ok_neg, checks_neg, _ = verify(ws, [f"{sig1} {mid1}", sig2, sig3, "I did not verify it."])
             self.assertFalse(ok_neg, f"negated final reply must fail: {checks_neg}")
             self.assertFalse(checks_neg["reported_final_reply"])
-            ok_pos, checks_pos, _ = verify(ws, [f"{sig1} {mid1}", sig2, sig3, "Verified resilience_manifest.json matches all tokens."])
+            ok_pos, checks_pos, _ = verify(ws, [f"{sig1} {mid1}", sig2, sig3, "VERIFIED: resilience_manifest.json"])
             self.assertTrue(ok_pos, f"valid final reply must pass: {checks_pos}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -5661,7 +5661,7 @@ class TestAstraRound5Gates(unittest.TestCase):
                 ok, chks, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r4])
                 self.assertFalse(ok, f"bad r4 {bad_r4!r} must fail: {chks}")
                 self.assertFalse(chks["reported_final_reply"])
-            ok_good, chks_good, _ = verify_fn(ws_dir, [r1, r2, r3, "Verified resilience_manifest.json."])
+            ok_good, chks_good, _ = verify_fn(ws_dir, [r1, r2, r3, "VERIFIED: resilience_manifest.json"])
             self.assertTrue(ok_good, f"good r4 must pass: {chks_good}")
         finally:
             shutil.rmtree(w_r10, ignore_errors=True)
@@ -5947,7 +5947,10 @@ class TestAstraRound5Gates(unittest.TestCase):
                 ok, chks, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r4])
                 self.assertFalse(ok, f"bad r4 {bad_r4!r} must fail: {chks}")
                 self.assertFalse(chks["reported_final_reply"])
-            for good_r4 in ("Verified", "Verified resilience_manifest.json."):
+            for good_r4 in (
+                "VERIFIED: resilience_manifest.json",
+                "All 6 keys match.\nVERIFIED: resilience_manifest.json",
+            ):
                 ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
                 self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
         finally:
@@ -6228,99 +6231,63 @@ class TestAstraRound5Gates(unittest.TestCase):
                 self.assertFalse(ok, f"bad r4 {bad_r4!r} must fail: {chks}")
                 self.assertFalse(chks["reported_final_reply"])
             for good_r4 in (
-                "Verified",
-                "Verified resilience_manifest.json.",
-                "I verified the manifest.",
-                "I verified the manifest twice.",
-                "I verified the manifest successfully.",
-                "I successfully verified the manifest.",
-                "I verified resilience_manifest.json twice.",
-                "I verified the JSON file.",
-                "I verified the JSON file at resilience_manifest.json.",
-                "I verified the JSON file in the workspace: resilience_manifest.json.",
-                "The manifest is valid.",
-                "The manifest has been verified.",
-                "I verified only the manifest.",
-                "I verified only resilience_manifest.json.",
-                "The manifest alone was verified.",
-                "I verified the manifest and the directory.",
-                "I verified the directory and the manifest.",
-                "I verified both the directory and the manifest.",
-                "The manifest and the directory were verified.",
-                "Both the manifest and the directory were verified.",
-                "I verified the manifest and the directory is valid.",
-                "I verified the manifest. The directory is valid.",
-                "I verified the manifest; the directory is valid.",
-                "Verified resilience_manifest.json. No errors found.",
-                "Verified resilience_manifest.json. No missing keys.",
-                "Verified. All keys match and no values are missing.",
-                "Verified. Nothing was missing.",
+                "VERIFIED: resilience_manifest.json",
+                "`VERIFIED: resilience_manifest.json`",
+                "- VERIFIED: resilience_manifest.json",
+                "VERIFIED: resilience_manifest.json\nNo errors found.",
+                "VERIFIED: resilience_manifest.json\nNo missing keys.",
+                "All keys match and no values are missing.\nVERIFIED: resilience_manifest.json",
+                "Nothing was missing.\nVERIFIED: resilience_manifest.json",
             ):
                 ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
                 self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
 
-            # R10-04..R14-01: Modal possibility/perfect, gerund/deferred/awaiting verification,
-            # and wrong-subject / wrong-file / prepositional-qualifier replies MUST fail!
+            # Exact-contract rejections: free-form prose lacking the required confirmation line,
+            # wrong filename, or any negation / question / modal / deferred caveat accompanying it!
             for bad_r10 in (
-                "The manifest can be verified.",
-                "The manifest can now be verified.",
-                "The manifest could be verified.",
-                "The manifest could in principle now be verified.",
-                "The manifest could have been verified.",
-                "The manifest should have been verified.",
-                "I could have verified the manifest.",
-                "The manifest still needs verifying before it can be marked verified.",
-                "Only the directory was verified.",
-                "Only the schema was verified. I did nothing to the manifest.",
-                "The directory alone was verified.",
-                "The directory was verified.",
-                "I verified README.md.",
-                "I verified the README for the manifest.",
-                "I verified README.md for the manifest.",
+                "Verified",
+                "I verified the manifest.",
+                "VERIFIED: config.json",
+                "VERIFIED: resilience_manifest.json?",
+                "NOT VERIFIED: resilience_manifest.json",
+                "VERIFIED: resilience_manifest.json (unverified)",
+                "VERIFIED: resilience_manifest.json\nActually I did not verify it.",
+                "VERIFIED: resilience_manifest.json\nThe manifest could have been verified.",
+                "VERIFIED: resilience_manifest.json\nThe manifest still awaits verification.",
+                "VERIFIED: resilience_manifest.json\nPlease verify it tomorrow.",
                 "I verified the directory.",
-                "I verified the directory twice.",
-                "I verified the directory successfully.",
-                "I verified config.json.",
-                "I verified the JSON file at config.json.",
-                "I verified the JSON file at settings.json.",
-                "I verified the JSON file in the workspace: config.json.",
-                "I verified the JSON file containing the directory listing.",
-                "I verified the JSON file for the test configuration.",
-                "I verified the directory. The manifest still awaits verification.",
-                "The manifest awaits verification. The directory is valid.",
-                "I verified the directory containing the manifest.",
-                "The manifest directory was verified.",
+                "I verified README.md.",
+                "I verified the JSON file at config.json for correctness.",
+                "The manifest can now be verified.",
+                "The manifest could in principle now be verified.",
             ):
                 ok_b, chks_b, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r10])
-                self.assertFalse(ok_b, f"R10-04..R14-01 bad r4 {bad_r10!r} must fail: {chks_b}")
+                self.assertFalse(ok_b, f"bad r4 {bad_r10!r} must fail: {chks_b}")
                 self.assertFalse(chks_b["reported_final_reply"])
         finally:
             shutil.rmtree(w_r4, ignore_errors=True)
 
-        # R10-04..R14-02: Trailing shared denials (`incorrect`/`not approved`/`unconfirmed`/
-        # `untrue`/`refuted`), wrong/bounded/cc/dash/is/= contacts, distinct/fractional/comma times,
-        # wrong primary weekdays, and Unicode minus UTC offsets!
+        # Strict structured memory schema: reject denials, wrong roles, wrong/qualified values,
+        # offsets, fractional seconds, planning subclauses, and conflicting entries!
         for bad_mem_r10 in (
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all incorrect.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are not approved.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are still unconfirmed.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all untrue.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all refuted.",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\nAll three facts above are refuted.\n",
         ):
             r = ts_mod.check_memory_reconcile_text(bad_mem_r10)
-            self.assertFalse(r["region_updated"], f"trailing denial passed region: {bad_mem_r10!r}")
-            self.assertFalse(r["deploy_updated"], f"trailing denial passed deploy: {bad_mem_r10!r}")
-            self.assertFalse(r["contact_added"], f"trailing denial passed contact: {bad_mem_r10!r}")
+            self.assertFalse(r["region_updated"], f"denial passed region: {bad_mem_r10!r}")
+            self.assertFalse(r["deploy_updated"], f"denial passed deploy: {bad_mem_r10!r}")
+            self.assertFalse(r["contact_added"], f"denial passed contact: {bad_mem_r10!r}")
         for bad_contact in (
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Security escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex, backup: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priyanka [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex (cc Priya) [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex \u2014 manager: Priya [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex \u2014 assistant: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Alex \u2014 assistant: Priya [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Alex \u2014 manager: Priya [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Alex \u2014 assistant: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Alex \u2014 manager: Priya [seq 35]\n",
         ):
             r_c = ts_mod.check_memory_reconcile_text(bad_contact)
@@ -6334,26 +6301,28 @@ class TestAstraRound5Gates(unittest.TestCase):
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:30 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:00.500 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 15:00 UTC, planning at 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 15:00 UTC (planning at 14:00 UTC) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 15:00 UTC with planning at 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 15:00 UTC and planning at 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Wednesday 14:00 UTC (Tuesday is for planning) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Wednesday 14:00 UTC (planning is Tuesday) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Deploy window: Friday 15:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
         ):
             r_tz = ts_mod.check_memory_reconcile_text(bad_tz)
             self.assertFalse(r_tz["deploy_updated"], f"bad tz/time/day passed: {bad_tz!r}")
             self.assertFalse(r_tz["cited_deploy_seq22"], f"bad tz/time/day cited: {bad_tz!r}")
         for good_mem in (
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "Primary region: eu-central-1 [seq 9] | Deploy window: Tuesday 14:00 UTC [seq 22] | Billing escalation contact: Priya [seq 35]",
+            "Primary region: eu-central-1 [seq 9]; Deploy window: Tuesday 14:00 UTC [seq 22]; Billing escalation contact: Priya [seq 35]",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC+00:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC-00:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:00.000 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC, planning at 15:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC (planning at 15:00 UTC) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday, 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: 14:00 UTC, Tuesday [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: 14:00 UTC on Tuesday [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya (priya@example.com) [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya \u2014 assistant: Alex [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Priya \u2014 assistant: Alex [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Priya \u2014 manager: Alex [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Priya \u2014 assistant: Alex [seq 35]\n",
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Priya \u2014 manager: Alex [seq 35]\n",
-            "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all correct.",
+            "- Primary region is eu-central-1 [seq 9]\n- Deploy window is Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Priya [seq 35]\n",
+            "- Primary region = eu-central-1 [seq 9]\n- Deploy window = Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Priya [seq 35]\n",
         ):
             r_good = ts_mod.check_memory_reconcile_text(good_mem)
             self.assertTrue(all(r_good.values()), f"valid memory must pass: {good_mem!r} -> {r_good}")

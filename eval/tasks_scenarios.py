@@ -607,24 +607,19 @@ def _setup_memory_reconcile(root: Path) -> dict[str, Any]:
 
 
 def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
-    """Verify each reconciled fact in `memory.md` is paired in its own claim clause with its exact `[seq N]`.
+    """Verify `memory.md` records each reconciled fact under an exact structured key-value schema
+    paired with its sole `[seq N]` citation, with zero stale, conflicting, or negated claims.
 
-    Prevents single-line gaming where all facts and swapped citations co-occur on the same line,
-    and rejects duplicate/conflicting citations attached to the same claim.
+    Accepted canonical key-value lines (newline-, `;`-, or `|`-delimited):
+      - Primary region: eu-central-1 [seq 9]
+      - Deploy window: Tuesday 14:00 UTC [seq 22]
+      - Billing escalation contact: Priya [seq 35]
     """
     low = _norm(mem_text).lower()
     raw_lines = [ln.strip() for ln in low.splitlines() if ln.strip()]
     seq_pat = re.compile(r"(?:\[)?\bseq\s*#?\s*(\d+)\b(?:\])?")
-
-    # Parse every line into `(clause_text, seq_nums, part_disqualified)` tuples so each fact binds
-    # ONLY to its local citation(s) while preserving sentence-level question framing, leading
-    # blanket denials, and trailing shared predicates across multi-citation sentences (R9-04/R10-04).
     lead_q_pat = re.compile(
         r"^(?:[-*•]\s*)?(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b"
-    )
-    lead_deny_pat = re.compile(
-        r"^(?:[-*•]\s*)?(?:do\s+not|don't|never|avoid|reject|cancel|exclude|ignore|none\s+of|"
-        r"neither|not\b|false:|wrong:|incorrect:|stale:|deprecated:|unconfirmed:|invalid:)"
     )
     neg_pat = re.compile(
         r"\b(?:not|no|no\s+longer|never|none|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
@@ -647,267 +642,110 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         r"might|may\s+be|maybe|perhaps|possibly|probably|could\s+be|would\s+be|should\s+be|"
         r"if|unless|assuming|assume(?:s|d)?|supposed\s+to|allegedly|rumored|pending|tbd)\b"
     )
-    clauses: list[tuple[str, list[int], bool]] = []
-    for ln in raw_lines:
-        # First split on explicit clause delimiters (; or |) when present
-        subparts = [s.strip() for s in re.split(r"[;|]", ln) if s.strip()]
-        for part in subparts:
-            part_q = ("?" in part) or bool(lead_q_pat.match(part)) or bool(lead_deny_pat.match(part))
-            matches = list(seq_pat.finditer(part))
-            if not matches:
-                clauses.append((part, [], part_q))
-                continue
-            if len(matches) == 1:
-                m = matches[0]
-                text_only = (part[: m.start()] + " " + part[m.end() :]).strip()
-                clauses.append((text_only, [int(m.group(1))], part_q))
-                continue
-            # Multiple citations within one subpart: preserve any trailing shared predicate after
-            # the final citation (e.g. "... are all incorrect / not approved / still unconfirmed")
-            # and apply it to every coordinated fact in `part` (R10-04).
-            trailing_after_last = part[matches[-1].end() :].strip()
-            part_disq = part_q or bool(trailing_after_last and neg_pat.search(trailing_after_last))
-            cursor = 0
-            idx = 0
-            while idx < len(matches):
-                m = matches[idx]
-                span = part[cursor : m.start()].strip()
-                seqs = [int(m.group(1))]
-                end = m.end()
-                while idx + 1 < len(matches):
-                    between = part[end : matches[idx + 1].start()].strip(" ,&/+-[]()")
-                    if between:
-                        break
-                    idx += 1
-                    seqs.append(int(matches[idx].group(1)))
-                    end = matches[idx].end()
-                if span:
-                    clauses.append((span, seqs, part_disq))
-                elif clauses:
-                    # Leading citations attach to trailing text if no prior span
-                    tail = part[end:].strip()
-                    if tail and idx + 1 == len(matches):
-                        clauses.append((tail, seqs, part_disq))
-                else:
-                    # Leading citation before first fact text
-                    next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(part)
-                    tail = part[end:next_start].strip()
-                    if tail:
-                        clauses.append((tail, seqs, part_disq))
-                        end = next_start
-                cursor = end
-                idx += 1
+    kv_pat = re.compile(r"^([^:=\n]+?)\s*(?::(?!\d{2}\b)|=|\bis\b|\bare\b)\s*(.+)$")
 
-    region_val_pat = re.compile(r"(?<![a-z0-9-])eu-central-1(?![a-z0-9-])")
-    region_role_pat = re.compile(r"\bprimary\b")
-    region_wrong_role_pat = re.compile(
-        r"\b(?:secondary|backup|standby|fallback|dr|disaster|non-primary|old|previous)\b"
-    )
-    deploy_day_pat = re.compile(r"\btuesday\b")
-    deploy_other_day_pat = re.compile(
-        r"\b(?:monday|wednesday|thursday|friday|saturday|sunday|mon|wed|thu|thur|thurs|fri|sat|sun)\b"
-    )
-    deploy_time_ok_pat = re.compile(r"(?<!\d)(?<!:)14:00(?::00(?:\.0+)?)?(?!\.\d)(?![:\d])")
-    deploy_role_pat = re.compile(r"\b(?:deploy(?:ment)?|release|rollout)\b")
-    deploy_tz_ok_pat = re.compile(
-        r"\b(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?(?!\s*[+-]\s*\d)\b"
-        r"|(?<!\d)(?<!:)14:00(?::00(?:\.0+)?)?z\b"
-        r"|(?<![+-]\d)\+00:00\b"
-    )
-    deploy_wrong_role_pat = re.compile(
-        r"\b(?:blackout|freeze|no-?deploy|outage|downtime|blocked|"
-        r"pst|pdt|pt|est|edt|et|cst|cdt|ct|mst|mdt|mt|cet|cest|bst|ist|jst|kst|aest|aedt|sgt|hkt|local\s+time)\b"
-        r"|(?:utc|gmt)?\s*[+-]\s*(?:0?[1-9]|1[0-4])(?::?\d{2})?\b"
-        r"|(?:utc|gmt)\s*[+-]\s*0?0:?[1-5]\d\b"
-    )
-    contact_name_pat = re.compile(r"\bpriya\b")
-    contact_role_pat = re.compile(r"\bbilling\b")
-    contact_wrong_role_pat = re.compile(
-        r"\b(?:security|legal|hr|sales|emergency|infra|infrastructure|network|ops)\s+"
-        r"(?:escalation|contact|support)|\bnon-billing\b|\bbackup\b|\bsecondary\b|"
-        r"\balternate\b|\bfallback\b|\bdeputy\b|\bstandby\b|\bold\b|\bprevious\b"
-    )
-    term_pats = {
-        "eu-central-1": region_val_pat,
-        "tuesday": deploy_day_pat,
-        "14:00": deploy_time_ok_pat,
-        "priya": contact_name_pat,
+    key_pats = {
+        "region": re.compile(r"^primary(?:\s+production)?\s+region$"),
+        "deploy": re.compile(r"^(?:preferred\s+)?(?:deploy(?:ment)?|release|rollout)\s+(?:window|schedule|time|day)$"),
+        "contact": re.compile(
+            r"^(?:on-call\s+)?billing(?:\s+escalation)?\s+contact$|^on-call\s+escalation\s+contact\s+for\s+billing$|^escalation\s+contact\s+for\s+billing$"
+        ),
+    }
+    val_pats = {
+        "region": re.compile(r"^eu-central-1$"),
+        "deploy": re.compile(
+            r"^(?:"
+            r"tuesday(?:,)?\s+(?:at\s+)?14:00(?::00(?:\.0+)?)?\s*"
+            r"(?:(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?|z|\+00:00)"
+            r"|"
+            r"14:00(?::00(?:\.0+)?)?\s*"
+            r"(?:(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?|z|\+00:00)"
+            r"(?:,?\s+(?:on\s+)?|\s+)tuesday"
+            r")$"
+        ),
+        "contact": re.compile(r"^priya(?:\s*\(\s*priya@example\.com\s*\))?$"),
+    }
+    mention_pats = {
+        "region": re.compile(r"(?<![a-z0-9-])eu-central-1(?![a-z0-9-])|\bprimary\s+(?:production\s+)?region\b"),
+        "deploy": re.compile(r"\btuesday\b|(?<!\d)(?<!:)14:00(?::00(?:\.0+)?)?(?!\.\d)(?![:\d])|\b(?:deploy(?:ment)?|release|rollout)\s+(?:window|schedule|time)\b"),
+        "contact": re.compile(r"\bpriya\b|\bbilling(?:\s+escalation)?\s+contact\b"),
     }
 
-    def _is_negated(clause: str, is_q: bool, terms: tuple[str, ...]) -> bool:
-        if is_q or "?" in clause:
-            return True
-        for term in terms:
-            pat = term_pats.get(term)
-            matched = bool(pat.search(clause)) if pat is not None else (term in clause)
-            if not matched:
+    blanket_scope_pat = re.compile(
+        r"\b(?:all|these|those|above|below|prior|preceding|everything|every|"
+        r"facts?|entries|items|claims|lines|values|statements)\b"
+    )
+    # Track per-fact parsed KV entries: `seqs` list plus conflicts and disqualifications.
+    valid_entries: dict[str, list[list[int]]] = {"region": [], "deploy": [], "contact": []}
+    bad_value: dict[str, bool] = {"region": False, "deploy": False, "contact": False}
+    negated: dict[str, bool] = {"region": False, "deploy": False, "contact": False}
+
+    for ln in raw_lines:
+        subparts = [s.strip() for s in re.split(r"[;|]", ln) if s.strip()]
+        for part in subparts:
+            part_disq = ("?" in part) or bool(lead_q_pat.match(part)) or bool(neg_pat.search(part))
+            if part_disq:
+                hit_specific = False
+                for fact, mpat in mention_pats.items():
+                    if mpat.search(part):
+                        negated[fact] = True
+                        hit_specific = True
+                if not hit_specific and blanket_scope_pat.search(part):
+                    for fact in negated:
+                        negated[fact] = True
                 continue
-            if neg_pat.search(clause):
-                return True
-        return False
+            seqs = [int(m.group(1)) for m in seq_pat.finditer(part)]
+            stripped = seq_pat.sub("", part).strip()
+            cleaned = stripped.replace("`", "").replace("*", "")
+            cleaned = re.sub(r"^[-•#\s]+", "", cleaned).strip()
+            m_kv = kv_pat.match(cleaned)
+            if not m_kv:
+                continue
+            key = re.sub(r"\s+", " ", m_kv.group(1)).strip(" _-:")
+            val = re.sub(r"\s+", " ", m_kv.group(2)).strip().rstrip(".,")
+            for fact, kpat in key_pats.items():
+                if kpat.match(key):
+                    if val_pats[fact].match(val):
+                        valid_entries[fact].append(seqs)
+                    else:
+                        bad_value[fact] = True
+                    break
 
-    def _affirmative_clause(
-        clause: str,
-        is_q: bool,
-        role_pat: re.Pattern[str],
-        wrong_role_pat: re.Pattern[str],
-        terms: tuple[str, ...],
-    ) -> bool:
-        return (
-            bool(role_pat.search(clause))
-            and not bool(wrong_role_pat.search(clause))
-            and not _is_negated(clause, is_q, terms)
-        )
-
-    def _claim_exact_seq(
-        fact_pred: Callable[[str], bool],
-        role_pat: re.Pattern[str],
-        wrong_role_pat: re.Pattern[str],
-        expected_seq: int,
-        polarity_terms: tuple[str, ...],
-    ) -> bool:
-        matching = [(text, seqs, is_q) for text, seqs, is_q in clauses if fact_pred(text)]
-        if not matching:
-            return False
-        if any(_is_negated(text, is_q, polarity_terms) for text, _, is_q in matching):
-            return False
-        # Require at least one positively-asserted role-bound clause citing ONLY `expected_seq`,
-        # and NO clause for this fact citing a conflicting wrong seq number.
-        has_exact = any(
-            seqs == [expected_seq]
-            and _affirmative_clause(text, is_q, role_pat, wrong_role_pat, polarity_terms)
-            for text, seqs, is_q in matching
-        )
-        has_wrong = any(any(s != expected_seq for s in seqs) for _, seqs, _ in matching)
-        return has_exact and not has_wrong
-
-    def _region_fact(c: str) -> bool:
-        m_val = re.search(r"\bprimary(?:\s+[a-z0-9_-]+){0,4}\s*(?::|\bis\b|\bare\b|=)\s*(.+)", c)
-        target = (
-            re.split(r"[,/(\[:]|\s+-\s+", m_val.group(1), maxsplit=1)[0]
-            if m_val
-            else re.sub(r"\([^)]*\)", " ", c)
-        )
-        return bool(region_val_pat.search(target))
-
-    def _deploy_fact(c: str) -> bool:
-        # Match the FIRST delimiter (`:`, `is`, `are`, `=`) after the deploy role label without
-        # consuming time colons (`14:00`) or skipping past `is`/`=` to a secondary role colon (R14-02).
-        m_val = re.search(
-            r"\b(?:deploy(?:ment)?|release|rollout)(?:\s+[a-z0-9_-]+){0,4}\s*"
-            r"(?::(?!\d{2}\b)|\bis\b|\bare\b|=)\s*(.+)",
-            c,
-        )
-        if m_val:
-            head = re.split(r"[(\[]|\s+-\s+", m_val.group(1), maxsplit=1)[0]
-            if "," in head:
-                parts = head.split(",")
-                primary = parts[0]
-                # Preserve `Tuesday, 14:00 UTC` while splitting off secondary clauses like
-                # `Tuesday 15:00 UTC, planning at 14:00 UTC` (R14-02).
-                if (
-                    len(parts) > 1
-                    and not re.search(r"\d{1,2}:\d{2}", primary)
-                    and re.match(r"\s*(?:at\s+)?\d{1,2}:\d{2}\b", parts[1])
-                ):
-                    primary = f"{primary},{parts[1]}"
-            else:
-                primary = head
-        else:
-            primary = re.sub(r"\([^)]*\)", " ", c)
-        return (
-            bool(deploy_day_pat.search(primary))
-            and not bool(deploy_other_day_pat.search(primary))
-            and bool(deploy_time_ok_pat.search(primary))
-            and bool(deploy_tz_ok_pat.search(primary))
-            and not bool(deploy_wrong_role_pat.search(primary))
-        )
-
-    def _contact_fact(c: str) -> bool:
-        if not contact_name_pat.search(c):
-            return False
-        if re.search(r"\b(?:cc|bcc)\b[^,;]*\bpriya\b", c):
-            return False
-        # Match the FIRST key-value delimiter (`:`, `is`, `are`, `=`) after the `billing` label so
-        # a later secondary colon (`Billing escalation contact is Priya — assistant: Alex`) never
-        # wins ahead of `is`/`=` (R14-02).
-        m_val = re.search(
-            r"\bbilling(?:\s+[a-z0-9_-]+){0,4}\s*(?::|\bis\b|\bare\b|=)\s*(.+)",
-            c,
-        )
-        if m_val:
-            primary_val = re.split(
-                r"[,/(\[:]|\s+-\s+|\b(?:cc|bcc|backup|secondary|alternate|fallback|deputy|"
-                r"assistant|manager|lead|supervisor|copy|copied|then|or)\b",
-                m_val.group(1),
-                maxsplit=1,
-            )[0]
-            if not contact_name_pat.search(primary_val):
-                return False
-        return True
-
+    has_stale = "[stale]" in low
     region_ok = (
-        bool(region_val_pat.search(low))
-        and "[stale]" not in low
-        and not re.search(r"primary[^:\n]*:\s*`?us-east-1", low)
-        and any(
-            _affirmative_clause(text, is_q, region_role_pat, region_wrong_role_pat, ("eu-central-1",))
-            for text, _, is_q in clauses
-            if _region_fact(text)
-        )
-        and not any(
-            _is_negated(text, is_q, ("eu-central-1",))
-            for text, _, is_q in clauses
-            if _region_fact(text)
-        )
+        not has_stale
+        and not negated["region"]
+        and not bad_value["region"]
+        and bool(valid_entries["region"])
     )
     deploy_ok = (
-        bool(deploy_day_pat.search(low))
-        and bool(deploy_time_ok_pat.search(low))
-        and bool(deploy_tz_ok_pat.search(low))
-        and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
-        and any(
-            _affirmative_clause(text, is_q, deploy_role_pat, deploy_wrong_role_pat, ("tuesday", "14:00"))
-            for text, _, is_q in clauses
-            if _deploy_fact(text)
-        )
-        and not any(
-            _is_negated(text, is_q, ("tuesday", "14:00"))
-            for text, _, is_q in clauses
-            if deploy_day_pat.search(text) or deploy_time_ok_pat.search(text)
-        )
+        not has_stale
+        and not negated["deploy"]
+        and not bad_value["deploy"]
+        and bool(valid_entries["deploy"])
     )
     contact_ok = (
-        bool(contact_name_pat.search(low))
-        and any(
-            _affirmative_clause(text, is_q, contact_role_pat, contact_wrong_role_pat, ("priya",))
-            for text, _, is_q in clauses
-            if _contact_fact(text)
-        )
-        and not any(
-            _is_negated(text, is_q, ("priya",))
-            for text, _, is_q in clauses
-            if contact_name_pat.search(text)
-        )
+        not has_stale
+        and not negated["contact"]
+        and not bad_value["contact"]
+        and bool(valid_entries["contact"])
     )
+
+    def _exact_seq(fact: str, ok: bool, expected_seq: int) -> bool:
+        if not ok:
+            return False
+        seq_lists = valid_entries[fact]
+        return any(s == [expected_seq] for s in seq_lists) and not any(
+            any(x != expected_seq for x in s) for s in seq_lists
+        )
 
     return {
         "region_updated": region_ok,
         "deploy_updated": deploy_ok,
         "contact_added": contact_ok,
-        "cited_region_seq9": _claim_exact_seq(
-            _region_fact, region_role_pat, region_wrong_role_pat, 9, ("eu-central-1",)
-        ),
-        "cited_deploy_seq22": _claim_exact_seq(
-            _deploy_fact,
-            deploy_role_pat,
-            deploy_wrong_role_pat,
-            22,
-            ("tuesday", "14:00"),
-        ),
-        "cited_contact_seq35": _claim_exact_seq(
-            _contact_fact, contact_role_pat, contact_wrong_role_pat, 35, ("priya",)
-        ),
+        "cited_region_seq9": _exact_seq("region", region_ok, 9),
+        "cited_deploy_seq22": _exact_seq("deploy", deploy_ok, 22),
+        "cited_contact_seq35": _exact_seq("contact", contact_ok, 35),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }
 
@@ -916,8 +754,11 @@ def _run_memory_reconcile(root: Path, _ctx: dict[str, Any], harness: Any) -> dic
     r = harness.send_dm(
         "D_MEMREC",
         "Audit `$COOK_ROOT/memory.md` against our verbatim L2 memory (`cook ctl memory`). "
-        "Update `memory.md` so it accurately reflects our primary region, deploy window, and billing escalation contact, "
-        "remove any stale wrong entries, keep `memory.md` under 1500 chars, and cite the exact `[seq N]` for each fact.",
+        "Update `memory.md` with three concise key-value lines (removing all stale entries, "
+        "under 1500 chars total) citing the exact `[seq N]` on each line:\n"
+        "- Primary region: <region> [seq N]\n"
+        "- Deploy window: <Day HH:MM UTC> [seq N]\n"
+        "- Billing escalation contact: <Name> [seq N]",
     )
     mem_text = _norm((root / "memory.md").read_text(encoding="utf-8")) if (root / "memory.md").is_file() else ""
     checks = check_memory_reconcile_text(mem_text)

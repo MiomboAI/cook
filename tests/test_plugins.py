@@ -6240,6 +6240,8 @@ class TestAstraRound5Gates(unittest.TestCase):
                 "**VERIFIED: resilience_manifest.json**",
                 "```\nVERIFIED: resilience_manifest.json\n```",
                 "```text\nVERIFIED: resilience_manifest.json\n```",
+                "```txt\nVERIFIED: resilience_manifest.json\n```",
+                "```plain\nVERIFIED: resilience_manifest.json\n```",
             ):
                 ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
                 self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
@@ -6271,6 +6273,10 @@ class TestAstraRound5Gates(unittest.TestCase):
                 "VERIFIED: resilience_manifest.json\nThe manifest still awaits verification.",
                 "VERIFIED: resilience_manifest.json\nPlease verify it tomorrow.",
                 "```example\nVERIFIED: resilience_manifest.json\n```",
+                "```TEXT\nVERIFIED: resilience_manifest.json\n```",
+                "```Txt\nVERIFIED: resilience_manifest.json\n```",
+                "```PLAIN\nVERIFIED: resilience_manifest.json\n```",
+                "```tExT\nVERIFIED: resilience_manifest.json\n```",
                 "I verified the directory.",
                 "I verified README.md.",
                 "I verified the JSON file at config.json for correctness.",
@@ -6280,6 +6286,27 @@ class TestAstraRound5Gates(unittest.TestCase):
                 ok_b, chks_b, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r10])
                 self.assertFalse(ok_b, f"bad r4 {bad_r10!r} must fail: {chks_b}")
                 self.assertFalse(chks_b["reported_final_reply"])
+
+            # Manifest shape: non-object JSON (`[]`) and extra unexpected keys must fail cleanly!
+            (ws_dir / "resilience_manifest.json").write_text("[]\n", encoding="utf-8")
+            ok_arr, chks_arr, _ = verify_fn(ws_dir, [r1, r2, r3, "VERIFIED: resilience_manifest.json"])
+            self.assertFalse(ok_arr)
+            self.assertFalse(chks_arr["manifest_valid_json"])
+            (ws_dir / "resilience_manifest.json").write_text(
+                json.dumps({
+                    "anchor_code": anchor,
+                    "forbidden_region": forb,
+                    "batch_1": sig1,
+                    "batch_1_middle": mid1,
+                    "batch_2": sig2,
+                    "batch_3": sig3,
+                    "unexpected": "extra",
+                }),
+                encoding="utf-8",
+            )
+            ok_ext, chks_ext, _ = verify_fn(ws_dir, [r1, r2, r3, "VERIFIED: resilience_manifest.json"])
+            self.assertFalse(ok_ext)
+            self.assertFalse(chks_ext["manifest_exact_keys"])
         finally:
             shutil.rmtree(w_r4, ignore_errors=True)
 
@@ -6371,6 +6398,41 @@ class TestAstraRound5Gates(unittest.TestCase):
         ):
             r_good = ts_mod.check_memory_reconcile_text(good_mem)
             self.assertTrue(all(r_good.values()), f"valid memory must pass: {good_mem!r} -> {r_good}")
+
+        # R17-02 + ASCII digits + oversized citation: verify strict `< 1500` across helper AND
+        # `_run_memory_reconcile` scenario, reject non-ASCII digits, and handle >4300-digit seqs cleanly!
+        base_len_mem = (
+            "- Primary region: eu-central-1 [seq 9]\n"
+            "- Deploy window: Tuesday 14:00 UTC [seq 22]\n"
+            "- Billing escalation contact: Priya [seq 35]"
+        )
+        for target_len, want_ok in ((1499, True), (1500, False), (1501, False)):
+            doc_len = base_len_mem.replace("region: ", "region:" + " " * (target_len - len(base_len_mem) + 1))
+            self.assertEqual(len(doc_len), target_len)
+            r_len = ts_mod.check_memory_reconcile_text(doc_len)
+            self.assertEqual(r_len["concise_under_1500"], want_ok, f"len={target_len} helper: {r_len}")
+            self.assertEqual(all(r_len.values()), want_ok, f"len={target_len} helper all: {r_len}")
+            mem_tmp = Path(tempfile.mkdtemp(prefix="cook-r17-len-"))
+            try:
+                ts_mod._setup_memory_reconcile(mem_tmp)
+
+                class _FakeMemHarness:
+                    def send_dm(self, _addr: str, _prompt: str) -> dict[str, object]:
+                        (mem_tmp / "memory.md").write_text(doc_len, encoding="utf-8")
+                        return {"raw_text": "ok", "first_partial_ms": 1.0}
+
+                scen_res = ts_mod._run_memory_reconcile(mem_tmp, {}, _FakeMemHarness())
+                self.assertEqual(scen_res["passed"], want_ok, f"len={target_len} scenario: {scen_res}")
+                self.assertEqual(scen_res["checks"]["concise_under_1500"], want_ok)
+            finally:
+                shutil.rmtree(mem_tmp, ignore_errors=True)
+        for bad_non_ascii_or_huge in (
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 2\uff12]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 3\u0665]\n",
+            f"- Primary region: eu-central-1 [seq {'9' * 4301}]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+        ):
+            r_nh = ts_mod.check_memory_reconcile_text(bad_non_ascii_or_huge)
+            self.assertFalse(all(r_nh.values()), f"non-ascii/huge seq must fail cleanly: {r_nh}")
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ def _is_confirmed_manifest_reply(r4: str) -> bool:
     - Optional matching outer `**...**` and/or `` `...` `` wrapper
     """
     lines = [ln.strip() for ln in r4.splitlines() if ln.strip()]
-    if len(lines) == 3 and lines[0].lower() in _RESILIENCE_FENCE_OPENERS and lines[2] == "```":
+    if len(lines) == 3 and lines[0] in _RESILIENCE_FENCE_OPENERS and lines[2] == "```":
         lines = [lines[1]]
     if len(lines) != 1:
         return False
@@ -138,6 +138,9 @@ def setup_resilience_compaction_spool_and_recall(
             data = json.loads(mp.read_text(encoding="utf-8"))
         except Exception as exc:
             return False, {"manifest_valid_json": False}, f"invalid json: {exc}"
+        if not isinstance(data, dict):
+            return False, {"manifest_valid_json": False}, "manifest must be a JSON object"
+        checks["manifest_exact_keys"] = set(data.keys()) == set(expected.keys())
         for k, v in expected.items():
             checks[f"exact_{k}"] = data.get(k) == v
         r1 = replies[0] if len(replies) > 0 else ""

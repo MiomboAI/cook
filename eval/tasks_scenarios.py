@@ -704,10 +704,15 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         r"\b(?:secondary|backup|standby|fallback|dr|disaster|non-primary|old|previous)\b"
     )
     deploy_day_pat = re.compile(r"\btuesday\b")
-    deploy_time_ok_pat = re.compile(r"(?<!\d)(?<!:)14:00(?::00)?(?![:\d])")
+    deploy_other_day_pat = re.compile(
+        r"\b(?:monday|wednesday|thursday|friday|saturday|sunday|mon|wed|thu|thur|thurs|fri|sat|sun)\b"
+    )
+    deploy_time_ok_pat = re.compile(r"(?<!\d)(?<!:)14:00(?::00(?:\.0+)?)?(?!\.\d)(?![:\d])")
     deploy_role_pat = re.compile(r"\b(?:deploy(?:ment)?|release|rollout)\b")
     deploy_tz_ok_pat = re.compile(
-        r"\b(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?(?!\s*[+-]\s*\d)\b|(?<!\d)(?<!:)14:00(?::00)?z\b|(?<![+-]\d)\+00:00\b"
+        r"\b(?:utc|gmt)(?:\s*[+-]\s*0?0(?::?00)?)?(?!\s*[+-]\s*\d)\b"
+        r"|(?<!\d)(?<!:)14:00(?::00(?:\.0+)?)?z\b"
+        r"|(?<![+-]\d)\+00:00\b"
     )
     deploy_wrong_role_pat = re.compile(
         r"\b(?:blackout|freeze|no-?deploy|outage|downtime|blocked|"
@@ -777,14 +782,25 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         return has_exact and not has_wrong
 
     def _region_fact(c: str) -> bool:
-        return bool(region_val_pat.search(c))
+        m_val = re.search(r"\bprimary[^:\n]*:\s*(.+)", c)
+        target = re.split(r"[,/(\[:]|\s+-\s+", m_val.group(1), maxsplit=1)[0] if m_val else re.sub(r"\([^)]*\)", " ", c)
+        return bool(region_val_pat.search(target))
 
     def _deploy_fact(c: str) -> bool:
+        m_val = re.search(r"\b(?:deploy(?:ment)?|release|rollout)[^:\n]*:(?!\d{2}\b)\s*(.+)", c) or re.search(
+            r"\b(?:deploy(?:ment)?|release|rollout)(?:\s+\w+){0,3}\s+(?:is|are|=)\s+(.+)", c
+        )
+        primary = (
+            re.split(r"[(\[]|\s+-\s+", m_val.group(1), maxsplit=1)[0]
+            if m_val
+            else re.sub(r"\([^)]*\)", " ", c)
+        )
         return (
-            bool(deploy_day_pat.search(c))
-            and bool(deploy_time_ok_pat.search(c))
-            and bool(deploy_tz_ok_pat.search(c))
-            and not bool(deploy_wrong_role_pat.search(c))
+            bool(deploy_day_pat.search(primary))
+            and not bool(deploy_other_day_pat.search(primary))
+            and bool(deploy_time_ok_pat.search(primary))
+            and bool(deploy_tz_ok_pat.search(primary))
+            and not bool(deploy_wrong_role_pat.search(primary))
         )
 
     def _contact_fact(c: str) -> bool:
@@ -793,14 +809,16 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         if re.search(r"\b(?:cc|bcc)\b[^,;]*\bpriya\b", c):
             return False
         # When structured as `Billing ... contact: <value>` or `billing ... is <value>`, require
-        # bounded `priya` in the primary value segment before any secondary-role comma/slash list
-        # or parenthetical aside (rejects `Alex, backup: Priya` and `Alex (cc Priya)`, R11-02/R12-02).
+        # bounded `priya` in the primary value segment before any secondary-role comma/slash/dash/
+        # colon list or parenthetical aside (rejects `Alex, backup: Priya`, `Alex (cc Priya)`,
+        # `Alex — manager: Priya`, `Alex — assistant: Priya`, while accepting `Priya — assistant: Alex`).
         m_val = re.search(r"\bbilling[^:\n]*:\s*(.+)", c) or re.search(
             r"\bbilling(?:\s+\w+){0,3}\s+(?:is|are|=)\s+(.+)", c
         )
         if m_val:
             primary_val = re.split(
-                r"[,/(\[]|\b(?:cc|bcc|backup|secondary|alternate|fallback|deputy|copy|copied|then|or)\b",
+                r"[,/(\[:]|\s+-\s+|\b(?:cc|bcc|backup|secondary|alternate|fallback|deputy|"
+                r"assistant|manager|lead|supervisor|copy|copied|then|or)\b",
                 m_val.group(1),
                 maxsplit=1,
             )[0]

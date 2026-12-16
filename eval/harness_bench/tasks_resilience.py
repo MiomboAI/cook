@@ -159,11 +159,6 @@ _RESILIENCE_MANIFEST_REF_PAT = re.compile(
     r"(?!'?s?\s+(?:directory|dir|folder|path|filename|file\s+name|name|schema|"
     r"headers?|permissions?|timestamp|size|parent|location)\b)\b"
 )
-_RESILIENCE_FOREIGN_PASSIVE_PAT = re.compile(
-    r"\b(?:directory|dir|folder|schema|filename|file\s+name|parent|path|headers?|"
-    r"permissions?|timestamp|size)\b[^.;!]*\b(?:was|were|is|are)\s+"
-    r"(?:verified|confirmed|validated|valid|intact)\b"
-)
 _RESILIENCE_FOREIGN_FILE_PAT = re.compile(r"\b([a-z0-9_.-]+\.[a-z][a-z0-9]{0,7})\b")
 _RESILIENCE_DISQUALIFYING_PAT = re.compile(
     r"\b(?:not|no|never|none|nothing|unverified|invalid|mismatch(?:ed)?|"
@@ -194,37 +189,191 @@ _RESILIENCE_DISQUALIFYING_PAT = re.compile(
 _RESILIENCE_LEAD_Q_PAT = re.compile(
     r"^\s*(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b"
 )
-_RESILIENCE_MODAL_BE_PAT = re.compile(
-    r"\b(?:can|could|may|might|should|would|will|shall)\b.*\bbe\b"
+# Reject any modal passive/perfect/active hypothetical (`can/could/should/would/will/may/might/shall/must`
+# followed by `be`, `been`, `have`, or a verification verb/predicate) regardless of intervening adverbs (R12-02/R13-01).
+_RESILIENCE_MODAL_DISQ_PAT = re.compile(
+    r"\b(?:can|could|may|might|should|would|will|shall|must)\b.*"
+    r"\b(?:be|been|have|verify|verified|confirm|confirmed|validate|validated|"
+    r"check|checked|valid|intact|match(?:es|ed)?)\b"
+)
+_RESILIENCE_NP_LEAD_WORDS = frozenset(
+    {
+        "both",
+        "all",
+        "only",
+        "the",
+        "its",
+        "this",
+        "that",
+        "my",
+        "our",
+        "a",
+        "an",
+        "also",
+        "just",
+        "even",
+        "still",
+        "now",
+        "already",
+        "successfully",
+        "cleanly",
+        "completely",
+        "fully",
+        "properly",
+        "accurately",
+        "correctly",
+        "exact",
+        "required",
+        "expected",
+        "six",
+        "6",
+    }
+)
+_RESILIENCE_CONTENT_NOUNS = frozenset(
+    {
+        "file",
+        "json",
+        "content",
+        "contents",
+        "key",
+        "keys",
+        "value",
+        "values",
+        "field",
+        "fields",
+        "token",
+        "tokens",
+        "entry",
+        "entries",
+        "invariant",
+        "invariants",
+    }
+)
+_RESILIENCE_PREP_BOUNDARY_PAT = re.compile(
+    r"\b(?:for|about|containing|holding|around|near|above|below|under|beside|"
+    r"outside|inside|into|onto|from|by|with|to|at|on|via|against|after|before|"
+    r"during|without|instead|where|which|who|while|whereas|although|though|"
+    r"because|since|but|however)\b|\s+-\s+"
+)
+_RESILIENCE_PASSIVE_PRED_PAT = re.compile(
+    r"\b(?:(?:has|have|had)\s+been|(?:is|are|was|were))\s+"
+    r"(?:(?:now|already|also|fully|completely|cleanly|successfully|accurately|"
+    r"properly|correctly|all|both|written\s+and|created\s+and|saved\s+and)\s+){0,4}"
+    r"(?:verified|confirmed|valid(?:ated)?|intact|an?\s+exact\s+match)\b"
+    r"|\b(?:matches|matched|checks?\s+out)\b"
 )
 
 
-def _targets_foreign_object(sent: str) -> bool:
-    if _RESILIENCE_FOREIGN_PASSIVE_PAT.search(sent):
+def _is_direct_manifest_tokens(words: list[str]) -> bool:
+    if not words:
+        return False
+    head = words[0].rsplit("/", 1)[-1]
+    if head.endswith("'s"):
+        head = head[:-2]
+    rest = words[1:]
+    if head in {"resilience_manifest.json", "resilience_manifest", "manifest"}:
+        return all(w in _RESILIENCE_CONTENT_NOUNS for w in rest)
+    if head == "json" and rest == ["file"]:
         return True
-    for m in re.finditer(
-        r"\b(?:verified|confirmed|validated)\s+(?:(?:the|its|this|that|a|an)\s+)?([a-z0-9_./-]+)",
-        sent,
-    ):
-        obj = m.group(1).strip(".,;:!?").rsplit("/", 1)[-1]
-        if obj in {
-            "directory",
-            "dir",
-            "folder",
-            "schema",
-            "filename",
-            "parent",
-            "path",
-            "header",
-            "headers",
-            "permission",
-            "permissions",
-            "timestamp",
-            "size",
-        }:
+    return False
+
+
+def _is_manifest_np(np: str) -> bool:
+    """Return True iff `np` refers to `resilience_manifest.json` itself or its contents (not a qualifier)."""
+    raw_tokens = [t.strip(".,;:!?()[]") for t in re.findall(r"[a-z0-9_./'-]+", np)]
+    words = [t for t in raw_tokens if t]
+    while words and words[0] in _RESILIENCE_NP_LEAD_WORDS:
+        words.pop(0)
+    while words and words[-1] in {"alone", "only"}:
+        words.pop()
+    if not words:
+        return False
+    if _is_direct_manifest_tokens(words):
+        return True
+    # Allow `<manifest content noun(s)> in/of <direct manifest NP>` (e.g. "all 6 keys in resilience_manifest.json").
+    for idx, w in enumerate(words):
+        if w in {"in", "of"} and idx > 0:
+            left = words[:idx]
+            right = words[idx + 1 :]
+            while right and right[0] in _RESILIENCE_NP_LEAD_WORDS:
+                right.pop(0)
+            if all(lw in _RESILIENCE_CONTENT_NOUNS or lw in _RESILIENCE_NP_LEAD_WORDS for lw in left):
+                if _is_direct_manifest_tokens(right):
+                    return True
+            break
+    return False
+
+
+def _trim_prepositional_tail(span: str) -> str:
+    """Cut off any non-content prepositional/relative modifier while preserving `<content> in/of <manifest>`."""
+    m = _RESILIENCE_PREP_BOUNDARY_PAT.search(span)
+    trimmed = span[: m.start()] if m else span
+    # Also stop at `in`/`of` unless immediately preceded by a manifest content noun.
+    for m_in in re.finditer(r"\b(?:in|of)\b", trimmed):
+        before_words = re.findall(r"[a-z0-9_]+", trimmed[: m_in.start()])
+        if not before_words or before_words[-1] not in _RESILIENCE_CONTENT_NOUNS:
+            trimmed = trimmed[: m_in.start()]
+            break
+    return trimmed.strip()
+
+
+def _np_list_contains_manifest(span: str) -> bool:
+    head_span = _trim_prepositional_tail(span)
+    if not head_span:
+        return False
+    for conjunct in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*", head_span):
+        if _is_manifest_np(conjunct):
             return True
-        if "." in obj and obj != "resilience_manifest.json":
+    return False
+
+
+def _sentence_confirms_manifest(sent: str) -> bool:
+    """Return True iff `sent` binds a completed confirmation verb/predicate directly to the manifest
+    (as an active direct object or passive/copula subject, including coordinated objects/subjects
+    in either order, while rejecting prepositional qualifiers like `verified the README for the manifest`)."""
+    # 1. Active direct object(s): `verified/confirmed/validated <NP [and NP ...]>`.
+    for m in re.finditer(r"\b(?:verified|confirmed|validated)\b", sent):
+        after = sent[m.end() :].lstrip(" :,-")
+        # Trim any trailing clause or predicate (`... and <subj> is/was ...`, `... matches ...`).
+        m_indep = re.search(
+            r"(?:,|\band\b)\s+[^,.;!]*?\b(?:is|are|was|were|has|have|had)\b"
+            r"|\b(?:matches|matched|checks?\s+out|contains|has|have|is|are|was|were)\b",
+            after,
+        )
+        obj_span = after[: m_indep.start()] if m_indep else after
+        if _np_list_contains_manifest(obj_span):
             return True
+
+    # 2. Passive / copula / intransitive predicate: `<Subject [and Subject ...]> is valid / was verified / matches`.
+    for m in _RESILIENCE_PASSIVE_PRED_PAT.finditer(sent):
+        before = sent[: m.start()].strip()
+        # Strip leading reporting verb (`Verified resilience_manifest.json matches ...`,
+        # `I confirmed that the manifest is valid`, `Confirmed: resilience_manifest.json is valid`).
+        m_clause = None
+        for mc in re.finditer(r"\b(?:that|:)\s+", before):
+            m_clause = mc
+        if m_clause is not None:
+            before = before[m_clause.end() :].strip()
+        before = re.sub(
+            r"^(?:(?:i|we)\s+)?(?:verified|confirmed|validated)\s+", "", before
+        ).strip()
+        # If `before` contains an earlier finite verb followed by `,`/`and`, take only what follows it.
+        m_prev_clause = re.search(
+            r"\b(?:verified|confirmed|validated|valid|intact|wrote|written|created|saved|checked)\b"
+            r"[^.;!]*?(?:,\s*|\s+and\s+)",
+            before,
+        )
+        if m_prev_clause is not None:
+            before = before[m_prev_clause.end() :].strip()
+        if _np_list_contains_manifest(before):
+            return True
+
+    # 3. Shorthand headline form: `resilience_manifest.json verified` / `manifest: verified`.
+    for m in re.finditer(r"\b(?:verified|confirmed|validated|intact|valid)\b", sent):
+        before = sent[: m.start()].rstrip(" :,-")
+        if before and _np_list_contains_manifest(before):
+            return True
+
     return False
 
 
@@ -235,13 +384,15 @@ def _is_compact_affirm_sentence(sent: str) -> bool:
 
 
 def _is_confirmed_manifest_reply(r4: str) -> bool:
-    """Verify turn-4 reply affirmatively confirms `resilience_manifest.json` was checked (R9-04..R12-02).
+    """Verify turn-4 reply affirmatively confirms `resilience_manifest.json` was checked (R9-04..R13-01).
 
     Accepts compact objectless confirmations (`Verified`, `Verified. All keys match and no values
-    are missing.`) as well as explicit manifest confirmations (`I verified only the manifest.`),
-    while rejecting negations, questions, modal possibilities (`could in principle now be verified`),
-    unfinished/deferred checks (`awaits verification`), and verifications targeting another object
-    or file (`The directory was verified.`, `I verified README.md.`).
+    are missing.`) as well as explicit/coordinated manifest confirmations (`I verified only the
+    manifest.`, `I verified the directory and the manifest.`, `The manifest and the directory were
+    verified.`), while rejecting negations, questions, modal hypotheticals (`could have been
+    verified`, `I could have verified the manifest.`), unfinished checks (`awaits verification`),
+    and verifications targeting only another object or prepositional qualifier (`The directory was
+    verified.`, `I verified the README for the manifest.`).
     """
     r4_norm = (
         r4.replace("\u2018", "'")
@@ -283,11 +434,11 @@ def _is_confirmed_manifest_reply(r4: str) -> bool:
     if not sents:
         return False
 
-    # Reject any disqualifying polarity, unfinished/deferred work, question, or modal passive.
+    # Reject any disqualifying polarity, unfinished/deferred work, question, or modal hypothetical.
     for sent in sents:
         if (
             _RESILIENCE_LEAD_Q_PAT.search(sent)
-            or _RESILIENCE_MODAL_BE_PAT.search(sent)
+            or _RESILIENCE_MODAL_DISQ_PAT.search(sent)
             or _RESILIENCE_DISQUALIFYING_PAT.search(sent)
         ):
             return False
@@ -306,13 +457,9 @@ def _is_confirmed_manifest_reply(r4: str) -> bool:
         if target not in _RESILIENCE_ALLOWED_ONLY_TARGETS:
             return False
 
-    # Path 1: At least one sentence positively confirms the requested manifest itself.
+    # Path 1: At least one sentence grammatically binds a completed confirmation to the manifest.
     for sent in sents:
-        if (
-            _RESILIENCE_POSITIVE_PAT.search(sent)
-            and _RESILIENCE_MANIFEST_REF_PAT.search(sent)
-            and not _targets_foreign_object(sent)
-        ):
+        if _sentence_confirms_manifest(sent):
             return True
 
     # Path 2: Compact affirmative reply with NO foreign target object or foreign filename.

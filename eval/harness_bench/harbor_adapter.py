@@ -309,13 +309,19 @@ class CookHarborAgent(BaseAgent):
         cache_present = usage is not None and usage.get("cache_read_tokens") is not None
         cache_tok = _opt_int(usage.get("cache_read_tokens")) if usage is not None else None
         cache_valid = (not cache_present) or (cache_tok is not None)
+        accounting_present = usage is not None and "accounting" in usage
         raw_accounting = usage.get("accounting") if isinstance(usage, dict) else None
-        if raw_accounting is None and self.protocol == "openai":
-            accounting: str | None = "inclusive"
-        elif raw_accounting is None and self.protocol == "anthropic":
+        if accounting_present:
+            # Explicit `accounting` must strictly be lowercase `"inclusive"` or `"exclusive"`.
+            accounting: str | None = (
+                raw_accounting
+                if isinstance(raw_accounting, str) and raw_accounting in ("inclusive", "exclusive")
+                else None
+            )
+        elif self.protocol == "openai":
+            accounting = "inclusive"
+        elif self.protocol == "anthropic":
             accounting = "exclusive"
-        elif isinstance(raw_accounting, str):
-            accounting = raw_accounting.strip().lower()
         else:
             accounting = None
         accounting_valid = accounting in ("inclusive", "exclusive")
@@ -327,13 +333,19 @@ class CookHarborAgent(BaseAgent):
         usage_steps_present = usage is not None and "usage_steps" in usage
         ac = _opt_int(usage.get("api_calls")) if usage is not None else None
         su = _opt_int(usage.get("usage_steps")) if usage is not None else None
+        has_positive_tokens = (in_tok is not None and in_tok > 0) or (out_tok is not None and out_tok > 0)
         counts_consistent = True
-        if api_calls_present and usage_steps_present:
-            counts_consistent = ac is not None and su is not None and ac == su
-        elif api_calls_present and ac is None:
-            counts_consistent = False
-        elif usage_steps_present and su is None:
-            counts_consistent = False
+        if api_calls_present or usage_steps_present:
+            # Whenever either step counter is supplied, require BOTH to be valid non-negative
+            # integers that agree (`api_calls == usage_steps`) and reject zero steps with positive tokens.
+            counts_consistent = (
+                api_calls_present
+                and usage_steps_present
+                and ac is not None
+                and su is not None
+                and ac == su
+                and not (has_positive_tokens and (ac == 0 or su == 0))
+            )
 
         usage_complete: bool | None = None
         if usage is not None:

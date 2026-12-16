@@ -4041,3 +4041,333 @@ fn astra_r6_m3_single_fallback_with_fourteen_steers_preserves_outcome_pointer_an
     let _ = k.join();
     let _ = fs::remove_dir_all(layout.root());
 }
+
+#[test]
+fn astra_r7_01_02_03_04_07_uncertain_tombstone_safe_quarantine_and_queue_revalidation() {
+    use cook::store::{fnv1a_hex, write_json_atomic, PromoteMeta};
+    use std::os::unix::fs::symlink;
+
+    struct CountGateEngine {
+        calls: Arc<AtomicUsize>,
+        prompts: Arc<Mutex<Vec<String>>>,
+        started: Option<Arc<AtomicBool>>,
+        release: Option<Arc<AtomicBool>>,
+        panic_on_first: bool,
+    }
+    impl Engine for CountGateEngine {
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.prompts.lock().unwrap().push(req.prompt.to_string());
+            if let Some(ref s) = self.started {
+                s.store(true, Ordering::SeqCst);
+            }
+            if let Some(ref r) = self.release {
+                let dl = Instant::now() + Duration::from_secs(5);
+                while !r.load(Ordering::SeqCst) && Instant::now() < dl {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            if self.panic_on_first && n == 1 {
+                panic!("simulated post-admission crash");
+            }
+            Ok(TurnResult {
+                response: format!("REPLY_{n}"),
+                session_id: Some("sid-r7".into()),
+                served_model: Some("mock-r7".into()),
+                ..TurnResult::default()
+            })
+        }
+        fn info(&self) -> serde_json::Value {
+            serde_json::json!({"kind": "mock", "engine": "r7-gate"})
+        }
+    }
+
+    let make_msg = |id: &str, text: &str, ts_ms: u64| Event {
+        id: id.into(),
+        addr: Address::system("boot"),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: None,
+        trust: Some(TrustTier::Owner),
+        text: text.into(),
+        ts_ms,
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+    };
+
+    // Subcase 1 (R7-01): Two byte-identical inbox files for event A + post-admission crash +
+    // delayed redelivery after quarantine -> MUST execute at most ONCE total!
+    {
+        let layout = temp_layout("r7-01-dup-uncertain");
+        layout.ensure_dirs().expect("dirs");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let ev = make_msg("ev-r7-dup-a", "do once", 1_000);
+        inbox.push(&ev).expect("push copy 1");
+        inbox.push(&ev).expect("push copy 2");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountGateEngine {
+                calls: Arc::clone(&calls),
+                prompts: Arc::clone(&prompts),
+                started: None,
+                release: None,
+                panic_on_first: true,
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < dl {
+            let cnt = fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0);
+            if cnt >= 2 && inbox.count() == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "two identical inbox copies after uncertain crash MUST execute only once"
+        );
+        // Delayed redelivery of the same logical event ID after quarantine MUST also be held!
+        inbox.push(&ev).expect("push delayed copy 3");
+        let dl2 = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl2 {
+            let cnt = fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0);
+            if cnt >= 3 && inbox.count() == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "delayed redelivery after uncertain tombstone MUST NOT execute again"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 2 (R7-02): Redirected `state/inbox/.uncertain` symlink MUST NOT receive the event
+    // and MUST retain `.inflight` ownership until repaired!
+    {
+        let layout = temp_layout("r7-02-uncertain-link");
+        layout.ensure_dirs().expect("dirs");
+        let external = temp_layout("r7-02-uncertain-ext");
+        let ext_dir = external.root().join("sink");
+        fs::create_dir_all(&ext_dir).expect("ext dir");
+        symlink(&ext_dir, layout.inbox_dir().join(".uncertain")).expect("symlink .uncertain");
+
+        let ev = make_msg("ev-r7-qlink", "held event", 1_000);
+        let scope = fnv1a_hex("system:boot|msg|ev-r7-qlink");
+        let inflight = layout.prepared_dir().join(format!("{scope}.inflight"));
+        fs::write(&inflight, r#"{"event_id":"ev-r7-qlink"}"#).expect("seed inflight");
+        InboxSpool::new(layout.inbox_dir())
+            .push(&ev)
+            .expect("push ev");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountGateEngine {
+                calls: Arc::clone(&calls),
+                prompts: Arc::clone(&prompts),
+                started: None,
+                release: None,
+                panic_on_first: false,
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        thread::sleep(Duration::from_millis(350));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "event must not execute when .inflight exists"
+        );
+        assert_eq!(
+            fs::read_dir(&ext_dir).unwrap().count(),
+            0,
+            "quarantine MUST NOT follow symlinked .uncertain directory"
+        );
+        assert!(
+            inflight.is_file(),
+            ".inflight claim MUST remain intact when quarantine fails on symlinked .uncertain"
+        );
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        let _ = fs::remove_dir_all(layout.root());
+        let _ = fs::remove_dir_all(external.root());
+    }
+
+    // Subcase 3 (R7-03 + R7-07): Busy address queues stale event behind active turn A;
+    // (a) retracted inbox file behind A is discarded silently with 0 model calls (R7-07);
+    // (b) replaced/repaired promotion key behind A discards stale WRONG_CONTENT and delivers
+    //     ONLY the fresh RIGHT_NOTE_R7 (R7-03)!
+    {
+        let layout = temp_layout("r7-03-07-revalidate");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::system("boot");
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let occ = "prom-r7-busy-occ".to_string();
+        let meta = PromoteMeta {
+            promoted_ms: cook::store::now_ms(),
+            release_path: "/nonexistent/rel".into(),
+            notify_addr: addr.clone(),
+            pending_verify: true,
+            continuation_note: Some("RIGHT_NOTE_R7".into()),
+            occurrence_id: Some(occ.clone()),
+        };
+        write_json_atomic(&layout.promote_meta_path(), &meta).expect("write promote meta");
+
+        let ev_a = make_msg("ev-r7-a", "FIRST_TURN_A", 1_000);
+        let ev_retract =
+            Event::signal("wrk-j-1", addr.clone(), "worker:j", "RETRACTED_WAKE", 1_001);
+        let ev_wrong = Event::signal(occ.clone(), addr.clone(), "promote", "WRONG_CONTENT", 1_002);
+        inbox.push(&ev_a).expect("push A");
+        let retracted_path = inbox.push(&ev_retract).expect("push worker wake");
+        let prom_path = inbox
+            .push_with_key(&occ, &ev_wrong)
+            .expect("push wrong prom key");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountGateEngine {
+                calls: Arc::clone(&calls),
+                prompts: Arc::clone(&prompts),
+                started: Some(Arc::clone(&started)),
+                release: Some(Arc::clone(&release)),
+                panic_on_first: false,
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let dl = Instant::now() + Duration::from_secs(4);
+        while !started.load(Ordering::SeqCst) && Instant::now() < dl {
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Let kernel scan both trailing files into the busy address's in-memory queue.
+        thread::sleep(Duration::from_millis(120));
+        // Retract the worker signal (R7-07) AND replace the promotion key with genuine text (R7-03).
+        fs::remove_file(&retracted_path).expect("retract worker signal");
+        fs::remove_file(&prom_path).expect("remove conflicting prom key");
+        let right_text = meta.expected_continuation_text().expect("expected text");
+        let ev_right = Event::signal(occ.clone(), addr.clone(), "promote", right_text, 1_003);
+        inbox
+            .push_with_key(&occ, &ev_right)
+            .expect("write genuine prom key");
+        let mut verified_meta = meta.clone();
+        verified_meta.pending_verify = false;
+        verified_meta.continuation_note = None;
+        write_json_atomic(&layout.promote_meta_path(), &verified_meta).expect("retire promote");
+        // Release turn A!
+        release.store(true, Ordering::SeqCst);
+
+        let dl2 = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < dl2 && (calls.load(Ordering::SeqCst) < 2 || inbox.count() > 0) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(150));
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+
+        let seen = prompts.lock().unwrap().clone();
+        assert_eq!(
+            seen.len(),
+            2,
+            "expected exactly 2 turns (A + genuine promotion, 0 retracted wake): {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|p| p.contains("RETRACTED_WAKE")),
+            "retracted worker signal MUST NOT be delivered from RAM queue: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|p| p.contains("WRONG_CONTENT")),
+            "stale WRONG_CONTENT MUST NOT outlive live promotion repair: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|p| p.contains("RIGHT_NOTE_R7")),
+            "genuine repaired RIGHT_NOTE_R7 MUST be delivered: {seen:?}"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+
+    // Subcase 4 (R7-04): Receipt lacking `payload_hash` MUST be rejected as corrupt/invalid
+    // (quarantined without silently serving stale reply to modified text)!
+    {
+        let layout = temp_layout("r7-04-nohash");
+        layout.ensure_dirs().expect("dirs");
+        let ev = make_msg("ev-nohash", "CHANGED_TEXT", 1_000);
+        let scope = fnv1a_hex("system:boot|msg|ev-nohash");
+        let prep_path = layout.prepared_dir().join(format!("{scope}.json"));
+        let forged = serde_json::json!({
+            "addr": "system:boot",
+            "event_id": "ev-nohash",
+            "state": "published",
+            "delivery_attempts": 1,
+            "next_retry_ms": 0,
+            "updated_ms": 1000,
+            "outbound": {
+                "id": "out-1",
+                "addr": "system:boot",
+                "text": "OLD_OK_1",
+                "ts_ms": 1000,
+                "in_reply_to": "ev-nohash"
+            }
+        });
+        write_json_atomic(&prep_path, &forged).expect("write receipt without payload_hash");
+        InboxSpool::new(layout.inbox_dir())
+            .push(&ev)
+            .expect("push changed ev");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(CountGateEngine {
+                calls: Arc::clone(&calls),
+                prompts: Arc::clone(&prompts),
+                started: None,
+                release: None,
+                panic_on_first: false,
+            });
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        let unc_dir = layout.inbox_dir().join(".uncertain");
+        let dl = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < dl {
+            if fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0) >= 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = k.join();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(
+            fs::read_dir(&unc_dir).map(|d| d.count()).unwrap_or(0) >= 1,
+            "receipt missing payload_hash MUST quarantine rather than silently retiring changed event"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}

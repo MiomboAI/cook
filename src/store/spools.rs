@@ -2,7 +2,8 @@
 
 use super::fs::{
     create_private_dirs, fnv1a_hex, iso_utc, list_sorted_json, next_id, next_seq, now_ms,
-    read_regular_file_nofollow, sanitize_stem, write_json_atomic, write_private_atomic,
+    read_regular_file_nofollow, sanitize_stem, verify_owned_dir_no_symlink, write_json_atomic,
+    write_private_atomic,
 };
 use super::{Address, Event, EventKind, Outbound, TrustTier};
 use crate::error::{Error, Result};
@@ -49,6 +50,34 @@ pub enum CompleteOutcome {
     Removed,
     /// The file was already absent inside the same verified non-symlink inbox directory.
     AlreadyGoneSameDir,
+}
+
+/// Outcome of revalidating an already-queued [`SpooledEvent`] immediately before admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevalidateOutcome {
+    /// Inbox directory, file inode, and semantic event payload all match the queued snapshot.
+    Unchanged,
+    /// The inbox file was retracted/deleted inside the same verified inbox directory; discard it.
+    Retracted,
+    /// The inbox file was replaced, modified in place, or became invalid; discard stale copy and rescan.
+    ChangedOrReplaced,
+    /// The inbox directory itself is missing, replaced, or symlinked; defer safely.
+    InboxUnavailable(String),
+}
+
+/// Compare all immutable semantic fields of two [`Event`] values (ignoring regenerated timestamps).
+#[must_use]
+pub fn events_semantically_equal(a: &Event, b: &Event) -> bool {
+    a.id == b.id
+        && a.addr == b.addr
+        && a.kind == b.kind
+        && a.sender == b.sender
+        && a.sender_id == b.sender_id
+        && a.trust == b.trust
+        && a.from_bot == b.from_bot
+        && a.ambient == b.ambient
+        && a.addressed_to_other == b.addressed_to_other
+        && a.text.trim() == b.text.trim()
 }
 
 /// One spooled inbound event on disk paired with its file path and filesystem identities.
@@ -114,17 +143,7 @@ impl InboxSpool {
                 )
             })?;
             // Validate all immutable semantic fields (allowing only regenerated timestamps).
-            if existing.id != event.id
-                || existing.addr != event.addr
-                || existing.kind != event.kind
-                || existing.sender != event.sender
-                || existing.sender_id != event.sender_id
-                || existing.trust != event.trust
-                || existing.from_bot != event.from_bot
-                || existing.ambient != event.ambient
-                || existing.addressed_to_other != event.addressed_to_other
-                || existing.text.trim() != event.text.trim()
-            {
+            if !events_semantically_equal(&existing, event) {
                 return Err(Error::msg(format!(
                     "existing keyed inbox entry {} mismatches expected payload for {} on {}",
                     path.display(),
@@ -222,11 +241,192 @@ impl InboxSpool {
         next
     }
 
+    /// Revalidate a queued [`SpooledEvent`] against live disk state immediately before admission.
+    ///
+    /// Detects retracted files (e.g., synchronously consumed worker notifications), replaced or
+    /// in-place edited files (e.g., repaired promotion continuations), and redirected/replaced
+    /// inbox directories so stale in-memory queue entries are never exposed to the model.
+    #[must_use]
+    pub fn revalidate_spooled(&self, root: &Path, spooled: &SpooledEvent) -> RevalidateOutcome {
+        if let Err(err) = verify_owned_dir_no_symlink(root, &self.dir, false) {
+            return RevalidateOutcome::InboxUnavailable(err.to_string());
+        }
+        let dir_meta = match fs::symlink_metadata(&self.dir) {
+            Ok(m) => m,
+            Err(err) => {
+                return RevalidateOutcome::InboxUnavailable(format!(
+                    "inspecting inbox dir {}: {err}",
+                    self.dir.display()
+                ));
+            }
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return RevalidateOutcome::InboxUnavailable(format!(
+                "inbox path must be a real directory: {}",
+                self.dir.display()
+            ));
+        }
+        if let Some(expected_dir) = spooled.inbox_dir_id {
+            if FileIdentity::from_meta(&dir_meta) != expected_dir {
+                return RevalidateOutcome::InboxUnavailable(format!(
+                    "inbox directory {} was replaced since {} was queued",
+                    self.dir.display(),
+                    spooled.event.id
+                ));
+            }
+        }
+        let file_meta = match fs::symlink_metadata(&spooled.path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return RevalidateOutcome::Retracted;
+            }
+            Err(err) => {
+                return RevalidateOutcome::InboxUnavailable(format!(
+                    "inspecting {}: {err}",
+                    spooled.path.display()
+                ));
+            }
+            Ok(m) => m,
+        };
+        if !file_meta.file_type().is_file() {
+            return RevalidateOutcome::ChangedOrReplaced;
+        }
+        if let Some(expected_file) = spooled.file_id {
+            if FileIdentity::from_meta(&file_meta) != expected_file {
+                return RevalidateOutcome::ChangedOrReplaced;
+            }
+        }
+        match read_regular_file_nofollow(&spooled.path) {
+            Ok(None) => RevalidateOutcome::Retracted,
+            Ok(Some(raw)) => match serde_json::from_str::<Event>(&raw) {
+                Ok(current) if events_semantically_equal(&current, &spooled.event) => {
+                    RevalidateOutcome::Unchanged
+                }
+                _ => RevalidateOutcome::ChangedOrReplaced,
+            },
+            Err(_) => RevalidateOutcome::ChangedOrReplaced,
+        }
+    }
+
+    /// Quarantine an uncertain event into verified non-symlink `state/inbox/.uncertain/`,
+    /// checking both the inbox directory identity and file identity before moving.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `state/inbox` or `state/inbox/.uncertain` contains a symlinked
+    /// component below `root`, if the inbox directory or file inode changed, or if renaming fails.
+    pub fn quarantine_uncertain_verified(
+        &self,
+        root: &Path,
+        spooled: &SpooledEvent,
+    ) -> Result<CompleteOutcome> {
+        verify_owned_dir_no_symlink(root, &self.dir, false)?;
+        let dir_meta = fs::symlink_metadata(&self.dir).map_err(|err| {
+            Error::io(
+                format!("verifying inbox directory {}", self.dir.display()),
+                err,
+            )
+        })?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(Error::invalid_input(format!(
+                "inbox directory {} is not a real directory",
+                self.dir.display()
+            )));
+        }
+        if let Some(expected_dir) = spooled.inbox_dir_id {
+            if FileIdentity::from_meta(&dir_meta) != expected_dir {
+                return Err(Error::msg(format!(
+                    "inbox directory {} was replaced before event {} could be quarantined",
+                    self.dir.display(),
+                    spooled.event.id
+                )));
+            }
+        }
+        let uncertain_dir = self.dir.join(".uncertain");
+        match fs::symlink_metadata(&uncertain_dir) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                create_private_dirs(&uncertain_dir)?;
+            }
+            Err(err) => {
+                return Err(Error::io(
+                    format!("inspecting quarantine dir {}", uncertain_dir.display()),
+                    err,
+                ));
+            }
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(Error::invalid_input(format!(
+                        "quarantine path {} must be a real directory",
+                        uncertain_dir.display()
+                    )));
+                }
+            }
+        }
+        verify_owned_dir_no_symlink(root, &uncertain_dir, false)?;
+
+        match fs::symlink_metadata(&spooled.path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(sidecar) = attempt_sidecar_path(&spooled.path) {
+                    let _ = fs::remove_file(sidecar);
+                }
+                return Ok(CompleteOutcome::AlreadyGoneSameDir);
+            }
+            Err(err) => {
+                return Err(Error::io(
+                    format!("inspecting {}", spooled.path.display()),
+                    err,
+                ));
+            }
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(Error::invalid_input(format!(
+                        "inbox entry {} is not a regular file",
+                        spooled.path.display()
+                    )));
+                }
+                if let Some(expected_file) = spooled.file_id {
+                    if FileIdentity::from_meta(&meta) != expected_file {
+                        return Err(Error::msg(format!(
+                            "inbox entry {} inode changed before quarantine",
+                            spooled.path.display()
+                        )));
+                    }
+                }
+            }
+        }
+
+        let name = spooled.path.file_name().ok_or_else(|| {
+            Error::invalid_input(format!("invalid inbox path {}", spooled.path.display()))
+        })?;
+        let mut dest = uncertain_dir.join(name);
+        if fs::symlink_metadata(&dest).is_ok() {
+            dest = uncertain_dir.join(format!("{}-{}", next_id("dup"), name.to_string_lossy()));
+        }
+        fs::rename(&spooled.path, &dest).map_err(|e| {
+            Error::io(
+                format!("quarantining uncertain event {}", spooled.path.display()),
+                e,
+            )
+        })?;
+        if let Some(sidecar) = attempt_sidecar_path(&spooled.path) {
+            let _ = fs::remove_file(sidecar);
+        }
+        Ok(CompleteOutcome::Removed)
+    }
+
     /// Quarantine an event whose prior execution outcome is uncertain (e.g. process stopped after
     /// claiming execution and before persisting a prepared delivery) into `state/inbox/.uncertain/`.
     pub fn quarantine_uncertain(&self, path: &Path) -> Result<()> {
         let uncertain_dir = self.dir.join(".uncertain");
-        create_private_dirs(&uncertain_dir)?;
+        if let Ok(meta) = fs::symlink_metadata(&uncertain_dir) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(Error::invalid_input(format!(
+                    "quarantine path {} must be a real directory",
+                    uncertain_dir.display()
+                )));
+            }
+        } else {
+            create_private_dirs(&uncertain_dir)?;
+        }
         if let Some(name) = path.file_name() {
             fs::rename(path, uncertain_dir.join(name)).map_err(|e| {
                 Error::io(

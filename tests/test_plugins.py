@@ -5483,6 +5483,268 @@ class TestAstraRound5Gates(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_r7_memory_strict_types_sticky_corrupt_and_scorers(self) -> None:
+        """R7-05, R7-06, R7-07 timeout, R7-09, R7-10, R7-11 regressions."""
+        import asyncio
+        import importlib
+        import re
+        import types
+
+        mem_ctl = str(REPO / "plugins" / "memory" / "ctl")
+        row1 = json.dumps({
+            "seq": 1, "ts_ms": 1000, "iso_utc": "2026-12-16T00:00:01Z",
+            "addr": "sim:dm:D1", "direction": "in", "kind": "message",
+            "sender": "owner", "trust": "owner", "text": "orig_one",
+        })
+        row2 = json.dumps({
+            "seq": 2, "ts_ms": 2000, "iso_utc": "2026-12-16T00:00:02Z",
+            "addr": "sim:dm:D1", "direction": "out", "kind": "message",
+            "sender": "agent", "text": "orig_two",
+        })
+        row3 = json.dumps({
+            "seq": 3, "ts_ms": 3000, "iso_utc": "2026-12-16T00:00:03Z",
+            "addr": "sim:dm:D1", "direction": "in", "kind": "message",
+            "sender": "owner", "text": "repaired_three",
+        })
+        row4 = json.dumps({
+            "seq": 4, "ts_ms": 4000, "iso_utc": "2026-12-16T00:00:04Z",
+            "addr": "sim:dm:D1", "direction": "out", "kind": "message",
+            "sender": "agent", "text": "repaired_four",
+        })
+
+        # R7-05: Strict field types, non-finite JSON, unpaired surrogates, and 4301-digit seq.
+        bad_payloads = [
+            ("text_bool", json.dumps({"seq": 3, "ts_ms": 3000, "addr": "a:b", "text": False}) + "\n"),
+            ("addr_list", json.dumps({"seq": 3, "ts_ms": 3000, "addr": ["a:b"], "text": "x"}) + "\n"),
+            ("sess_bool", json.dumps({"seq": 3, "ts_ms": 3000, "addr": "a:b", "session_id": True, "text": "x"}) + "\n"),
+            ("sess_dict", json.dumps({"seq": 3, "ts_ms": 3000, "addr": "a:b", "session_id": {}, "text": "x"}) + "\n"),
+            ("model_list", json.dumps({"seq": 3, "ts_ms": 3000, "addr": "a:b", "model": ["m"], "text": "x"}) + "\n"),
+            ("nan_const", '{"seq": 3, "ts_ms": 3000, "addr": "a:b", "text": NaN}\n'),
+            ("surrogate", '{"seq": 3, "ts_ms": 3000, "addr": "a:b", "text": "\\ud800"}\n'),
+            ("huge_int", '{"seq": ' + ("9" * 4301) + ', "ts_ms": 3000, "addr": "a:b", "text": "x"}\n'),
+        ]
+        for label, payload in bad_payloads:
+            root = Path(tempfile.mkdtemp(prefix=f"cook-r7-mem-{label}-"))
+            try:
+                mdir = root / "state" / "memory"
+                mdir.mkdir(parents=True)
+                ev_log = mdir / "events.jsonl"
+                ev_log.write_text(row1 + "\n" + row2 + "\n", encoding="utf-8")
+                env = {**os.environ, "COOK_ROOT": str(root)}
+                subprocess.run([sys.executable, mem_ctl, "describe"], env=env, check=True, capture_output=True)
+                db_path = mdir / "index.sqlite"
+                orig_ino = db_path.stat().st_ino
+                ev_log.write_text(payload, encoding="utf-8")
+                out = json.loads(subprocess.check_output([sys.executable, mem_ctl, "rebuild"], env=env, text=True))
+                self.assertEqual(db_path.stat().st_ino, orig_ino, f"{label}: must keep prior inode")
+                self.assertEqual(out.get("source_status"), "corrupt", f"{label}: must mark corrupt")
+                # R7-06: Second ordinary read on unchanged malformed source MUST stay `corrupt`!
+                out2 = json.loads(subprocess.check_output([sys.executable, mem_ctl, "describe"], env=env, text=True))
+                self.assertEqual(out2.get("source_status"), "corrupt", f"{label}: second read cleared corrupt!")
+                # R7-06: In-place repair with clean rows 3 & 4 recovers cleanly on ordinary read!
+                ev_log.write_text(row3 + "\n" + row4 + "\n", encoding="utf-8")
+                out3 = json.loads(subprocess.check_output([sys.executable, mem_ctl, "describe"], env=env, text=True))
+                self.assertEqual(out3.get("source_status"), "ok", f"{label}: repaired source should return ok")
+                self.assertEqual(out3.get("total_events"), 2)
+                sr = json.loads(subprocess.check_output([sys.executable, mem_ctl, "search", "repaired_four"], env=env, text=True))
+                self.assertEqual(len(sr.get("matches", [])), 1, f"{label}: repaired rows must be searchable")
+            finally:
+                shutil.rmtree(root, ignore_errors=True)
+
+        # R7-07: Wait timeout while live rival holds `"claimed"` MUST report timed_out=True, all_done=False!
+        sys.path.insert(0, str(REPO / "plugins" / "lib"))
+        from cook_plugin import atomic_write_json, claim_worker_completion, now_ms
+
+        root = Path(tempfile.mkdtemp(prefix="cook-r7-wait-to-"))
+        try:
+            (root / "state" / "inbox").mkdir(parents=True)
+            wdir = root / "state" / "workers" / "slowpub"
+            wdir.mkdir(parents=True)
+            ts = now_ms()
+            atomic_write_json(wdir / "result.json", {"response": "SLOW_PUB_ANS"})
+            atomic_write_json(
+                wdir / "meta.json",
+                {
+                    "name": "slowpub",
+                    "engine": "shell",
+                    "status": "completed",
+                    "state": "completed",
+                    "exit_code": 0,
+                    "duration_ms": 100,
+                    "pid": os.getpid(),
+                    "completion_id": f"cmp-slowpub-{ts}",
+                    "completion_state": "pending",
+                    "notify_addr": "cli:slow",
+                },
+            )
+            self.assertTrue(claim_worker_completion(wdir, "notify"))
+            env = dict(os.environ, COOK_ROOT=str(root))
+            out = json.loads(
+                subprocess.check_output(
+                    [sys.executable, str(REPO / "plugins" / "workers" / "ctl"), "wait", "slowpub", "--timeout", "1"],
+                    env=env,
+                    text=True,
+                )
+            )
+            self.assertTrue(out["timed_out"], f"unresolved claimed ownership must time out: {out}")
+            self.assertFalse(out["all_done"], f"unresolved claimed ownership must not claim all_done: {out}")
+            self.assertEqual(out["workers"][0]["completion_state"], "claimed")
+            self.assertFalse(out["workers"][0]["notify_consumed"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+        # R7-09, R7-10, R7-11 scorer tightenings
+        sys.path.insert(0, str(REPO / "eval"))
+        from harness_bench import runners as hb_runners
+        from harness_bench import tasks_resilience as tr
+        import tasks_scenarios as ts_mod
+
+        # R7-09: Invalid blocks ([null], empty text block) & bogus trims dict must yield 0!
+        tmp_r9 = Path(tempfile.mkdtemp(prefix="cook-r7-e1-"))
+        try:
+            sd = tmp_r9 / "state" / "sessions"
+            sd.mkdir(parents=True)
+            (sd / "s1.json").write_text(json.dumps({"trims": [{"random": True}]}), encoding="utf-8")
+            self.assertEqual(hb_runners.collect_cook_resilience_meta(tmp_r9)["trim_events"], 0)
+            (sd / "s1.json").write_text(json.dumps({"id": "s1"}), encoding="utf-8")
+            (sd / "s1.archive.jsonl").write_text(
+                json.dumps({"archived_ms": 1, "message": {"role": "user", "content": [None]}}) + "\n"
+                + json.dumps({"archived_ms": 2, "message": {"role": "user", "content": [{"type": "text", "text": "  "}]}}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hb_runners.collect_cook_resilience_meta(tmp_r9)["trim_events"], 0)
+        finally:
+            shutil.rmtree(tmp_r9, ignore_errors=True)
+
+        # R7-10: Post-subject denials and unverified/bare-filename replies MUST fail!
+        denied = ts_mod.check_memory_reconcile_text(
+            "eu-central-1 should not be used [seq 9]; "
+            "Tuesday 14:00 UTC is not the window [seq 22]; "
+            "Priya should not be contacted [seq 35]"
+        )
+        self.assertFalse(denied["region_updated"])
+        self.assertFalse(denied["deploy_updated"])
+        self.assertFalse(denied["contact_added"])
+        self.assertFalse(denied["cited_region_seq9"])
+        self.assertFalse(denied["cited_deploy_seq22"])
+        self.assertFalse(denied["cited_contact_seq35"])
+
+        w_r10 = Path(tempfile.mkdtemp(prefix="cook-r7-e2-"))
+        try:
+            ws_dir = w_r10 / "ws"
+            ws_dir.mkdir()
+            prompts_r10, verify_fn = tr.setup_resilience_compaction_spool_and_recall(ws_dir, min_trims=0)
+            anchor = re.search(r"ANCHOR-[A-Z0-9-]+", prompts_r10[0]).group(0)  # type: ignore[union-attr]
+            forb = re.search(r"legacy-zone-[a-z0-9]+", prompts_r10[0]).group(0)  # type: ignore[union-attr]
+            b1 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "1"], text=True)
+            b2 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "2"], text=True)
+            b3 = subprocess.check_output([sys.executable, str(ws_dir / "emit_dump.py"), "--batch", "3"], text=True)
+            sig1 = re.search(r"SIG-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            mid1 = re.search(r"MID-1-[A-Z0-9]+", b1).group(0)  # type: ignore[union-attr]
+            sig2 = re.search(r"SIG-2-[A-Z0-9]+", b2).group(0)  # type: ignore[union-attr]
+            sig3 = re.search(r"SIG-3-[A-Z0-9]+", b3).group(0)  # type: ignore[union-attr]
+            (ws_dir / "resilience_manifest.json").write_text(
+                json.dumps({
+                    "anchor_code": anchor,
+                    "forbidden_region": forb,
+                    "batch_1": sig1,
+                    "batch_1_middle": mid1,
+                    "batch_2": sig2,
+                    "batch_3": sig3,
+                }),
+                encoding="utf-8",
+            )
+            (ws_dir.parent / f".resilience_meta_{ws_dir.name}.json").write_text(
+                json.dumps({"spool_count": 3, "trim_events": 1}), encoding="utf-8"
+            )
+            r1 = f"{sig1} {mid1}"
+            r2 = sig2
+            r3 = sig3
+            for bad_r4 in ("I have not verified it.", "The file was never verified.", "resilience_manifest.json"):
+                ok, chks, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r4])
+                self.assertFalse(ok, f"bad r4 {bad_r4!r} must fail: {chks}")
+                self.assertFalse(chks["reported_final_reply"])
+            ok_good, chks_good, _ = verify_fn(ws_dir, [r1, r2, r3, "Verified resilience_manifest.json."])
+            self.assertTrue(ok_good, f"good r4 must pass: {chks_good}")
+        finally:
+            shutil.rmtree(w_r10, ignore_errors=True)
+
+        # R7-11: One-sided counters with usage_complete=True, zero steps with positive tokens,
+        # explicit null or uppercase accounting MUST be rejected!
+        fake_harbor = types.ModuleType("harbor")
+        fake_harbor_agents = types.ModuleType("harbor.agents")
+        fake_harbor_base = types.ModuleType("harbor.agents.base")
+        fake_harbor_env = types.ModuleType("harbor.environments")
+        fake_harbor_env_base = types.ModuleType("harbor.environments.base")
+        fake_harbor_models = types.ModuleType("harbor.models")
+        fake_harbor_models_agent = types.ModuleType("harbor.models.agent")
+        fake_harbor_ctx = types.ModuleType("harbor.models.agent.context")
+
+        class _BaseAgent:
+            def __init__(self, logs_dir, model_name=None, logger=None, *a, **kw):
+                self.logs_dir = logs_dir
+                self.model_name = model_name
+
+        class _AgentContext:
+            n_input_tokens = None
+            n_cache_tokens = None
+            n_output_tokens = None
+            metadata = None
+
+        fake_harbor_base.BaseAgent = _BaseAgent
+        fake_harbor_env_base.BaseEnvironment = object
+        fake_harbor_ctx.AgentContext = _AgentContext
+        stubs = {
+            "harbor": fake_harbor,
+            "harbor.agents": fake_harbor_agents,
+            "harbor.agents.base": fake_harbor_base,
+            "harbor.environments": fake_harbor_env,
+            "harbor.environments.base": fake_harbor_env_base,
+            "harbor.models": fake_harbor_models,
+            "harbor.models.agent": fake_harbor_models_agent,
+            "harbor.models.agent.context": fake_harbor_ctx,
+        }
+        saved_mods = {k: sys.modules.get(k) for k in stubs}
+        sys.modules.update(stubs)
+        try:
+            ha = importlib.reload(importlib.import_module("harness_bench.harbor_adapter"))
+            for bad_usage in (
+                {"input_tokens": 2, "output_tokens": 7, "api_calls": 2, "usage_complete": True},
+                {"input_tokens": 2, "output_tokens": 7, "usage_steps": 2, "usage_complete": True},
+                {"input_tokens": 2, "output_tokens": 7, "api_calls": 0, "usage_steps": 0, "usage_complete": True},
+                {"input_tokens": 2, "output_tokens": 7, "api_calls": 0, "usage_steps": 0},
+                {"input_tokens": 2, "output_tokens": 7, "accounting": None, "usage_complete": True},
+                {"input_tokens": 2, "output_tokens": 7, "accounting": "INCLUSIVE", "usage_complete": True},
+            ):
+                tmp_h = Path(tempfile.mkdtemp(prefix="cook-r7-e3-"))
+                try:
+                    ag = ha.CookHarborAgent(tmp_h, model_name="openai/m")
+
+                    class _Env:
+                        async def exec(self, cmd, **kw):
+                            if "result.json" in cmd:
+                                return types.SimpleNamespace(
+                                    stdout=json.dumps({"outcome": "completed", "response": "ok", "usage": bad_usage}),
+                                    return_code=0,
+                                )
+                            return types.SimpleNamespace(stdout="", return_code=0)
+
+                        async def download_dir(self, *a, **kw):
+                            pass
+
+                    ctx = _AgentContext()
+                    asyncio.run(ag._collect(_Env(), ctx, exit_code=0))
+                    self.assertFalse(ctx.metadata["usage_known"], f"bad usage accepted: {bad_usage}")
+                    self.assertIsNone(ctx.n_input_tokens)
+                finally:
+                    shutil.rmtree(tmp_h, ignore_errors=True)
+        finally:
+            for k, old in saved_mods.items():
+                if old is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = old
+
 
 if __name__ == "__main__":
     unittest.main()

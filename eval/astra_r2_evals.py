@@ -270,6 +270,8 @@ def r2_bet1_promotion_note_preserved_on_blocked_inbox(cook_bin: Path) -> CheckRe
             "COOK_ROOT": str(root),
             "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR),
         }
+        if os.environ.get("TMPDIR"):
+            env["TMPDIR"] = os.environ["TMPDIR"]
         res = subprocess.run(
             [str(cook_bin), "ctl", "promote", str(cook_bin), "--no-reload", "--skip-plugins", "--note", "KEEP_THIS_NOTE_42"],
             cwd=str(root),
@@ -769,6 +771,8 @@ def r2_bet4_preflight_boot_exact_parity(cook_bin: Path) -> CheckResult:
             "HOME": td,
             "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR),
         }
+        if os.environ.get("TMPDIR"):
+            env["TMPDIR"] = os.environ["TMPDIR"]
         # 1) Empty .env (no configured primary engine) -> ctl check --skip-plugins MUST FAIL (matches boot!)
         r_empty = base.make_instance(Path(td) / "empty", {})
         (r_empty / ".env").write_text("# empty\n", encoding="utf-8")
@@ -974,6 +978,8 @@ def r3_promotion_unwritable_meta_and_prepared_not_steered(cook_bin: Path) -> Che
                 "COOK_ROOT": str(root),
                 "COOK_PLUGINS_DIR": str(base.ACTIVE_PLUGINS_DIR),
             }
+            if os.environ.get("TMPDIR"):
+                env["TMPDIR"] = os.environ["TMPDIR"]
             pr = subprocess.run(
                 [str(cook_bin), "ctl", "promote", str(cook_bin), "--no-reload", "--skip-plugins", "--note", "TEST_R3_ONCE"],
                 cwd=str(root),
@@ -983,6 +989,8 @@ def r3_promotion_unwritable_meta_and_prepared_not_steered(cook_bin: Path) -> Che
                 timeout=15.0,
             )
             assert pr.returncode == 0, f"promote failed: {pr.stderr}"
+            # R7-04 (`metalink`): symlinked last-promote.json MUST fail closed (0 calls while
+            # symlinked), then deliver exactly ONCE after restoring a real regular metadata file!
             meta_p = root / "state" / "last-promote.json"
             sibling = root / "state" / "last-promote-target.json"
             meta_p.rename(sibling)
@@ -999,10 +1007,17 @@ def r3_promotion_unwritable_meta_and_prepared_not_steered(cook_bin: Path) -> Che
                 t0 = time.monotonic()
                 while not ready.exists() and time.monotonic() - t0 < 5.0:
                     time.sleep(0.05)
-                time.sleep(1.0)
+                time.sleep(0.8)
+                blocked_while_symlink = promo_calls[0] == 0
+                meta_p.unlink()
+                sibling.rename(meta_p)
+                t1 = time.monotonic()
+                while promo_calls[0] < 1 and time.monotonic() - t1 < 6.0:
+                    time.sleep(0.05)
+                time.sleep(0.4)
             finally:
                 base.stop_kernel(boot_proc)
-            promo_bounded = promo_calls[0] == 1
+            promo_bounded = blocked_while_symlink and promo_calls[0] == 1
     finally:
         srv_p.stop()
 

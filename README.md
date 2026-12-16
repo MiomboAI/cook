@@ -18,7 +18,7 @@
 
 ## Design
 
-- **Bare-metal performance & low memory footprint:** a top design consideration so many concurrent agents can run on modest hardware — compiled to a single native Rust binary (`~2.0 MiB` arm64 / `~2.8 MiB` x86_64 glibc / `~2.9 MiB` static musl, `5` direct crates, zero Tokio, zero interpreter in the hot loop). Boots in `~2–6 ms` (build- and hardware-dependent sample), idles at `0.00%` sampled CPU over 3 s on OS `inotify`/`kqueue`, runs at `~2.4–4.6 MiB` warm peak RAM (`7–8×` less than Python harnesses), executes tool batches in parallel, dispatches `cook ctl` in-process (`1.2 ms`), and reuses persistent TLS keep-alive sockets across chunked SSE turns.
+- **Bare-metal performance & low memory footprint:** a top design consideration so many concurrent agents can run on modest hardware — compiled to a single native Rust binary (`~2.0 MiB` arm64 / `~2.8 MiB` x86_64 glibc / `~3.0 MiB` static musl, `5` direct crates, zero Tokio, zero interpreter in the hot loop). Boots in `~2–6 ms` (build- and hardware-dependent sample), idles at `0.00%` sampled CPU over 3 s on OS `inotify`/`kqueue`, runs at `~2.4–4.6 MiB` warm peak RAM (`7–8×` less than Python harnesses), executes tool batches in parallel, dispatches `cook ctl` in-process (`1.2 ms`), and reuses persistent TLS keep-alive sockets across chunked SSE turns.
 - **Built for smarter, autonomous models:** thin, full-trust primitives that get out of the model's way ([The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html), [Unhobbling Agent Harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)) — direct execution without approval friction, free cross-thread context, and autonomous operation that surfaces blocking questions, issues, or final outcomes rather than routine check-ins.
 - **Orchestrator & workers (coding CLIs + subscriptions):** a fast, responsive front-end orchestrator handles chat, memory, and coordination, while delegating long, heavy, or parallel tasks to detached workers (`cook ctl workers`) that run independently, outlive restarts, and notify the orchestrator on completion. Plug in **Claude Code**, **Codex**, **Antigravity (`agy`)**, **Pi**, **Kimi**, **Grok**, **Muse**, or native `openai`/`anthropic` for either role — mixing any models and offloading heavy execution to flat-rate coding subscriptions to minimize metered API spend.
 - **Filesystem bus & open comms:** atomic `0600` files in `state/inbox/` and `state/outbox/` (no local IPC sockets; spooled locally across kernel reloads up to each adapter's platform acknowledgement boundary) — designed to work natively with **Slack**, **Vercel Board**, self-hosted **Board**, **CLI**, or any integration following the [plugin protocol](PLUGINS.md).
@@ -70,15 +70,15 @@ Low memory footprint and bare-metal speed are first-class constraints so fleets 
 | :--- | :---: | :---: | :---: |
 | **Cold boot** | **2.6 ms** | 82.3 ms | **32× faster** |
 | **Idle CPU (3s)** | **0.00%** (`inotify`/`kqueue`, sampled) | — | **OS-watched idle** |
-| **Peak RAM (warm ping)** | **4.16 MB** | 29.40 MB | **7.1× less RAM** |
-| **Peak RAM (10-step `bash`)** | **4.43 MB** | 35.76 MB | **8.1× less RAM** |
-| **Peak RAM (150-turn history)** | **6.72 MB** | 34.00 MB | **5.1× less RAM** |
+| **Peak RAM (warm ping)** | **4.16 MiB** | 29.40 MiB | **7.1× less RAM** |
+| **Peak RAM (10-step `bash`)** | **4.43 MiB** | 35.76 MiB | **8.1× less RAM** |
+| **Peak RAM (150-turn history)** | **6.72 MiB** | 34.00 MiB | **5.1× less RAM** |
 | **Warm 1-turn ping** | **1.18 ms** | 8.29 ms | **7.0× faster** |
 | **10-step `bash` loop** | **35.7 ms** (`3.57 ms/step`) | 140.3 ms (`14.03 ms/step`) | **3.9× faster** |
 | **4× 200 ms parallel `bash`** | **414.2 ms** | 1,075.5 ms | **2.6× faster** |
-| **1.5 MB stdout tail capture** | **30.8 ms** (`4.33 MB`) | 49.7 ms (`33.50 MB`) | **1.6× faster, 7.7× less RAM** |
+| **1.5 MB stdout tail capture** | **30.8 ms** (`4.33 MiB`) | 49.7 ms (`33.50 MiB`) | **1.6× faster, 7.7× less RAM** |
 | **10× control CLI (`ctl`)** | **12.3 ms** (`1.23 ms/call`) | 146.6 ms | **11.9× faster** |
-| **16-address fan-out** | **26.8 ms** (`4.95 MB`) | — | **Lock-free parallel** |
+| **16-address fan-out** | **26.8 ms** (`4.95 MiB`) | — | **Lock-free parallel** |
 | **Base wire prompt** | **2.51 KB** | 3.11 KB | **−19% smaller** |
 | **HTTP/1.1 keep-alive** | **1 socket / 5 chunked SSE turns** | Fresh TLS/step (`+12.6 ms`) | **Zero re-handshake** |
 

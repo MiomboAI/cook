@@ -1409,6 +1409,19 @@ pub(super) fn run_unified_turn(
     }
 }
 
+const MAX_ACTIVE_ERR_BODY_READERS: usize = 8;
+
+static ACTIVE_ERR_BODY_READERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct ErrBodyReaderGuard;
+
+impl Drop for ErrBodyReaderGuard {
+    fn drop(&mut self) {
+        ACTIVE_ERR_BODY_READERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 enum ErrorBodyReadErr {
     Cancelled,
     Deadline,
@@ -1422,10 +1435,20 @@ fn read_bounded_error_body(
 ) -> std::result::Result<String, ErrorBodyReadErr> {
     use std::sync::mpsc::{self, RecvTimeoutError};
 
+    // Bound detached error-body reader threads so repeated stalled HTTP 4xx/5xx cancellations
+    // cannot accumulate unbounded background threads while waiting on peer socket close.
+    let prev = ACTIVE_ERR_BODY_READERS.fetch_add(1, Ordering::AcqRel);
+    if prev >= MAX_ACTIVE_ERR_BODY_READERS {
+        ACTIVE_ERR_BODY_READERS.fetch_sub(1, Ordering::AcqRel);
+        return Ok("(error body omitted: reader pool saturated)".to_string());
+    }
+    let guard = ErrBodyReaderGuard;
+
     let (tx, rx) = mpsc::sync_channel::<std::result::Result<Vec<u8>, io::Error>>(4);
-    let _ = thread::Builder::new()
+    let spawn_res = thread::Builder::new()
         .name("api-err-body".into())
         .spawn(move || {
+            let _guard = guard;
             let mut reader = resp.into_reader().take(limit as u64);
             let mut chunk = [0u8; 2048];
             loop {
@@ -1443,6 +1466,9 @@ fn read_bounded_error_body(
                 }
             }
         });
+    if let Err(err) = spawn_res {
+        return Err(ErrorBodyReadErr::Io(String::new(), err));
+    }
 
     let mut buf = Vec::new();
     loop {

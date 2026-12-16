@@ -23,9 +23,10 @@ pub use self::plugins::{
     discover_plugins, discover_tool_plugins, find_plugin, find_tool_plugin, PluginInfo, PluginKind,
 };
 pub use self::spools::{
-    CompleteOutcome, EventLog, FileIdentity, InboxSpool, LogDirection, MemoryRecord,
-    NewMemoryEntry, OutboxSpool, SpooledEvent, ThreadRecord, ThreadStore, TimerEntry, TimerStore,
-    EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS, MAX_TIMER_DELAY_SECS, MAX_TIMER_PROMPT_CHARS,
+    events_semantically_equal, CompleteOutcome, EventLog, FileIdentity, InboxSpool, LogDirection,
+    MemoryRecord, NewMemoryEntry, OutboxSpool, RevalidateOutcome, SpooledEvent, ThreadRecord,
+    ThreadStore, TimerEntry, TimerStore, EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS,
+    MAX_TIMER_DELAY_SECS, MAX_TIMER_PROMPT_CHARS,
 };
 
 use crate::error::{Error, Result};

@@ -5533,4 +5533,180 @@ fn r10_upgrade_migration_startup_ledger_recovery_and_unexpired_capacity() {
         );
         let _ = fs::remove_dir_all(layout.root());
     }
+
+    // Subcase 5 (R12-01): A kernel restart / replacement occurring INSIDE the 500 ms absent-ledger
+    // repair gap (with surviving cached `*.json` receipts in `state/prepared/` and `.ledger.initialized`
+    // on disk) MUST NOT treat the absent path as a fresh empty ledger, MUST NOT run
+    // `migrate_existing_published_receipts()` into a substitute ledger, and MUST keep both queued
+    // retries and unrelated traffic deferred until the intact original ledger is restored!
+    {
+        let layout = temp_layout("r12-01-reload-gap");
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("sim:dm:D_R12_1").expect("addr");
+        let ts = now_ms();
+        let ev_a = Event {
+            id: "ev-r12-gap".into(),
+            addr: addr.clone(),
+            kind: EventKind::Message,
+            sender: "owner".into(),
+            sender_id: None,
+            trust: Some(TrustTier::Owner),
+            from_bot: false,
+            ambient: false,
+            addressed_to_other: false,
+            text: "RELOAD_GAP_A".into(),
+            ts_ms: ts,
+        };
+        let scope_a = fnv1a_hex("sim:dm:D_R12_1|msg|ev-r12-gap");
+        let scope_f = fnv1a_hex("system:qa0|sig|sig-filler-surviving");
+        let filler_ev = Event::signal(
+            "sig-filler-surviving",
+            Address::try_new("system:qa0").expect("addr"),
+            "qa",
+            "FILLER_SURVIVING",
+            ts + 5,
+        );
+        // Write a surviving published filler receipt (A was pruned from cache, only in saved ledger).
+        let filler_receipt = serde_json::json!({
+            "addr": "system:qa0",
+            "event_id": "sig-filler-surviving",
+            "payload_hash": event_payload_hash(&filler_ev),
+            "state": "published",
+            "delivery_attempts": 1,
+            "next_retry_ms": 0,
+            "updated_ms": ts + 5,
+            "outbox_file": null,
+            "outbound": {
+                "id": "out-filler",
+                "addr": "system:qa0",
+                "text": "ok",
+                "ts_ms": ts + 5,
+                "reply_to_bot": false,
+                "partial": false,
+                "disposition": "suppressed"
+            }
+        });
+        fs::write(
+            layout.prepared_dir().join(format!("{scope_f}.json")),
+            serde_json::to_string(&filler_receipt).expect("json"),
+        )
+        .expect("write surviving filler receipt");
+
+        let saved_ledger = layout.prepared_dir().join("consumed.saved");
+        let ledger_path = layout.consumed_ledger_path();
+        fs::write(
+            &saved_ledger,
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "scope": scope_a,
+                    "addr": "sim:dm:D_R12_1",
+                    "event_id": "ev-r12-gap",
+                    "payload_hash": event_payload_hash(&ev_a),
+                    "ts_ms": ts,
+                }),
+                serde_json::json!({
+                    "scope": scope_f,
+                    "addr": "system:qa0",
+                    "event_id": "sig-filler-surviving",
+                    "payload_hash": event_payload_hash(&filler_ev),
+                    "ts_ms": ts + 5,
+                })
+            ),
+        )
+        .expect("write saved ledger");
+        // Obstruct consumed.jsonl with an empty directory before kernel 1 starts (even without a
+        // pre-existing marker, kernel 1's obstructed startup must persist `.ledger.initialized`).
+        fs::create_dir(&ledger_path).expect("obstruct ledger");
+
+        let target_calls = Arc::new(AtomicUsize::new(0));
+        let other_calls = Arc::new(AtomicUsize::new(0));
+        let stop1 = Arc::new(AtomicBool::new(false));
+        let k1 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SimpleCountEngine {
+                target_calls: Arc::clone(&target_calls),
+                other_calls: Arc::clone(&other_calls),
+            });
+            let stop = Arc::clone(&stop1);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        assert!(
+            layout.consumed_ledger_marker_path().is_file(),
+            "obstructed startup must persist durable .ledger.initialized sentinel"
+        );
+
+        let inbox = InboxSpool::new(layout.inbox_dir());
+        let mut ev_a_retry = ev_a.clone();
+        ev_a_retry.ts_ms = ts + 500;
+        inbox.push(&ev_a_retry).expect("push retry A");
+        inbox
+            .push(&Event::signal(
+                "sig-r12-unrel",
+                Address::try_new("system:qa1").expect("addr"),
+                "qa",
+                "FILLER_UNRELATED_DURING_RELOAD",
+                ts + 501,
+            ))
+            .expect("push unrelated");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(target_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(other_calls.load(Ordering::SeqCst), 0);
+
+        // Remove directory, then stop kernel 1 and start replacement kernel 2 WHILE ledger is absent!
+        fs::remove_dir(&ledger_path).expect("remove dir obstruction");
+        stop1.store(true, Ordering::Relaxed);
+        let _ = k1.join();
+
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let k2 = {
+            let layout = layout.clone();
+            let engine: Arc<dyn Engine> = Arc::new(SimpleCountEngine {
+                target_calls: Arc::clone(&target_calls),
+                other_calls: Arc::clone(&other_calls),
+            });
+            let stop = Arc::clone(&stop2);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        thread::sleep(Duration::from_millis(500));
+
+        assert_eq!(
+            target_calls.load(Ordering::SeqCst),
+            0,
+            "replacement kernel during absent-ledger gap MUST NOT replay pruned A"
+        );
+        assert_eq!(
+            other_calls.load(Ordering::SeqCst),
+            0,
+            "replacement kernel during absent-ledger gap MUST defer unrelated traffic"
+        );
+        assert!(
+            !ledger_path.exists(),
+            "replacement kernel MUST NOT create a substitute ledger from surviving receipts"
+        );
+
+        // Restore intact ledger byte-for-byte -> unrelated finishes once, A stays suppressed!
+        fs::rename(&saved_ledger, &ledger_path).expect("restore intact ledger");
+        let dl = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < dl && (other_calls.load(Ordering::SeqCst) < 1 || inbox.count() > 0) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(120));
+        stop2.store(true, Ordering::Relaxed);
+        let _ = k2.join();
+
+        assert_eq!(
+            target_calls.load(Ordering::SeqCst),
+            0,
+            "A MUST remain suppressed after reload + restore"
+        );
+        assert_eq!(
+            other_calls.load(Ordering::SeqCst),
+            1,
+            "unrelated signal must execute exactly once after restore"
+        );
+        let _ = fs::remove_dir_all(layout.root());
+    }
 }

@@ -244,6 +244,7 @@ impl KernelCore {
                 }
             }
         };
+        let should_migrate = initial_consumed.loaded && !initial_consumed.needs_recovery;
         let core = Arc::new(Self {
             layout,
             engine,
@@ -274,7 +275,9 @@ impl KernelCore {
             path_with_shim,
             max_concurrent: max_concurrent.max(1),
         });
-        core.migrate_existing_published_receipts();
+        if should_migrate {
+            core.migrate_existing_published_receipts();
+        }
         core
     }
 
@@ -1655,22 +1658,55 @@ impl KernelCore {
         }
     }
 
+    fn inspect_ledger_marker(layout: &Layout) -> crate::error::Result<bool> {
+        let marker = layout.consumed_ledger_marker_path();
+        match fs::symlink_metadata(&marker) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(Error::io(
+                format!("inspecting consumed ledger marker {}", marker.display()),
+                err,
+            )),
+            Ok(meta) if !meta.file_type().is_file() => Err(Error::invalid_input(format!(
+                "consumed ledger marker {} must be a regular file",
+                marker.display()
+            ))),
+            Ok(_) => Ok(true),
+        }
+    }
+
+    fn persist_ledger_marker(layout: &Layout) -> crate::error::Result<()> {
+        verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false)?;
+        if Self::inspect_ledger_marker(layout)? {
+            return Ok(());
+        }
+        write_private_atomic(&layout.consumed_ledger_marker_path(), b"v1\n")
+    }
+
     fn load_consumed_ledger(
         layout: &Layout,
     ) -> crate::error::Result<(Option<FileIdentity>, HashMap<String, ConsumedScopeRecord>)> {
         verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false)?;
+        let marker_present = Self::inspect_ledger_marker(layout)?;
         let path = layout.consumed_ledger_path();
         let meta = match fs::symlink_metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if marker_present {
+                    return Err(Error::msg(format!(
+                        "consumed ledger {} absent while initialization marker is present",
+                        path.display()
+                    )));
+                }
                 return Ok((None, HashMap::new()));
             }
             Err(err) => {
+                let _ = Self::persist_ledger_marker(layout);
                 return Err(Error::io(
                     format!("inspecting consumed ledger {}", path.display()),
                     err,
                 ));
             }
             Ok(meta) if !meta.file_type().is_file() => {
+                let _ = Self::persist_ledger_marker(layout);
                 return Err(Error::invalid_input(format!(
                     "consumed ledger {} must be a regular file",
                     path.display()
@@ -1679,8 +1715,19 @@ impl KernelCore {
             Ok(meta) => meta,
         };
         let file_id = FileIdentity::from_meta(&meta);
-        let Some(raw) = read_regular_file_nofollow(&path)? else {
-            return Ok((None, HashMap::new()));
+        let raw = match read_regular_file_nofollow(&path) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => {
+                let _ = Self::persist_ledger_marker(layout);
+                return Err(Error::msg(format!(
+                    "consumed ledger {} vanished while loading",
+                    path.display()
+                )));
+            }
+            Err(err) => {
+                let _ = Self::persist_ledger_marker(layout);
+                return Err(err);
+            }
         };
         let cutoff = now_ms().saturating_sub(CONSUMED_LEDGER_TTL_MS);
         let mut map = HashMap::new();
@@ -1690,6 +1737,7 @@ impl KernelCore {
                 continue;
             }
             let rec: ConsumedScopeRecord = serde_json::from_str(trimmed).map_err(|e| {
+                let _ = Self::persist_ledger_marker(layout);
                 Error::json(
                     format!(
                         "parsing consumed ledger {} line {}",
@@ -1703,6 +1751,7 @@ impl KernelCore {
                 map.insert(rec.scope.clone(), rec);
             }
         }
+        Self::persist_ledger_marker(layout)?;
         Ok((Some(file_id), map))
     }
 
@@ -1713,17 +1762,28 @@ impl KernelCore {
         if let Err(err) =
             verify_owned_dir_no_symlink(self.layout.root(), &self.layout.prepared_dir(), false)
         {
-            guard.loaded = false;
-            guard.needs_recovery = true;
+            if guard.needs_recovery || guard.file_id.is_some() {
+                guard.loaded = false;
+                guard.needs_recovery = true;
+            }
             return Err(err);
         }
+        let marker_present = match Self::inspect_ledger_marker(&self.layout) {
+            Ok(present) => present,
+            Err(err) => {
+                guard.loaded = false;
+                guard.needs_recovery = true;
+                return Err(err);
+            }
+        };
         let path = self.layout.consumed_ledger_path();
         let disk_file_id = match fs::symlink_metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // Distinguish a genuinely new instance (`!needs_recovery && file_id.is_none()`)
-                // from an active repair gap after a prior read failure or vanished ledger:
-                // hold affected admissions until a regular `consumed.jsonl` returns and parses (R11-01).
-                if guard.needs_recovery || guard.file_id.is_some() {
+                // Distinguish a genuinely new instance (`!needs_recovery && file_id.is_none() && !marker_present`)
+                // from an active repair gap after a prior initialization or read failure (including
+                // across graceful `cook ctl reload` / kernel restarts): hold affected admissions
+                // until a regular `consumed.jsonl` returns and parses (R11-01/R12-01).
+                if guard.needs_recovery || guard.file_id.is_some() || marker_present {
                     guard.loaded = false;
                     guard.needs_recovery = true;
                     return Err(Error::msg(format!(
@@ -1734,6 +1794,7 @@ impl KernelCore {
                 None
             }
             Err(err) => {
+                let _ = Self::persist_ledger_marker(&self.layout);
                 guard.loaded = false;
                 guard.needs_recovery = true;
                 return Err(Error::io(
@@ -1742,6 +1803,7 @@ impl KernelCore {
                 ));
             }
             Ok(meta) if !meta.file_type().is_file() => {
+                let _ = Self::persist_ledger_marker(&self.layout);
                 guard.loaded = false;
                 guard.needs_recovery = true;
                 return Err(Error::invalid_input(format!(
@@ -1755,15 +1817,24 @@ impl KernelCore {
         if !guard.loaded || identity_changed {
             match Self::load_consumed_ledger(&self.layout) {
                 Ok((loaded_id, disk_entries)) => {
-                    if guard.needs_recovery && loaded_id.is_none() {
+                    if (guard.needs_recovery || marker_present) && loaded_id.is_none() {
                         guard.loaded = false;
+                        guard.needs_recovery = true;
                         return Err(Error::msg(format!(
                             "consumed ledger {} vanished before recovery load completed",
                             path.display()
                         )));
                     }
                     for (scope, rec) in disk_entries {
-                        guard.entries.entry(scope).or_insert(rec);
+                        guard
+                            .entries
+                            .entry(scope)
+                            .and_modify(|existing| {
+                                if rec.ts_ms > existing.ts_ms {
+                                    *existing = rec.clone();
+                                }
+                            })
+                            .or_insert(rec);
                     }
                     guard.file_id = loaded_id;
                     guard.loaded = true;
@@ -1877,6 +1948,7 @@ impl KernelCore {
             guard.file_id = Some(FileIdentity::from_meta(&meta));
         }
         drop(fh);
+        Self::persist_ledger_marker(&self.layout)?;
 
         guard.entries.insert(rec.scope.clone(), rec);
         guard.appends_since_compact = guard.appends_since_compact.saturating_add(1);

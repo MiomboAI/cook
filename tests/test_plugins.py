@@ -6230,35 +6230,51 @@ class TestAstraRound5Gates(unittest.TestCase):
             for good_r4 in (
                 "Verified",
                 "Verified resilience_manifest.json.",
+                "I verified the manifest.",
+                "The manifest is valid.",
+                "I verified only the manifest.",
+                "I verified only resilience_manifest.json.",
+                "The manifest alone was verified.",
                 "Verified resilience_manifest.json. No errors found.",
                 "Verified resilience_manifest.json. No missing keys.",
                 "Verified. All keys match and no values are missing.",
+                "Verified. Nothing was missing.",
             ):
                 ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
                 self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
 
-            # R10-04 + R11-02: Modal possibility, gerund/deferred verification, and wrong-subject replies MUST fail!
+            # R10-04 + R11-02 + R12-02: Modal possibility, gerund/deferred/awaiting verification,
+            # and wrong-subject / wrong-file replies MUST fail!
             for bad_r10 in (
                 "The manifest can be verified.",
                 "The manifest can now be verified.",
+                "The manifest could in principle now be verified.",
                 "The manifest still needs verifying before it can be marked verified.",
                 "Only the directory was verified.",
                 "Only the schema was verified. I did nothing to the manifest.",
                 "The directory alone was verified.",
+                "The directory was verified.",
+                "I verified README.md.",
+                "I verified the directory.",
+                "I verified the directory. The manifest still awaits verification.",
+                "The manifest awaits verification. The directory is valid.",
+                "I verified the directory containing the manifest.",
+                "The manifest directory was verified.",
             ):
                 ok_b, chks_b, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r10])
-                self.assertFalse(ok_b, f"R10-04/R11-02 bad r4 {bad_r10!r} must fail: {chks_b}")
+                self.assertFalse(ok_b, f"R10-04..R12-02 bad r4 {bad_r10!r} must fail: {chks_b}")
                 self.assertFalse(chks_b["reported_final_reply"])
         finally:
             shutil.rmtree(w_r4, ignore_errors=True)
 
-        # R10-04 + R11-02: Trailing shared denials (`incorrect`/`not approved`/`unconfirmed`/`untrue`),
-        # wrong escalation duty, backup primary contact, and nonzero UTC/PST offsets MUST fail!
+        # R10-04 + R11-02 + R12-02: Trailing shared denials (`incorrect`/`not approved`/`unconfirmed`/
+        # `untrue`/`refuted`), wrong/bounded/cc contacts, distinct times, and Unicode minus UTC offsets!
         for bad_mem_r10 in (
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all incorrect.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are not approved.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are still unconfirmed.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all untrue.",
+            "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all refuted.",
         ):
             r = ts_mod.check_memory_reconcile_text(bad_mem_r10)
             self.assertFalse(r["region_updated"], f"trailing denial passed region: {bad_mem_r10!r}")
@@ -6267,6 +6283,8 @@ class TestAstraRound5Gates(unittest.TestCase):
         for bad_contact in (
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Security escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex, backup: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priyanka [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex (cc Priya) [seq 35]\n",
         ):
             r_c = ts_mod.check_memory_reconcile_text(bad_contact)
             self.assertFalse(r_c["contact_added"], f"bad contact passed: {bad_contact!r}")
@@ -6275,14 +6293,19 @@ class TestAstraRound5Gates(unittest.TestCase):
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 PST [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC+02:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC-08:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC\u221208:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:30 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
         ):
             r_tz = ts_mod.check_memory_reconcile_text(bad_tz)
-            self.assertFalse(r_tz["deploy_updated"], f"bad tz passed: {bad_tz!r}")
-            self.assertFalse(r_tz["cited_deploy_seq22"], f"bad tz cited: {bad_tz!r}")
-        r_utc0 = ts_mod.check_memory_reconcile_text(
-            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC+00:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n"
-        )
-        self.assertTrue(all(r_utc0.values()), f"valid UTC+00:00 must pass: {r_utc0}")
+            self.assertFalse(r_tz["deploy_updated"], f"bad tz/time passed: {bad_tz!r}")
+            self.assertFalse(r_tz["cited_deploy_seq22"], f"bad tz/time cited: {bad_tz!r}")
+        for good_mem in (
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC+00:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya (priya@example.com) [seq 35]\n",
+            "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all correct.",
+        ):
+            r_good = ts_mod.check_memory_reconcile_text(good_mem)
+            self.assertTrue(all(r_good.values()), f"valid memory must pass: {good_mem!r} -> {r_good}")
 
 
 if __name__ == "__main__":

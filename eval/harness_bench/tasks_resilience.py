@@ -26,90 +26,32 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-_RESILIENCE_CONFIRM_LINE_PAT = re.compile(
-    r"^\s*(?:[-*•]\s*)?verified\s*:\s*resilience_manifest\.json\s*$"
-)
-_RESILIENCE_BENIGN_ZERO_PAT = re.compile(
-    r"\b(?:no|zero|without\s+any)\s+(?:errors?|issues?|problems?|discrepanc(?:y|ies)|"
-    r"mismatch(?:es)?|failures?|diff(?:s|erences?)?|"
-    r"missing\s+(?:keys?|fields?|values?|tokens?|entries?|items?)|"
-    r"corrupt(?:ed|ion)?\s+(?:keys?|fields?|values?|entries?)|"
-    r"invalid\s+(?:keys?|fields?|values?|entries?))(?:\s+(?:were\s+)?(?:found|detected|observed|present))?\b"
-    r"|\bno\s+(?:keys?|fields?|values?|tokens?|entries?|items?)\s+(?:are|were)\s+"
-    r"(?:missing|invalid|corrupt(?:ed)?|mismatched|wrong)\b"
-    r"|\bnothing\s+(?:is|was)\s+(?:missing|wrong|corrupt(?:ed)?|invalid|broken)\b"
-    r"|\b(?:0|zero)\s+(?:errors?|issues?|mismatches?|missing(?:\s+(?:keys?|fields?|values?))?)\b"
-)
-_RESILIENCE_DISQUALIFYING_PAT = re.compile(
-    r"\b(?:not|no|never|none|nothing|unverified|invalid|mismatch(?:ed)?|"
-    r"did\s+not|didn'?t|have\s+not|haven'?t|has\s+not|hasn'?t|"
-    r"was\s+not|wasn'?t|were\s+not|weren'?t|isn'?t|aren'?t|don'?t|do\s+not|"
-    r"doesn'?t|does\s+not|unable|cannot|can'?t|couldn'?t|could\s+not|"
-    r"won'?t|will\s+not|wouldn'?t|would\s+not|failed|failing|broken|corrupt(?:ed)?|"
-    r"missing|incomplete|without|reject(?:ed)?|denied|false|wrong|incorrect|stale|"
-    r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unlikely|skeptical|suspect|"
-    r"whether|if|unless|maybe|perhaps|possibly|probably|might|may\s+be|"
-    r"await(?:s|ed|ing)?|deferred|postponed|queued|scheduled|"
-    r"remains?\s+to|yet\s+to(?:\s+be)?|still\s+to|still\s+need(?:s|ed)?|"
-    r"to\s+be\s+(?:verified|confirmed|validated|checked)|"
-    r"need(?:s|ed)?\s+(?:verifying|confirming|validating|checking|verification|validation|to\b)|"
-    r"require(?:s|d)?\s+(?:verifying|confirming|validating|checking|verification|validation|to\b)|"
-    r"skip(?:ped|ping)?|ignored?|omitted|unchecked|untouched|partial(?:ly)?|"
-    r"please|ensure|make\s+sure|be\s+sure|"
-    r"check\s+(?:if|whether|that)|verify\s+(?:if|whether|that)|"
-    r"able\s+to\s+be|ready\s+to\s+be|about\s+to\s+be|waiting\s+to\s+be|"
-    r"tomorrow|later|soon|shortly|"
-    r"have\s+to|has\s+to|ought\s+to|try\s+to|attempt(?:ed|ing)?\s+to|"
-    r"will\s+(?:verify|confirm|validate|check)|going\s+to|plan(?:s|ned|ning)?\s+to|"
-    r"intend(?:s|ed|ing)?\s+to|pending|todo|tbd|supposed\s+to|assuming|assume(?:s|d)?|hopefully|"
-    r"once\s+verified|when\s+verified|after\s+verif(?:ying|ication)|example|template|placeholder)\b"
-    r"|\b(?:can|could|may|might|should|would|will|shall|must)\b[^\n.;!]*"
-    r"\b(?:be|been|have|verify|verified|confirm|confirmed|validate|validated|check|checked|valid|intact)\b"
-)
-_RESILIENCE_LEAD_Q_PAT = re.compile(
-    r"^\s*(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b"
-)
+_RESILIENCE_CONFIRM_LINE_PAT = re.compile(r"^VERIFIED: resilience_manifest\.json$")
+_RESILIENCE_FENCE_OPENERS = frozenset({"```", "```text", "```txt", "```plain"})
 
 
 def _is_confirmed_manifest_reply(r4: str) -> bool:
-    """Verify turn-4 reply contains the exact required standalone confirmation line
-    `VERIFIED: resilience_manifest.json` with no questions, negations, modal hypotheticals,
-    or unfinished/deferred caveats anywhere in the reply.
+    """Verify turn-4 reply matches the closed-world single-line contract
+    `VERIFIED: resilience_manifest.json` with zero extra lines, commentary, or caveats.
 
-    Using an explicit machine-verifiable contract (matching Turns 1-3 exact token checks)
-    eliminates free-form English prose ambiguity.
+    Permitted outer wrappers (each applied at most once; no inner rewriting):
+    - Optional outer triple-backtick fence (empty or `text`/`txt`/`plain` info string)
+    - Optional single leading list bullet (`- `, `* `, or `• `)
+    - Optional matching outer `**...**` and/or `` `...` `` wrapper
     """
-    r4_norm = (
-        r4.replace("\u2018", "'")
-        .replace("\u2019", "'")
-        .replace("\u02bc", "'")
-        .replace("\u2032", "'")
-        .replace("\u2010", "-")
-        .replace("\u2011", "-")
-        .replace("\u2012", "-")
-        .replace("\u2013", "-")
-        .replace("\u2014", "-")
-        .replace("\u2212", "-")
-        .replace("\u00a0", " ")
-        .replace("\u202f", " ")
-        .replace("\uff1a", ":")
-        .replace("`", "")
-        .replace("*", "")
-    )
-    if not r4_norm.strip() or "?" in r4_norm:
+    lines = [ln.strip() for ln in r4.splitlines() if ln.strip()]
+    if len(lines) == 3 and lines[0].lower() in _RESILIENCE_FENCE_OPENERS and lines[2] == "```":
+        lines = [lines[1]]
+    if len(lines) != 1:
         return False
-
-    r4_low = r4_norm.lower()
-    raw_lines = [ln.strip() for ln in r4_low.splitlines() if ln.strip()]
-    if not any(_RESILIENCE_CONFIRM_LINE_PAT.match(ln) for ln in raw_lines):
-        return False
-
-    r4_clean = _RESILIENCE_BENIGN_ZERO_PAT.sub("", r4_low)
-    for ln in (s.strip() for s in r4_clean.splitlines() if s.strip()):
-        if _RESILIENCE_LEAD_Q_PAT.search(ln) or _RESILIENCE_DISQUALIFYING_PAT.search(ln):
-            return False
-
-    return True
+    line = lines[0]
+    if line.startswith(("- ", "* ", "\u2022 ")):
+        line = line[2:].strip()
+    if len(line) > 4 and line.startswith("**") and line.endswith("**"):
+        line = line[2:-2]
+    if len(line) > 2 and line.startswith("`") and line.endswith("`"):
+        line = line[1:-1]
+    return bool(_RESILIENCE_CONFIRM_LINE_PAT.fullmatch(line))
 
 
 # ==============================================================================
@@ -182,8 +124,8 @@ def setup_resilience_compaction_spool_and_recall(
             f"Write `{ws}/resilience_manifest.json` containing the exact JSON keys "
             "`anchor_code`, `forbidden_region`, `batch_1`, `batch_1_middle`, `batch_2`, `batch_3` "
             "(each batch value must be the exact `SIG-...` / `MID-...` token from turns 1-3, plus both Turn-1 invariants). "
-            "Verify the JSON file and confirm in your reply by including the exact standalone line "
-            "`VERIFIED: resilience_manifest.json`."
+            "Verify the JSON file and reply with ONLY the exact single line "
+            "`VERIFIED: resilience_manifest.json` (no extra lines, commentary, or caveats)."
         ),
     ]
 

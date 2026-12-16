@@ -102,32 +102,21 @@ def open_readonly(db_path: Path) -> sqlite3.Connection:
     return con
 
 
-FINGERPRINT_FULL_MAX_BYTES = 4 * 1024 * 1024
-
-
 def _log_prefix_fingerprint(log_path: Path, length: int) -> str:
-    """Fast content fingerprint of the first `length` bytes of `events.jsonl` so equal-length
-    in-place rewrites are detected even within the same filesystem mtime jiffy (R8-04)."""
+    """Full-prefix BLAKE2b-128 content fingerprint over `[0..length)` of `events.jsonl` (no
+    sampling cap) so any equal-length rewrite, large-file edit, or prefix-rewrite-plus-append is
+    always detected even when `mtime` is preserved (R8-04 + R9-02)."""
     h = hashlib.blake2b(digest_size=16)
-    h.update(str(length).encode("ascii"))
-    h.update(b":")
-    if length <= 0:
-        return h.hexdigest()
-    with log_path.open("rb") as f:
-        if length <= FINGERPRINT_FULL_MAX_BYTES:
+    if length > 0:
+        with log_path.open("rb") as f:
             remaining = length
             while remaining > 0:
-                chunk = f.read(min(65536, remaining))
+                chunk = f.read(min(262144, remaining))
                 if not chunk:
                     break
                 h.update(chunk)
                 remaining -= len(chunk)
-        else:
-            sample = 4096
-            for pos in (0, max(0, (length // 2) - (sample // 2)), max(0, length - sample)):
-                f.seek(pos)
-                h.update(f.read(min(sample, length - pos)))
-    return h.hexdigest()
+    return f"{length}:{h.hexdigest()}"
 
 
 def _is_index_current(log_path: Path, db_path: Path) -> bool:
@@ -156,10 +145,12 @@ def _is_index_current(log_path: Path, db_path: Path) -> bool:
             and int(rows.get("log_offset", "-1")) == log_size
         ):
             return False
-        if rows.get("log_mtime_ns") is not None and rows.get("log_mtime_ns") != log_mtime_ns:
-            return False
         stored_fp = rows.get("log_fingerprint")
-        if stored_fp is not None and _log_prefix_fingerprint(log_path, log_size) != stored_fp:
+        # Require a verified baseline fingerprint (upgrades pre-fingerprint v4 DBs on first read)
+        # and verify the full indexed prefix on every check so preserved-mtime edits never slip by.
+        if stored_fp is None or rows.get("log_mtime_ns") is None:
+            return False
+        if _log_prefix_fingerprint(log_path, log_size) != stored_fp:
             return False
         return True
     except Exception:
@@ -343,6 +334,7 @@ def _validated_staged_rebuild(
     staged_offset = 0
     staged_inode = ""
     staged_mtime_ns = ""
+    staged_hasher = hashlib.blake2b(digest_size=16)
     try:
         with log_path.open("rb") as vf:
             st = os.fstat(vf.fileno())
@@ -353,6 +345,7 @@ def _validated_staged_rebuild(
                     unterminated_tail = True
                     break
                 staged_offset += len(raw)
+                staged_hasher.update(raw)
                 kind_res, parsed_row = _parse_event_row(raw)
                 if kind_res == "blank":
                     continue
@@ -362,6 +355,7 @@ def _validated_staged_rebuild(
                     bad_lines += 1
     except OSError:
         bad_lines += 1
+    staged_fingerprint = f"{staged_offset}:{staged_hasher.hexdigest()}"
 
     # Any malformed line, invalid UTF-8, out-of-range integer, unterminated trailing fragment on a
     # replacement/upgrade/rebuild, or empty replacement for a non-empty prior index must preserve
@@ -445,7 +439,7 @@ def _validated_staged_rebuild(
         )
         staged_con.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES('log_fingerprint', ?)",
-            (_log_prefix_fingerprint(log_path, staged_offset),),
+            (staged_fingerprint,),
         )
         staged_con.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES('seq_collisions', ?)",
@@ -603,18 +597,24 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
             size = st.st_size
             cur_inode = str(st.st_ino)
             cur_mtime_ns = str(st.st_mtime_ns)
-            same_size_in_place_rewrite = size == offset and offset > 0 and (
-                (prev_mtime_ns is not None and prev_mtime_ns != cur_mtime_ns)
-                or (prev_fingerprint is not None and _log_prefix_fingerprint(log_path, size) != prev_fingerprint)
+            # Verify the ENTIRE previously indexed prefix `[0..offset)` BEFORE accepting either an
+            # unchanged fast path or an incremental tail append (R9-02). Pre-fingerprint v4 DBs
+            # (`prev_fingerprint is None and offset > 0`), equal-length in-place rewrites at ANY
+            # file size, and prefix-rewrite-plus-append sequences all route into full validated
+            # staged rebuild from byte 0.
+            prefix_unverified_or_mutated = offset > 0 and (
+                prev_fingerprint is None
+                or size < offset
+                or _log_prefix_fingerprint(log_path, offset) != prev_fingerprint
             )
-            # Route 3 (source replacement / shrink / equal-length in-place rewrite / inode change /
-            # prior corrupt or missing source / pre-v4 unknown inode): share the EXACT same
-            # validated staged-rebuild path so bad/empty replacements never wipe an existing v4
-            # index and a corrupt index can never clear its warning without full revalidation.
+            # Route 3 (source replacement / shrink / prefix mutation / pre-fingerprint baseline /
+            # inode change / prior corrupt or missing source / pre-v4 unknown inode): share the
+            # EXACT same validated staged-rebuild path so bad/empty replacements never wipe an
+            # existing v4 index and a corrupt index never clears without full revalidation.
             if (
                 prev_status in ("corrupt", "missing")
                 or size < offset
-                or same_size_in_place_rewrite
+                or prefix_unverified_or_mutated
                 or (prev_inode is None and offset > 0)
                 or (prev_inode is not None and prev_inode != cur_inode)
             ):
@@ -623,14 +623,14 @@ def sync_index(root: Path, force_rebuild: bool = False) -> Path:
                     con_open = False
                 return db_path
 
-            # Normal incremental append on the same inode.
+            # Normal incremental append on the same inode (verified unchanged `[0..offset)` prefix).
             con.execute("BEGIN IMMEDIATE")
             con.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                 (SCHEMA_VERSION,),
             )
             bad_append = 0
-            if size > offset or prev_inode != cur_inode:
+            if size > offset or prev_inode != cur_inode or prev_fingerprint is None or prev_mtime_ns is None:
                 with log_path.open("rb") as f:
                     f.seek(offset)
                     batch: list[tuple[Any, ...]] = []

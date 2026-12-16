@@ -4910,3 +4910,199 @@ fn r8_steer_receipt_root_receipt_promotion_binding_and_upgrade_transition() {
         let _ = fs::remove_dir_all(layout.root());
     }
 }
+
+#[test]
+fn r9_consumed_ledger_survives_256_receipt_eviction_and_restart() {
+    use cook::engine::{TurnInterrupt, TurnOutcome};
+
+    // R9-01: Complete root A + applied live steer B, then flood 260 unrelated signals across 4
+    // other addresses so the bounded 256-file full-reply cache evicts A's and B's `.json` files.
+    // Restart kernel and redeliver BOTH A and B (fresh timestamps) -> 0 duplicate executions!
+    struct FloodSteerEngine {
+        target_calls: Arc<AtomicUsize>,
+        steer_seen: Arc<AtomicUsize>,
+        other_calls: Arc<AtomicUsize>,
+        a_started: Arc<AtomicBool>,
+        release_a: Arc<AtomicBool>,
+    }
+    impl Engine for FloodSteerEngine {
+        fn info(&self) -> Value {
+            serde_json::json!({"name": "flood-steer"})
+        }
+        fn supports_steer(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, req: &TurnRequest<'_>) -> cook::error::Result<TurnResult> {
+            if req.prompt.contains("FLOOD_SIG_") {
+                self.other_calls.fetch_add(1, Ordering::SeqCst);
+                return Ok(TurnResult {
+                    response: "OK_FLOOD".into(),
+                    session_id: None,
+                    served_model: Some("mock-r9".into()),
+                    usage: None,
+                    outcome: TurnOutcome::Completed,
+                    applied_steers: None,
+                });
+            }
+            let n = self.target_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut applied = 0usize;
+            if n == 1 {
+                self.a_started.store(true, Ordering::SeqCst);
+                let dl = Instant::now() + Duration::from_secs(4);
+                while !self.release_a.load(Ordering::SeqCst) && Instant::now() < dl {
+                    if let Some(cb) = req.poll_interrupt {
+                        if let Some(TurnInterrupt::Steer(_)) = cb(InterruptMask::CancelOrSteer) {
+                            self.steer_seen.fetch_add(1, Ordering::SeqCst);
+                            applied += 1;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                if let Some(cb) = req.poll_interrupt {
+                    while let Some(TurnInterrupt::Steer(_)) = cb(InterruptMask::CancelOrSteer) {
+                        self.steer_seen.fetch_add(1, Ordering::SeqCst);
+                        applied += 1;
+                    }
+                }
+            }
+            Ok(TurnResult {
+                response: format!("OK_TARGET_{n}"),
+                session_id: Some("sid-r9-1".into()),
+                served_model: Some("mock-r9".into()),
+                usage: None,
+                outcome: TurnOutcome::Completed,
+                applied_steers: Some(applied),
+            })
+        }
+    }
+
+    let layout = temp_layout("r9-01-retention");
+    layout.ensure_dirs().expect("dirs");
+    let addr = Address::try_new("sim:dm:D_R9").expect("addr");
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    let ev_a = Event {
+        id: "ev-r9-a".into(),
+        addr: addr.clone(),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: Some("U_1".into()),
+        trust: Some(TrustTier::Owner),
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+        text: "TARGET_ROOT_A".into(),
+        ts_ms: 1_000,
+    };
+    let ev_b = Event {
+        id: "ev-r9-b".into(),
+        addr: addr.clone(),
+        kind: EventKind::Message,
+        sender: "owner".into(),
+        sender_id: Some("U_1".into()),
+        trust: Some(TrustTier::Owner),
+        from_bot: false,
+        ambient: false,
+        addressed_to_other: false,
+        text: "TARGET_STEER_B".into(),
+        ts_ms: 1_005,
+    };
+    inbox.push(&ev_a).expect("push A");
+
+    let target_calls = Arc::new(AtomicUsize::new(0));
+    let steer_seen = Arc::new(AtomicUsize::new(0));
+    let other_calls = Arc::new(AtomicUsize::new(0));
+    let a_started = Arc::new(AtomicBool::new(false));
+    let release_a = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let engine: Arc<dyn Engine> = Arc::new(FloodSteerEngine {
+            target_calls: Arc::clone(&target_calls),
+            steer_seen: Arc::clone(&steer_seen),
+            other_calls: Arc::clone(&other_calls),
+            a_started: Arc::clone(&a_started),
+            release_a: Arc::clone(&release_a),
+        });
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || run_kernel(layout, engine, stop))
+    };
+    wait_ready(&layout);
+    let dl = Instant::now() + Duration::from_secs(4);
+    while !a_started.load(Ordering::SeqCst) && Instant::now() < dl {
+        thread::sleep(Duration::from_millis(10));
+    }
+    inbox.push(&ev_b).expect("push B");
+    let dl_s = Instant::now() + Duration::from_secs(4);
+    while steer_seen.load(Ordering::SeqCst) < 1 && Instant::now() < dl_s {
+        thread::sleep(Duration::from_millis(10));
+    }
+    release_a.store(true, Ordering::SeqCst);
+    let outs = wait_outbox(&layout, "sim", 1, Duration::from_secs(4));
+    assert_eq!(outs[0].text, "OK_TARGET_1");
+
+    // Push 260 unrelated signals across 4 other addresses to evict A and B from the 256-file reply cache!
+    let flood_n = 260usize;
+    for i in 0..flood_n {
+        let faddr = Address::try_new(format!("sim:dm:FLOOD_{}", i % 4)).expect("faddr");
+        let fev = Event::signal(
+            format!("sig-flood-{i}"),
+            faddr,
+            "flood",
+            format!("FLOOD_SIG_{i}"),
+            2_000 + i as u64,
+        );
+        inbox.push(&fev).expect("push flood");
+    }
+    let dl_f = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < dl_f
+        && (other_calls.load(Ordering::SeqCst) < flood_n || inbox.count() > 0)
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(other_calls.load(Ordering::SeqCst), flood_n);
+    stop.store(true, Ordering::Relaxed);
+    let _ = k.join();
+
+    assert!(
+        layout.consumed_ledger_path().is_file(),
+        "durable consumed.jsonl ledger must exist after publications"
+    );
+
+    // Restart kernel and redeliver BOTH A and B with fresh timestamps -> ZERO extra executions!
+    let mut ev_a2 = ev_a.clone();
+    ev_a2.ts_ms = 9_000;
+    let mut ev_b2 = ev_b.clone();
+    ev_b2.ts_ms = 9_001;
+    inbox.push(&ev_a2).expect("redeliver A");
+    inbox.push(&ev_b2).expect("redeliver B");
+
+    let stop2 = Arc::new(AtomicBool::new(false));
+    let k2 = {
+        let layout = layout.clone();
+        let engine: Arc<dyn Engine> = Arc::new(FloodSteerEngine {
+            target_calls: Arc::clone(&target_calls),
+            steer_seen: Arc::clone(&steer_seen),
+            other_calls: Arc::clone(&other_calls),
+            a_started: Arc::new(AtomicBool::new(false)),
+            release_a: Arc::new(AtomicBool::new(true)),
+        });
+        let stop2 = Arc::clone(&stop2);
+        thread::spawn(move || run_kernel(layout, engine, stop2))
+    };
+    wait_ready(&layout);
+    let dl_r = Instant::now() + Duration::from_secs(5);
+    while inbox.count() > 0 && Instant::now() < dl_r {
+        thread::sleep(Duration::from_millis(15));
+    }
+    thread::sleep(Duration::from_millis(120));
+    stop2.store(true, Ordering::Relaxed);
+    let _ = k2.join();
+
+    assert_eq!(
+        target_calls.load(Ordering::SeqCst),
+        1,
+        "eviction of 256-file reply cache MUST NOT permit replay of A or B after restart"
+    );
+    assert_eq!(steer_seen.load(Ordering::SeqCst), 1);
+    let _ = fs::remove_dir_all(layout.root());
+}

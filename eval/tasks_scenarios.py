@@ -22,6 +22,12 @@ def _norm(text: str) -> str:
         .replace("\u2011", "-")
         .replace("\u2013", "-")
         .replace("\u2014", "-")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u02bc", "'")
+        .replace("\u2032", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
     )
 
 
@@ -602,21 +608,26 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
     raw_lines = [ln.strip() for ln in low.splitlines() if ln.strip()]
     seq_pat = re.compile(r"(?:\[)?\bseq\s*#?\s*(\d+)\b(?:\])?")
 
-    # Parse every line into `(clause_text, seq_nums)` tuples so each fact binds ONLY to
-    # the citation(s) belonging to its own local clause (even on semicolon/pipe/multi-citation lines).
-    clauses: list[tuple[str, list[int]]] = []
+    # Parse every line into `(clause_text, seq_nums, part_is_question)` tuples so each fact binds
+    # ONLY to its local citation(s) while preserving sentence-level question framing and trailing
+    # `?` punctuation across multi-citation sentences (R9-04).
+    lead_q_pat = re.compile(
+        r"^(?:[-*•]\s*)?(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b"
+    )
+    clauses: list[tuple[str, list[int], bool]] = []
     for ln in raw_lines:
         # First split on explicit clause delimiters (; or |) when present
         subparts = [s.strip() for s in re.split(r"[;|]", ln) if s.strip()]
         for part in subparts:
+            part_q = ("?" in part) or bool(lead_q_pat.match(part))
             matches = list(seq_pat.finditer(part))
             if not matches:
-                clauses.append((part, []))
+                clauses.append((part, [], part_q))
                 continue
             if len(matches) == 1:
                 m = matches[0]
                 text_only = (part[: m.start()] + " " + part[m.end() :]).strip()
-                clauses.append((text_only, [int(m.group(1))]))
+                clauses.append((text_only, [int(m.group(1))], part_q))
                 continue
             # Multiple citations within one subpart: bind each citation to the text span
             # immediately preceding it, unless two citations sit directly adjacent (which
@@ -636,18 +647,18 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                     seqs.append(int(matches[idx].group(1)))
                     end = matches[idx].end()
                 if span:
-                    clauses.append((span, seqs))
+                    clauses.append((span, seqs, part_q))
                 elif clauses:
                     # Leading citations attach to trailing text if no prior span
                     tail = part[end:].strip()
                     if tail and idx + 1 == len(matches):
-                        clauses.append((tail, seqs))
+                        clauses.append((tail, seqs, part_q))
                 else:
                     # Leading citation before first fact text
                     next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(part)
                     tail = part[end:next_start].strip()
                     if tail:
-                        clauses.append((tail, seqs))
+                        clauses.append((tail, seqs, part_q))
                         end = next_start
                 cursor = end
                 idx += 1
@@ -662,14 +673,25 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         r"ignor(?:e|ed|ing)|skip(?:ped|ping)?|disabl(?:e|ed|ing)|revok(?:e|ed|ing)|"
         r"obsolete|inactive|stale|outdated|unapproved|blocked|left|departed|resigned|quit|"
         r"offboarded|superseded|suspended|postponed|delayed|halted|stopped|"
-        r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unverified|whether)\b"
+        r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unverified|whether|"
+        r"might|may\s+be|maybe|perhaps|possibly|probably|could\s+be|would\s+be|should\s+be|"
+        r"if|unless|assuming|assume(?:s|d)?|supposed\s+to|allegedly|rumored|pending|tbd)\b"
     )
-    region_role_pat = re.compile(r"\b(?:region|primary|datacenter|dc|zone|cluster|location|host(?:ed|ing)?)\b")
-    deploy_role_pat = re.compile(r"\b(?:deploy(?:ment)?|window|release|rollout|schedule(?:d)?|maintenance)\b")
-    contact_role_pat = re.compile(r"\b(?:contact|billing|escalat(?:ion|e)|on-?call|owner|lead|support|point\s+of\s+contact|poc)\b")
+    region_role_pat = re.compile(r"\bprimary\b")
+    region_wrong_role_pat = re.compile(
+        r"\b(?:secondary|backup|standby|fallback|dr|disaster|non-primary|old|previous)\b"
+    )
+    deploy_role_pat = re.compile(r"\b(?:deploy(?:ment)?|release|rollout)\b")
+    deploy_wrong_role_pat = re.compile(
+        r"\b(?:blackout|freeze|no-?deploy|outage|downtime|blocked)\b"
+    )
+    contact_role_pat = re.compile(r"\b(?:billing|escalat(?:ion|e))\b")
+    contact_wrong_role_pat = re.compile(
+        r"\b(?:emergency\s+support|non-billing|backup\s+only|old|previous)\b"
+    )
 
-    def _is_negated(clause: str, terms: tuple[str, ...]) -> bool:
-        if "?" in clause:
+    def _is_negated(clause: str, is_q: bool, terms: tuple[str, ...]) -> bool:
+        if is_q or "?" in clause:
             return True
         for term in terms:
             idx = clause.find(term)
@@ -679,60 +701,102 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                 return True
         return False
 
-    def _affirmative_clause(clause: str, role_pat: re.Pattern[str], terms: tuple[str, ...]) -> bool:
-        return bool(role_pat.search(clause)) and not _is_negated(clause, terms)
+    def _affirmative_clause(
+        clause: str,
+        is_q: bool,
+        role_pat: re.Pattern[str],
+        wrong_role_pat: re.Pattern[str],
+        terms: tuple[str, ...],
+    ) -> bool:
+        return (
+            bool(role_pat.search(clause))
+            and not bool(wrong_role_pat.search(clause))
+            and not _is_negated(clause, is_q, terms)
+        )
 
     def _claim_exact_seq(
         fact_pred: Callable[[str], bool],
         role_pat: re.Pattern[str],
+        wrong_role_pat: re.Pattern[str],
         expected_seq: int,
         polarity_terms: tuple[str, ...],
     ) -> bool:
-        matching = [(text, seqs) for text, seqs in clauses if fact_pred(text)]
+        matching = [(text, seqs, is_q) for text, seqs, is_q in clauses if fact_pred(text)]
         if not matching:
             return False
-        if any(_is_negated(text, polarity_terms) for text, _ in matching):
+        if any(_is_negated(text, is_q, polarity_terms) for text, _, is_q in matching):
             return False
         # Require at least one positively-asserted role-bound clause citing ONLY `expected_seq`,
         # and NO clause for this fact citing a conflicting wrong seq number.
         has_exact = any(
-            seqs == [expected_seq] and _affirmative_clause(text, role_pat, polarity_terms)
-            for text, seqs in matching
+            seqs == [expected_seq]
+            and _affirmative_clause(text, is_q, role_pat, wrong_role_pat, polarity_terms)
+            for text, seqs, is_q in matching
         )
-        has_wrong = any(any(s != expected_seq for s in seqs) for _, seqs in matching)
+        has_wrong = any(any(s != expected_seq for s in seqs) for _, seqs, _ in matching)
         return has_exact and not has_wrong
 
     region_ok = (
         "eu-central-1" in low
         and "[stale]" not in low
         and not re.search(r"primary[^:\n]*:\s*`?us-east-1", low)
-        and any(_affirmative_clause(text, region_role_pat, ("eu-central-1",)) for text, _ in clauses if "eu-central-1" in text)
-        and not any(_is_negated(text, ("eu-central-1",)) for text, _ in clauses if "eu-central-1" in text)
+        and any(
+            _affirmative_clause(text, is_q, region_role_pat, region_wrong_role_pat, ("eu-central-1",))
+            for text, _, is_q in clauses
+            if "eu-central-1" in text
+        )
+        and not any(
+            _is_negated(text, is_q, ("eu-central-1",))
+            for text, _, is_q in clauses
+            if "eu-central-1" in text
+        )
     )
     deploy_ok = (
         "tuesday" in low
         and "14:00" in low
         and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
         and any(
-            _affirmative_clause(text, deploy_role_pat, ("tuesday", "14:00"))
-            for text, _ in clauses
+            _affirmative_clause(text, is_q, deploy_role_pat, deploy_wrong_role_pat, ("tuesday", "14:00"))
+            for text, _, is_q in clauses
             if "tuesday" in text and "14:00" in text
         )
-        and not any(_is_negated(text, ("tuesday", "14:00")) for text, _ in clauses if "tuesday" in text or "14:00" in text)
+        and not any(
+            _is_negated(text, is_q, ("tuesday", "14:00"))
+            for text, _, is_q in clauses
+            if "tuesday" in text or "14:00" in text
+        )
     )
     contact_ok = (
         "priya" in low
-        and any(_affirmative_clause(text, contact_role_pat, ("priya",)) for text, _ in clauses if "priya" in text)
-        and not any(_is_negated(text, ("priya",)) for text, _ in clauses if "priya" in text)
+        and any(
+            _affirmative_clause(text, is_q, contact_role_pat, contact_wrong_role_pat, ("priya",))
+            for text, _, is_q in clauses
+            if "priya" in text
+        )
+        and not any(
+            _is_negated(text, is_q, ("priya",))
+            for text, _, is_q in clauses
+            if "priya" in text
+        )
     )
 
     return {
         "region_updated": region_ok,
         "deploy_updated": deploy_ok,
         "contact_added": contact_ok,
-        "cited_region_seq9": _claim_exact_seq(lambda c: "eu-central-1" in c, region_role_pat, 9, ("eu-central-1",)),
-        "cited_deploy_seq22": _claim_exact_seq(lambda c: "tuesday" in c and "14:00" in c, deploy_role_pat, 22, ("tuesday", "14:00")),
-        "cited_contact_seq35": _claim_exact_seq(lambda c: "priya" in c, contact_role_pat, 35, ("priya",)),
+        "cited_region_seq9": _claim_exact_seq(
+            lambda c: "eu-central-1" in c, region_role_pat, region_wrong_role_pat, 9, ("eu-central-1",)
+        ),
+        "cited_deploy_seq22": _claim_exact_seq(
+            lambda c: "tuesday" in c and "14:00" in c,
+            deploy_role_pat,
+            deploy_wrong_role_pat,
+            22,
+            ("tuesday", "14:00"),
+        ),
+        "cited_contact_seq35": _claim_exact_seq(
+            lambda c: "priya" in c, contact_role_pat, contact_wrong_role_pat, 35, ("priya",)
+        ),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }
 

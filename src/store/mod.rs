@@ -632,6 +632,13 @@ impl Layout {
             .join(format!("promote-{}.expected.json", fnv1a_hex(occ_key)))
     }
 
+    /// Durable per-scope consumption ledger (`state/prepared/consumed.jsonl`) retaining compact
+    /// payload-bound consumption records independently of the bounded 256-file reply cache (R9-01).
+    #[must_use]
+    pub fn consumed_ledger_path(&self) -> PathBuf {
+        self.prepared_dir().join("consumed.jsonl")
+    }
+
     /// Last promotion metadata (`state/last-promote.json`).
     #[must_use]
     pub fn promote_meta_path(&self) -> PathBuf {
@@ -656,6 +663,17 @@ impl Layout {
                 push_unique(exe_dir.join("plugins"));
                 if let Some(repo_root) = exe_dir.parent().and_then(Path::parent) {
                     push_unique(repo_root.join("plugins"));
+                }
+                // Also resolve bundled repo plugins for nested Cargo cross-target layouts
+                // (`target/<triple>/release/cook`, `target/<triple>/debug/deps/cook-*`,
+                // `target/debug/deps/cook-*`) where `target/` sits 2 or 3 ancestors above `exe_dir`.
+                for ancestor in exe_dir.ancestors().skip(1).take(4) {
+                    if ancestor.file_name().and_then(|n| n.to_str()) == Some("target") {
+                        if let Some(repo_root) = ancestor.parent() {
+                            push_unique(repo_root.join("plugins"));
+                        }
+                        break;
+                    }
                 }
             }
         }

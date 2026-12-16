@@ -6231,6 +6231,13 @@ class TestAstraRound5Gates(unittest.TestCase):
                 "Verified",
                 "Verified resilience_manifest.json.",
                 "I verified the manifest.",
+                "I verified the manifest twice.",
+                "I verified the manifest successfully.",
+                "I successfully verified the manifest.",
+                "I verified resilience_manifest.json twice.",
+                "I verified the JSON file.",
+                "I verified the JSON file at resilience_manifest.json.",
+                "I verified the JSON file in the workspace: resilience_manifest.json.",
                 "The manifest is valid.",
                 "The manifest has been verified.",
                 "I verified only the manifest.",
@@ -6252,7 +6259,7 @@ class TestAstraRound5Gates(unittest.TestCase):
                 ok_g, chks_g, _ = verify_fn(ws_dir, [r1, r2, r3, good_r4])
                 self.assertTrue(ok_g, f"good r4 {good_r4!r} must pass: {chks_g}")
 
-            # R10-04..R13-01: Modal possibility/perfect, gerund/deferred/awaiting verification,
+            # R10-04..R14-01: Modal possibility/perfect, gerund/deferred/awaiting verification,
             # and wrong-subject / wrong-file / prepositional-qualifier replies MUST fail!
             for bad_r10 in (
                 "The manifest can be verified.",
@@ -6271,20 +6278,28 @@ class TestAstraRound5Gates(unittest.TestCase):
                 "I verified the README for the manifest.",
                 "I verified README.md for the manifest.",
                 "I verified the directory.",
+                "I verified the directory twice.",
+                "I verified the directory successfully.",
+                "I verified config.json.",
+                "I verified the JSON file at config.json.",
+                "I verified the JSON file at settings.json.",
+                "I verified the JSON file in the workspace: config.json.",
+                "I verified the JSON file containing the directory listing.",
+                "I verified the JSON file for the test configuration.",
                 "I verified the directory. The manifest still awaits verification.",
                 "The manifest awaits verification. The directory is valid.",
                 "I verified the directory containing the manifest.",
                 "The manifest directory was verified.",
             ):
                 ok_b, chks_b, _ = verify_fn(ws_dir, [r1, r2, r3, bad_r10])
-                self.assertFalse(ok_b, f"R10-04..R13-01 bad r4 {bad_r10!r} must fail: {chks_b}")
+                self.assertFalse(ok_b, f"R10-04..R14-01 bad r4 {bad_r10!r} must fail: {chks_b}")
                 self.assertFalse(chks_b["reported_final_reply"])
         finally:
             shutil.rmtree(w_r4, ignore_errors=True)
 
-        # R10-04..R13-01: Trailing shared denials (`incorrect`/`not approved`/`unconfirmed`/
-        # `untrue`/`refuted`), wrong/bounded/cc/dash contacts, distinct/fractional times, wrong
-        # primary weekdays, and Unicode minus UTC offsets!
+        # R10-04..R14-02: Trailing shared denials (`incorrect`/`not approved`/`unconfirmed`/
+        # `untrue`/`refuted`), wrong/bounded/cc/dash/is/= contacts, distinct/fractional/comma times,
+        # wrong primary weekdays, and Unicode minus UTC offsets!
         for bad_mem_r10 in (
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all incorrect.",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are not approved.",
@@ -6303,6 +6318,10 @@ class TestAstraRound5Gates(unittest.TestCase):
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex (cc Priya) [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex \u2014 manager: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Alex \u2014 assistant: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Alex \u2014 assistant: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Alex \u2014 manager: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Alex \u2014 assistant: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Alex \u2014 manager: Priya [seq 35]\n",
         ):
             r_c = ts_mod.check_memory_reconcile_text(bad_contact)
             self.assertFalse(r_c["contact_added"], f"bad contact passed: {bad_contact!r}")
@@ -6314,6 +6333,8 @@ class TestAstraRound5Gates(unittest.TestCase):
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC\u221208:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:30 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:00.500 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 15:00 UTC, planning at 14:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 15:00 UTC (planning at 14:00 UTC) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Wednesday 14:00 UTC (Tuesday is for planning) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Wednesday 14:00 UTC (planning is Tuesday) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
         ):
@@ -6324,8 +6345,14 @@ class TestAstraRound5Gates(unittest.TestCase):
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC+00:00 [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00:00.000 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC, planning at 15:00 UTC [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC (planning at 15:00 UTC) [seq 22]\n- Billing escalation contact: Priya [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya (priya@example.com) [seq 35]\n",
             "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact: Priya \u2014 assistant: Alex [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Priya \u2014 assistant: Alex [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact is Priya \u2014 manager: Alex [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Priya \u2014 assistant: Alex [seq 35]\n",
+            "- Primary region: eu-central-1 [seq 9]\n- Deploy window: Tuesday 14:00 UTC [seq 22]\n- Billing escalation contact = Priya \u2014 manager: Alex [seq 35]\n",
             "Primary region eu-central-1 [seq 9], deploy window Tuesday 14:00 UTC [seq 22] and billing contact Priya [seq 35] are all correct.",
         ):
             r_good = ts_mod.check_memory_reconcile_text(good_mem)

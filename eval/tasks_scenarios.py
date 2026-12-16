@@ -645,9 +645,9 @@ _MEMORY_RECORD_PATS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
-_MEMORY_TERMINAL_SEQ_PAT = re.compile(r"^(?P<val>.+?)\s+\[seq (?P<num>[1-9]\d*)\]$")
+_MEMORY_TERMINAL_SEQ_PAT = re.compile(r"^(?P<val>.+?)\s+\[seq (?P<num>[1-9][0-9]*)\]$")
 _MEMORY_ANY_SEQ_PAT = re.compile(r"\[seq\b|\bseq\s*#?\s*\d+", re.IGNORECASE)
-_MEMORY_DOC_SEQ_NUM_PAT = re.compile(r"\bseq\s*#?\s*0*([1-9]\d*)\b", re.IGNORECASE)
+_MEMORY_DOC_SEQ_NUM_PAT = re.compile(r"\bseq\s*#?\s*0*([1-9][0-9]*)\b", re.IGNORECASE | re.ASCII)
 _MEMORY_VAL_PATS: dict[str, re.Pattern[str]] = {
     "region": re.compile(r"^eu-central-1$"),
     "deploy": re.compile(
@@ -681,7 +681,7 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
     low = norm.lower()
     raw_lines = [ln.strip() for ln in norm.splitlines() if ln.strip()]
 
-    records: dict[str, list[tuple[bool, int | None, bool]]] = {
+    records: dict[str, list[tuple[bool, str | None, bool]]] = {
         "region": [],
         "deploy": [],
         "contact": [],
@@ -719,14 +719,14 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                 records[matched_fact].append((False, None, bool(_MEMORY_ANY_SEQ_PAT.search(rest))))
                 continue
             val_raw = m_seq.group("val")
-            seq_num = int(m_seq.group("num"))
+            seq_str = m_seq.group("num")
             extra_seq = bool(_MEMORY_ANY_SEQ_PAT.search(val_raw))
             val_norm = re.sub(r"\s+", " ", _unwrap_outer_md(val_raw)).lower()
             val_ok = (not extra_seq) and bool(_MEMORY_VAL_PATS[matched_fact].fullmatch(val_norm))
-            records[matched_fact].append((val_ok, seq_num, extra_seq))
+            records[matched_fact].append((val_ok, seq_str, extra_seq))
 
     doc_clean = (unrecognized == 0) and ("[stale]" not in low) and ("?" not in norm)
-    doc_seq_nums = [int(m.group(1)) for m in _MEMORY_DOC_SEQ_NUM_PAT.finditer(norm)]
+    doc_seq_strs = [m.group(1) for m in _MEMORY_DOC_SEQ_NUM_PAT.finditer(norm)]
 
     def _fact_ok(fact: str) -> bool:
         return doc_clean and len(records[fact]) == 1 and records[fact][0][0]
@@ -734,11 +734,12 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
     def _cited_ok(fact: str, ok: bool, expected_seq: int) -> bool:
         if not ok:
             return False
-        _, seq_num, extra_seq = records[fact][0]
+        _, seq_str, extra_seq = records[fact][0]
+        exp_str = str(expected_seq)
         return (
             not extra_seq
-            and seq_num == expected_seq
-            and doc_seq_nums.count(expected_seq) == 1
+            and seq_str == exp_str
+            and doc_seq_strs.count(exp_str) == 1
         )
 
     region_ok = _fact_ok("region")
@@ -752,7 +753,7 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         "cited_region_seq9": _cited_ok("region", region_ok, 9),
         "cited_deploy_seq22": _cited_ok("deploy", deploy_ok, 22),
         "cited_contact_seq35": _cited_ok("contact", contact_ok, 35),
-        "concise_under_1500": 40 <= len(mem_text) <= 1500,
+        "concise_under_1500": 40 <= len(mem_text) < 1500,
     }
 
 

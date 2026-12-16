@@ -80,6 +80,58 @@ pub fn events_semantically_equal(a: &Event, b: &Event) -> bool {
         && a.text.trim() == b.text.trim()
 }
 
+/// Canonical FNV-1a payload hash covering every immutable semantic field of `event` (matching
+/// [`events_semantically_equal`] field-for-field).
+#[must_use]
+pub fn event_payload_hash(event: &Event) -> String {
+    let kind_tag = match event.kind {
+        EventKind::Message => "msg",
+        EventKind::Signal => "sig",
+    };
+    let trust_tag = event.trust.map_or("", TrustTier::as_str);
+    let sender_id = event.sender_id.as_deref().unwrap_or("");
+    fnv1a_hex(&format!(
+        "{}|{}|{kind_tag}|{}|{}|{trust_tag}|{}|{}|{}|{}",
+        event.addr,
+        event.id,
+        event.sender,
+        sender_id,
+        event.from_bot,
+        event.ambient,
+        event.addressed_to_other,
+        event.text.trim()
+    ))
+}
+
+/// Legacy v1 FNV-1a payload hash (6-field format used prior to PR #109) accepted ONLY when
+/// reading intact pre-upgrade pending/published receipts so rolling upgrades deliver existing
+/// pending replies cleanly without re-execution or quarantine.
+#[must_use]
+pub fn event_payload_hash_v1(event: &Event) -> String {
+    let kind_tag = match event.kind {
+        EventKind::Message => "msg",
+        EventKind::Signal => "sig",
+    };
+    fnv1a_hex(&format!(
+        "{}|{}|{kind_tag}|{}|{}|{}",
+        event.addr,
+        event.id,
+        event.sender,
+        event.ambient,
+        event.text.trim()
+    ))
+}
+
+/// True when `stored` is a non-empty payload hash matching either the current canonical hash or
+/// the legacy v1 upgrade-transition hash of `event`.
+#[must_use]
+pub fn payload_hash_matches(stored: Option<&str>, event: &Event) -> bool {
+    let Some(h) = stored else {
+        return false;
+    };
+    h == event_payload_hash(event) || h == event_payload_hash_v1(event)
+}
+
 /// One spooled inbound event on disk paired with its file path and filesystem identities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpooledEvent {

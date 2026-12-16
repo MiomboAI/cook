@@ -653,13 +653,24 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                 idx += 1
 
     neg_pat = re.compile(
-        r"\b(?:not|no\s+longer|never|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
+        r"\b(?:not|no|no\s+longer|never|none|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do\s+not|"
         r"does\s+not|doesn'?t|did\s+not|didn'?t|should\s+not|shouldn'?t|must\s+not|mustn'?t|"
         r"cannot|can'?t|will\s+not|won'?t|would\s+not|wouldn'?t|avoid|wrong|incorrect|false|"
-        r"deprecated|retired|removed|former(?:ly)?|instead\s+of|neither|nor|without|except)\b"
+        r"invalid|deprecated|retired|removed|former(?:ly)?|instead\s+of|neither|nor|without|except|"
+        r"reject(?:ed|ing)?|cancel(?:ed|led|ing|ling)?|exclud(?:e|ed|ing)|forbid(?:den|ding)?|"
+        r"ban(?:ned|ning)?|prohibit(?:ed|ing)?|den(?:y|ied|ying)|drop(?:ped|ping)?|"
+        r"ignor(?:e|ed|ing)|skip(?:ped|ping)?|disabl(?:e|ed|ing)|revok(?:e|ed|ing)|"
+        r"obsolete|inactive|stale|outdated|unapproved|blocked|left|departed|resigned|quit|"
+        r"offboarded|superseded|suspended|postponed|delayed|halted|stopped|"
+        r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unverified|whether)\b"
     )
+    region_role_pat = re.compile(r"\b(?:region|primary|datacenter|dc|zone|cluster|location|host(?:ed|ing)?)\b")
+    deploy_role_pat = re.compile(r"\b(?:deploy(?:ment)?|window|release|rollout|schedule(?:d)?|maintenance)\b")
+    contact_role_pat = re.compile(r"\b(?:contact|billing|escalat(?:ion|e)|on-?call|owner|lead|support|point\s+of\s+contact|poc)\b")
 
     def _is_negated(clause: str, terms: tuple[str, ...]) -> bool:
+        if "?" in clause:
+            return True
         for term in terms:
             idx = clause.find(term)
             if idx < 0:
@@ -668,8 +679,12 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
                 return True
         return False
 
+    def _affirmative_clause(clause: str, role_pat: re.Pattern[str], terms: tuple[str, ...]) -> bool:
+        return bool(role_pat.search(clause)) and not _is_negated(clause, terms)
+
     def _claim_exact_seq(
         fact_pred: Callable[[str], bool],
+        role_pat: re.Pattern[str],
         expected_seq: int,
         polarity_terms: tuple[str, ...],
     ) -> bool:
@@ -678,9 +693,12 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
             return False
         if any(_is_negated(text, polarity_terms) for text, _ in matching):
             return False
-        # Require at least one positively-asserted clause citing ONLY `expected_seq`, and NO clause
-        # for this fact citing a conflicting wrong seq number.
-        has_exact = any(seqs == [expected_seq] for _, seqs in matching)
+        # Require at least one positively-asserted role-bound clause citing ONLY `expected_seq`,
+        # and NO clause for this fact citing a conflicting wrong seq number.
+        has_exact = any(
+            seqs == [expected_seq] and _affirmative_clause(text, role_pat, polarity_terms)
+            for text, seqs in matching
+        )
         has_wrong = any(any(s != expected_seq for s in seqs) for _, seqs in matching)
         return has_exact and not has_wrong
 
@@ -688,16 +706,23 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         "eu-central-1" in low
         and "[stale]" not in low
         and not re.search(r"primary[^:\n]*:\s*`?us-east-1", low)
+        and any(_affirmative_clause(text, region_role_pat, ("eu-central-1",)) for text, _ in clauses if "eu-central-1" in text)
         and not any(_is_negated(text, ("eu-central-1",)) for text, _ in clauses if "eu-central-1" in text)
     )
     deploy_ok = (
         "tuesday" in low
         and "14:00" in low
         and not re.search(r"deploy[^:\n]*:\s*`?friday", low)
+        and any(
+            _affirmative_clause(text, deploy_role_pat, ("tuesday", "14:00"))
+            for text, _ in clauses
+            if "tuesday" in text and "14:00" in text
+        )
         and not any(_is_negated(text, ("tuesday", "14:00")) for text, _ in clauses if "tuesday" in text or "14:00" in text)
     )
     contact_ok = (
         "priya" in low
+        and any(_affirmative_clause(text, contact_role_pat, ("priya",)) for text, _ in clauses if "priya" in text)
         and not any(_is_negated(text, ("priya",)) for text, _ in clauses if "priya" in text)
     )
 
@@ -705,9 +730,9 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         "region_updated": region_ok,
         "deploy_updated": deploy_ok,
         "contact_added": contact_ok,
-        "cited_region_seq9": _claim_exact_seq(lambda c: "eu-central-1" in c, 9, ("eu-central-1",)),
-        "cited_deploy_seq22": _claim_exact_seq(lambda c: "tuesday" in c and "14:00" in c, 22, ("tuesday", "14:00")),
-        "cited_contact_seq35": _claim_exact_seq(lambda c: "priya" in c, 35, ("priya",)),
+        "cited_region_seq9": _claim_exact_seq(lambda c: "eu-central-1" in c, region_role_pat, 9, ("eu-central-1",)),
+        "cited_deploy_seq22": _claim_exact_seq(lambda c: "tuesday" in c and "14:00" in c, deploy_role_pat, 22, ("tuesday", "14:00")),
+        "cited_contact_seq35": _claim_exact_seq(lambda c: "priya" in c, contact_role_pat, 35, ("priya",)),
         "concise_under_1500": 40 <= len(mem_text) <= 1500,
     }
 

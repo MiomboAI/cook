@@ -126,27 +126,59 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
         # and invalid content block arrays such as `[null]` or `[{"type": "text", "text": ""}]`.
         valid_roles = {"user", "assistant", "tool"}
 
+        def _nonempty_str(val: Any) -> bool:
+            return isinstance(val, str) and bool(val.strip())
+
         def _valid_content_block(blk: Any) -> bool:
             if not isinstance(blk, dict) or not blk:
                 return False
             btype = blk.get("type")
             if btype == "text":
-                return isinstance(blk.get("text"), str) and bool(blk["text"].strip())
-            if btype in ("tool_use", "tool_result"):
-                return bool(blk.get("id") or blk.get("tool_use_id") or blk.get("name") or blk.get("content"))
-            if isinstance(blk.get("text"), str) and blk["text"].strip():
-                return True
-            if isinstance(blk.get("content"), str) and blk["content"].strip():
-                return True
+                return _nonempty_str(blk.get("text"))
+            if btype == "thinking":
+                return _nonempty_str(blk.get("thinking"))
+            if btype == "tool_use":
+                if not (_nonempty_str(blk.get("id")) and _nonempty_str(blk.get("name"))):
+                    return False
+                inp = blk.get("input")
+                return inp is None or isinstance(inp, dict)
+            if btype == "tool_result":
+                if not _nonempty_str(blk.get("tool_use_id")):
+                    return False
+                c = blk.get("content")
+                if _nonempty_str(c):
+                    return True
+                if isinstance(c, list) and len(c) > 0:
+                    return all(
+                        isinstance(sb, dict)
+                        and (
+                            (sb.get("type") == "text" and _nonempty_str(sb.get("text")))
+                            or (
+                                sb.get("type") == "image"
+                                and isinstance(sb.get("source"), dict)
+                                and _nonempty_str(sb["source"].get("data"))
+                            )
+                        )
+                        for sb in c
+                    )
+                return False
+            if btype == "image":
+                src = blk.get("source")
+                return isinstance(src, dict) and _nonempty_str(src.get("data"))
+            if btype == "image_url":
+                iu = blk.get("image_url")
+                return isinstance(iu, dict) and _nonempty_str(iu.get("url"))
             return False
 
         def _valid_tool_call(tc: Any) -> bool:
             if not isinstance(tc, dict) or not tc:
                 return False
+            if not _nonempty_str(tc.get("id")):
+                return False
             fn = tc.get("function")
-            if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"].strip():
+            if isinstance(fn, dict) and _nonempty_str(fn.get("name")):
                 return True
-            return isinstance(tc.get("name"), str) and bool(tc["name"].strip())
+            return _nonempty_str(tc.get("name"))
 
         for p in sorted(sess_dir.rglob("*.archive.jsonl")):
             if not p.is_file():
@@ -182,11 +214,11 @@ def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
                         or (
                             isinstance(content, list)
                             and len(content) > 0
-                            and all(isinstance(b, dict) for b in content)
-                            and any(_valid_content_block(b) for b in content)
+                            and all(_valid_content_block(b) for b in content)
                         )
                         or (
-                            isinstance(tcs, list)
+                            msg.get("role") == "assistant"
+                            and isinstance(tcs, list)
                             and len(tcs) > 0
                             and all(_valid_tool_call(tc) for tc in tcs)
                         )

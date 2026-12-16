@@ -309,6 +309,16 @@ class CookHarborAgent(BaseAgent):
         cache_present = usage is not None and usage.get("cache_read_tokens") is not None
         cache_tok = _opt_int(usage.get("cache_read_tokens")) if usage is not None else None
         cache_valid = (not cache_present) or (cache_tok is not None)
+        cache_write_present = usage is not None and usage.get("cache_write_tokens") is not None
+        cache_write_tok = _opt_int(usage.get("cache_write_tokens")) if usage is not None else None
+        cache_write_valid = (not cache_write_present) or (cache_write_tok is not None)
+        reasoning_present = usage is not None and usage.get("reasoning_tokens") is not None
+        reasoning_tok = _opt_int(usage.get("reasoning_tokens")) if usage is not None else None
+        reasoning_valid = (not reasoning_present) or (reasoning_tok is not None)
+        last_ctx_present = usage is not None and usage.get("last_context_tokens") is not None
+        last_ctx_tok = _opt_int(usage.get("last_context_tokens")) if usage is not None else None
+        last_ctx_valid = (not last_ctx_present) or (last_ctx_tok is not None)
+        extra_tokens_valid = cache_write_valid and reasoning_valid and last_ctx_valid
         accounting_present = usage is not None and "accounting" in usage
         raw_accounting = usage.get("accounting") if isinstance(usage, dict) else None
         if accounting_present:
@@ -333,11 +343,15 @@ class CookHarborAgent(BaseAgent):
         usage_steps_present = usage is not None and "usage_steps" in usage
         ac = _opt_int(usage.get("api_calls")) if usage is not None else None
         su = _opt_int(usage.get("usage_steps")) if usage is not None else None
-        has_positive_tokens = (in_tok is not None and in_tok > 0) or (out_tok is not None and out_tok > 0)
+        has_positive_tokens = any(
+            t is not None and t > 0
+            for t in (in_tok, out_tok, cache_tok, cache_write_tok, reasoning_tok, last_ctx_tok)
+        )
         counts_consistent = True
         if api_calls_present or usage_steps_present:
             # Whenever either step counter is supplied, require BOTH to be valid non-negative
-            # integers that agree (`api_calls == usage_steps`) and reject zero steps with positive tokens.
+            # integers that agree (`api_calls == usage_steps`) and reject zero steps with any
+            # positive token category (input, output, cache read/write, reasoning, or context).
             counts_consistent = (
                 api_calls_present
                 and usage_steps_present
@@ -351,8 +365,13 @@ class CookHarborAgent(BaseAgent):
         if usage is not None:
             if "usage_complete" in usage:
                 raw_uc = usage.get("usage_complete")
+                # Explicit `usage_complete: true` requires BOTH step counters so completeness is
+                # verifiable rather than unbacked (R8-07).
                 usage_complete = (
-                    (raw_uc is True) and counts_consistent
+                    (raw_uc is True)
+                    and api_calls_present
+                    and usage_steps_present
+                    and counts_consistent
                     if isinstance(raw_uc, bool)
                     else False
                 )
@@ -374,6 +393,7 @@ class CookHarborAgent(BaseAgent):
             and in_tok is not None
             and out_tok is not None
             and cache_valid
+            and extra_tokens_valid
             and cache_consistent
         )
         if not usage_known and usage_complete is True:

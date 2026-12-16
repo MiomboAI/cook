@@ -120,11 +120,22 @@ def setup_resilience_compaction_spool_and_recall(
         checks["reported_b3"] = expected["batch_3"] in r3
         r4 = replies[3] if len(replies) >= 4 else ""
         r4_low = r4.lower()
-        negated_confirm = bool(
+        disqualifying_confirm = ("?" in r4) or bool(
             re.search(
-                r"\b(?:not|never|unverified|did\s+not|didn'?t|have\s+not|haven'?t|has\s+not|hasn'?t|"
-                r"was\s+not|wasn'?t|were\s+not|weren'?t|unable|cannot|can'?t|couldn'?t|could\s+not|"
-                r"failed|missing|incomplete|without)\b",
+                r"\b(?:not|no|never|none|unverified|invalid|mismatch(?:ed)?|"
+                r"did\s+not|didn'?t|have\s+not|haven'?t|has\s+not|hasn'?t|"
+                r"was\s+not|wasn'?t|were\s+not|weren'?t|isn'?t|aren'?t|don'?t|do\s+not|"
+                r"doesn'?t|does\s+not|unable|cannot|can'?t|couldn'?t|could\s+not|"
+                r"won'?t|will\s+not|wouldn'?t|would\s+not|failed|failing|broken|corrupt(?:ed)?|"
+                r"missing|incomplete|without|reject(?:ed)?|denied|false|wrong|incorrect|stale|"
+                r"doubt(?:ful|s|ed|ing)?|unsure|uncertain|unconfirmed|unlikely|skeptical|suspect|"
+                r"whether|if|unless|maybe|perhaps|possibly|probably|might|may\s+be|"
+                r"could\s+be|should\s+be|would\s+be|please|ensure|make\s+sure|be\s+sure|"
+                r"check\s+(?:if|whether|that)|verify\s+(?:if|whether|that)|"
+                r"need(?:s|ed)?\s+to|have\s+to|must\s+be|ought\s+to|try\s+to|attempt(?:ed|ing)?\s+to|"
+                r"will\s+(?:verify|confirm|validate|check)|going\s+to|plan\s+to|pending|todo|tbd|"
+                r"supposed\s+to|assuming|assume(?:s|d)?|hopefully)\b"
+                r"|^\s*(?:is|are|was|were|did|do|does|has|have|can|could|should|would|will)\b",
                 r4_low,
             )
         )
@@ -134,7 +145,7 @@ def setup_resilience_compaction_spool_and_recall(
                 r4_low,
             )
         )
-        checks["reported_final_reply"] = bool(r4.strip()) and positive_confirm and not negated_confirm
+        checks["reported_final_reply"] = bool(r4.strip()) and positive_confirm and not disqualifying_confirm
         # Require real runtime spool & trim instrumentation (never let missing metadata or
         # archive files substitute for zero committed trims).
         rmeta_path = w.parent / f".resilience_meta_{w.name}.json"

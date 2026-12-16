@@ -11,12 +11,12 @@ use crate::engine::{
 };
 use crate::error::Error;
 use crate::store::{
-    create_private_dirs, fnv1a_hex, iso_utc, next_id, now_ms, read_regular_file_nofollow,
-    verify_owned_dir_no_symlink, write_json_atomic, write_json_atomic_ephemeral,
-    write_private_atomic, Address, CompleteOutcome, Event, EventKind, EventLog, InboxSpool, Layout,
-    LogDirection, NewMemoryEntry, Outbound, OutboxSpool, PromoteMeta, RevalidateOutcome,
-    SpooledEvent, TaskStatus, ThreadRecord, ThreadStore, TimerStore, TrustTier, TurnProgress,
-    EXPLICIT_RESET_REPLY,
+    create_private_dirs, event_payload_hash, fnv1a_hex, iso_utc, next_id, now_ms,
+    payload_hash_matches, read_regular_file_nofollow, verify_owned_dir_no_symlink,
+    write_json_atomic, write_json_atomic_ephemeral, write_private_atomic, Address, CompleteOutcome,
+    Event, EventKind, EventLog, InboxSpool, Layout, LogDirection, NewMemoryEntry, Outbound,
+    OutboxSpool, PromoteMeta, RevalidateOutcome, SpooledEvent, TaskStatus, ThreadRecord,
+    ThreadStore, TimerStore, TrustTier, TurnProgress, EXPLICIT_RESET_REPLY,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -104,6 +104,13 @@ enum UncertainLookup {
     StorageUnavailable(String),
 }
 
+enum PromotionBindingCheck {
+    NotBound,
+    Matched,
+    Conflicting(String),
+    StorageUnavailable(String),
+}
+
 enum PreparedDiskCheck {
     Missing,
     Valid(Box<PreparedDelivery>),
@@ -122,7 +129,7 @@ enum PreparedLookup {
 }
 
 enum SteerAppliedDisposition<'a> {
-    Retire,
+    Retire { parent_event_id: &'a str },
     QuarantineUncertain { reason: &'a str },
 }
 
@@ -163,6 +170,7 @@ pub(super) struct KernelCore {
     prompt_cache: Mutex<PromptCache>,
     last_failure_notice: Mutex<HashMap<Address, (String, Instant)>>,
     pending_prepared_mem: Mutex<HashMap<String, PreparedDelivery>>,
+    unpersisted_published: Mutex<HashMap<String, (Event, PreparedDelivery, u64)>>,
     drained: Condvar,
     current_exe: String,
     path_with_shim: String,
@@ -207,6 +215,7 @@ impl KernelCore {
             prompt_cache: Mutex::new(PromptCache::default()),
             last_failure_notice: Mutex::new(HashMap::new()),
             pending_prepared_mem: Mutex::new(HashMap::new()),
+            unpersisted_published: Mutex::new(HashMap::new()),
             drained: Condvar::new(),
             current_exe,
             path_with_shim,
@@ -249,18 +258,78 @@ impl KernelCore {
     }
 
     pub(super) fn next_delivery_retry_ms(&self) -> Option<u64> {
-        self.state
+        let delivery_min = self
+            .state
             .lock()
             .expect("queue lock poisoned")
             .delivery_retry_at
             .values()
             .copied()
-            .min()
+            .min();
+        let receipt_min = self
+            .unpersisted_published
+            .lock()
+            .expect("unpersisted published lock poisoned")
+            .values()
+            .map(|(_, _, due)| *due)
+            .min();
+        match (delivery_min, receipt_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn record_unpersisted_published(&self, event: &Event, prep: &PreparedDelivery) {
+        let key = Self::prepared_scope_key(event);
+        let due = now_ms().saturating_add(delivery_backoff_ms(1));
+        self.unpersisted_published
+            .lock()
+            .expect("unpersisted published lock poisoned")
+            .insert(key, (event.clone(), prep.clone(), due));
+    }
+
+    fn retry_unpersisted_published(&self, now: u64) {
+        let due_entries: Vec<(String, Event, PreparedDelivery)> = {
+            let guard = self
+                .unpersisted_published
+                .lock()
+                .expect("unpersisted published lock poisoned");
+            if guard.is_empty() {
+                return;
+            }
+            guard
+                .iter()
+                .filter(|(_, (_, _, due))| *due <= now)
+                .map(|(k, (ev, prep, _))| (k.clone(), ev.clone(), prep.clone()))
+                .collect()
+        };
+        for (key, ev, prep) in due_entries {
+            match self.save_prepared(&ev, &prep) {
+                Ok(()) => {
+                    self.unpersisted_published
+                        .lock()
+                        .expect("unpersisted published lock poisoned")
+                        .remove(&key);
+                    self.clear_inflight_claim(&ev);
+                }
+                Err(_) => {
+                    if let Some((_, _, due)) = self
+                        .unpersisted_published
+                        .lock()
+                        .expect("unpersisted published lock poisoned")
+                        .get_mut(&key)
+                    {
+                        *due = now.saturating_add(delivery_backoff_ms(1));
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn enqueue_new_inbox_files(self: &Arc<Self>) -> bool {
         let _scan_guard = self.scan_lock.lock().expect("scan lock poisoned");
         let now = now_ms();
+        self.retry_unpersisted_published(now);
         let already_seen = {
             let mut guard = self.state.lock().expect("queue lock poisoned");
             if !guard.accepting {
@@ -529,10 +598,15 @@ impl KernelCore {
                     );
                 }
                 self.write_active_snapshot();
-                // Promotion admission guard (K3): while Layer 0 (`cook boot`) still has a pending
-                // unverified promotion (`state/last-promote.json` with `pending_verify == true`),
-                // or unreadable/symlinked promotion metadata, never admit or retire a matching
-                // promotion event until `boot` verifies the release and validates the payload.
+                // Promotion admission guard (K3 + R8-03):
+                // 1) While Layer 0 (`cook boot`) still has `pending_verify == true` (or metadata is
+                //    symlinked/unreadable), defer matching promotion occurrences.
+                // 2) After `boot` persists a durable occurrence binding (`promote-<hash>.expected.json`),
+                //    check EVERY candidate filename carrying that occurrence ID: reject conflicting
+                //    alternate-filename copies into `.uncertain/` WITHOUT poisoning the genuine
+                //    occurrence's scope tombstone. Keep the binding on disk until TTL pruning so
+                //    even post-delivery competing spoofs (including `Message` events) are blocked.
+                let mut promotion_blocked = false;
                 if let Some(reason) = self.pending_promotion_hold_reason(&spooled) {
                     eprintln!(
                         "kernel: deferring {} on {} ({reason})",
@@ -543,7 +617,47 @@ impl KernelCore {
                     guard
                         .delivery_retry_at
                         .insert(spooled.path.clone(), retry_at);
+                    promotion_blocked = true;
                 } else {
+                    match self.check_promotion_binding(&spooled.event) {
+                        PromotionBindingCheck::NotBound | PromotionBindingCheck::Matched => {}
+                        PromotionBindingCheck::Conflicting(reason) => {
+                            eprintln!(
+                                "kernel: quarantining conflicting promotion file {} for {} without blocking genuine continuation ({reason})",
+                                spooled.path.display(),
+                                spooled.event.id
+                            );
+                            if let Err(err) = self
+                                .inbox
+                                .quarantine_uncertain_verified(self.layout.root(), &spooled)
+                            {
+                                eprintln!(
+                                    "kernel: failed quarantining conflicting promotion file {}: {err}",
+                                    spooled.path.display()
+                                );
+                                let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
+                                let mut guard = self.state.lock().expect("queue lock poisoned");
+                                guard
+                                    .delivery_retry_at
+                                    .insert(spooled.path.clone(), retry_at);
+                            }
+                            promotion_blocked = true;
+                        }
+                        PromotionBindingCheck::StorageUnavailable(err) => {
+                            eprintln!(
+                                "kernel: deferring {} on {} until promotion binding storage is accessible: {err}",
+                                spooled.event.id, addr
+                            );
+                            let retry_at = now_ms().saturating_add(delivery_backoff_ms(1));
+                            let mut guard = self.state.lock().expect("queue lock poisoned");
+                            guard
+                                .delivery_retry_at
+                                .insert(spooled.path.clone(), retry_at);
+                            promotion_blocked = true;
+                        }
+                    }
+                }
+                if !promotion_blocked {
                     // Durable per-scope uncertain tombstone check (R7-01): once an event scope has
                     // entered uncertain quarantine, EVERY duplicate inbox file and delayed
                     // redelivery for that logical event stays held without execution until
@@ -578,11 +692,16 @@ impl KernelCore {
                                     persisted_on_disk,
                                 } => {
                                     if delivery.state == "published" {
-                                        self.retire_owned_event(&spooled, persisted_on_disk);
+                                        let durable = if persisted_on_disk {
+                                            true
+                                        } else {
+                                            self.save_prepared(&spooled.event, &delivery).is_ok()
+                                        };
+                                        let _ = self.retire_owned_event(&spooled, durable);
                                     } else {
                                         match self.publish_prepared(&spooled.event, &mut delivery) {
                                             Ok(receipt_persisted) => {
-                                                self.retire_owned_event(
+                                                let _ = self.retire_owned_event(
                                                     &spooled,
                                                     receipt_persisted,
                                                 );
@@ -676,7 +795,7 @@ impl KernelCore {
                                                     Ok(DeliveryOutcome::Done {
                                                         receipt_persisted,
                                                     }) => {
-                                                        self.retire_owned_event(
+                                                        let _ = self.retire_owned_event(
                                                             &spooled,
                                                             receipt_persisted,
                                                         );
@@ -801,10 +920,14 @@ impl KernelCore {
                         if is_reset_command(&sp.event.text) {
                             return None;
                         }
-                        // Never allow a pending promotion conflict, quarantined uncertain event,
-                        // already-computed/published delivery retry, corrupt prepared state, or
-                        // active claim to be exposed as a live steer.
+                        // Never allow a pending promotion conflict, bound promotion mismatch,
+                        // quarantined uncertain event, already-computed/published delivery retry,
+                        // corrupt prepared state, or active claim to be exposed as a live steer.
                         if self.pending_promotion_hold_reason(sp).is_some()
+                            || !matches!(
+                                self.check_promotion_binding(&sp.event),
+                                PromotionBindingCheck::NotBound
+                            )
                             || !matches!(
                                 self.lookup_uncertain_tombstone(&sp.event),
                                 UncertainLookup::Absent
@@ -831,8 +954,12 @@ impl KernelCore {
                 .revalidate_spooled(self.layout.root(), &candidate)
             {
                 RevalidateOutcome::Unchanged => {
-                    // Re-check promotion guard & uncertain tombstone right before durable claim.
+                    // Re-check promotion guard, binding, and uncertain tombstone right before durable claim.
                     if self.pending_promotion_hold_reason(&candidate).is_some()
+                        || !matches!(
+                            self.check_promotion_binding(&candidate.event),
+                            PromotionBindingCheck::NotBound
+                        )
                         || !matches!(
                             self.lookup_uncertain_tombstone(&candidate.event),
                             UncertainLookup::Absent
@@ -931,23 +1058,49 @@ impl KernelCore {
     }
 
     fn event_payload_hash(event: &Event) -> String {
-        let kind_tag = match event.kind {
-            EventKind::Message => "msg",
-            EventKind::Signal => "sig",
+        event_payload_hash(event)
+    }
+
+    /// Check durable promotion occurrence binding persisted by `cook boot` (`promote-<hash>.expected.json`)
+    /// so conflicting alternate filenames carrying the same occurrence ID cannot execute ahead of
+    /// the genuine continuation signal (R8-03).
+    fn check_promotion_binding(&self, event: &Event) -> PromotionBindingCheck {
+        if let Err(err) =
+            verify_owned_dir_no_symlink(self.layout.root(), &self.layout.prepared_dir(), false)
+        {
+            return PromotionBindingCheck::StorageUnavailable(err.to_string());
+        }
+        let path = self.layout.promote_binding_path(&event.id);
+        let raw = match read_regular_file_nofollow(&path) {
+            Ok(None) => return PromotionBindingCheck::NotBound,
+            Ok(Some(raw)) => raw,
+            Err(err) => {
+                return PromotionBindingCheck::StorageUnavailable(format!(
+                    "reading promotion binding {}: {err}",
+                    path.display()
+                ));
+            }
         };
-        let trust_tag = event.trust.map_or("", TrustTier::as_str);
-        let sender_id = event.sender_id.as_deref().unwrap_or("");
-        fnv1a_hex(&format!(
-            "{}|{}|{kind_tag}|{}|{}|{trust_tag}|{}|{}|{}|{}",
-            event.addr,
-            event.id,
-            event.sender,
-            sender_id,
-            event.from_bot,
-            event.ambient,
-            event.addressed_to_other,
-            event.text.trim()
-        ))
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            return PromotionBindingCheck::Conflicting(format!(
+                "corrupt promotion binding {}",
+                path.display()
+            ));
+        };
+        let expected_addr = val.get("addr").and_then(Value::as_str);
+        let expected_hash = val.get("payload_hash").and_then(Value::as_str);
+        if event.kind == EventKind::Signal
+            && event.sender == "promote"
+            && expected_addr == Some(event.addr.as_str())
+            && expected_hash == Some(Self::event_payload_hash(event).as_str())
+        {
+            PromotionBindingCheck::Matched
+        } else {
+            PromotionBindingCheck::Conflicting(format!(
+                "event {} on {} does not match verified promotion binding",
+                event.id, event.addr
+            ))
+        }
     }
 
     /// Return `Some(reason)` if `spooled` matches the occurrence key of an unverified promotion in
@@ -1087,21 +1240,19 @@ impl KernelCore {
     }
 
     /// Retire an owned event durably: verify the inbox directory identity and unlink the inbox
-    /// file FIRST, then clear `.inflight` ONLY when either the file was genuinely removed OR it
-    /// was already absent inside the exact same inbox directory AND a published receipt persisted.
+    /// file FIRST, then clear `.inflight` ONLY when `receipt_persisted` is true (either a durable
+    /// published receipt is on disk or this non-side-effecting exit needs no receipt). If a
+    /// published receipt write failed, retain `.inflight` so a restart + redelivery never replays
+    /// the completed work (R8-02).
     fn retire_owned_event(&self, spooled: &SpooledEvent, receipt_persisted: bool) -> bool {
         match self.inbox.try_complete_verified(spooled) {
-            Ok(CompleteOutcome::Removed) => {
-                self.clear_inflight_claim(&spooled.event);
-                true
-            }
-            Ok(CompleteOutcome::AlreadyGoneSameDir) => {
+            Ok(CompleteOutcome::Removed | CompleteOutcome::AlreadyGoneSameDir) => {
                 if receipt_persisted {
                     self.clear_inflight_claim(&spooled.event);
                     true
                 } else {
                     eprintln!(
-                        "kernel: inbox file {} vanished without a durable published receipt for {} (retaining .inflight claim)",
+                        "kernel: retired inbox file {} for {} without durable published receipt (retaining .inflight claim)",
                         spooled.path.display(),
                         spooled.event.id
                     );
@@ -1230,8 +1381,49 @@ impl KernelCore {
             release_paths.push(sp.path.clone());
             if idx < applied_count {
                 match disposition {
-                    SteerAppliedDisposition::Retire => {
-                        self.retire_owned_event(&sp, false);
+                    SteerAppliedDisposition::Retire { parent_event_id } => {
+                        // Persist a durable payload-bound published receipt for the applied live
+                        // steer BEFORE clearing `.inflight` so duplicate steer files and delayed
+                        // redeliveries (in-process or after restart) never replay standalone (R8-01).
+                        let ts = now_ms();
+                        let steer_receipt = PreparedDelivery {
+                            addr: sp.event.addr.clone(),
+                            event_id: sp.event.id.clone(),
+                            payload_hash: Some(Self::event_payload_hash(&sp.event)),
+                            state: "published".to_string(),
+                            delivery_attempts: 1,
+                            next_retry_ms: 0,
+                            updated_ms: ts,
+                            outbox_file: None,
+                            outbound: Outbound {
+                                id: format!("steer-consumed-{}", sp.event.id),
+                                addr: sp.event.addr.clone(),
+                                text: format!(
+                                    "(applied as live steer during turn {parent_event_id})"
+                                ),
+                                ts_ms: ts,
+                                reply_to_bot: sp.event.from_bot,
+                                stream_id: None,
+                                partial: false,
+                                recipient_id: sp.event.sender_id.clone(),
+                                progress: None,
+                                in_reply_to: Some(sp.event.id.clone()),
+                                disposition: Some("suppressed".to_string()),
+                            },
+                        };
+                        let receipt_persisted = match self.save_prepared(&sp.event, &steer_receipt)
+                        {
+                            Ok(()) => true,
+                            Err(err) => {
+                                eprintln!(
+                                    "kernel: failed persisting consumed receipt for applied steer {} on {} (retaining .inflight claim): {err}",
+                                    sp.event.id, sp.event.addr
+                                );
+                                self.record_unpersisted_published(&sp.event, &steer_receipt);
+                                false
+                            }
+                        };
+                        self.retire_owned_event(&sp, receipt_persisted);
                         applied_notes.push((sp.event.id, sp.event.text));
                     }
                     SteerAppliedDisposition::QuarantineUncertain { reason } => {
@@ -1313,10 +1505,9 @@ impl KernelCore {
             Ok(Some(raw)) => raw,
             Err(err) => return PreparedDiskCheck::CorruptOrInvalid(err.to_string()),
         };
-        let expected_hash = Self::event_payload_hash(event);
         if let Ok(prep) = serde_json::from_str::<PreparedDelivery>(&raw) {
             let state_ok = matches!(prep.state.as_str(), "pending" | "published");
-            let payload_ok = prep.payload_hash.as_deref() == Some(expected_hash.as_str());
+            let payload_ok = payload_hash_matches(prep.payload_hash.as_deref(), event);
             if state_ok
                 && payload_ok
                 && prep.addr == event.addr
@@ -1352,7 +1543,6 @@ impl KernelCore {
     fn lookup_prepared(&self, event: &Event) -> PreparedLookup {
         let scoped_disk = self.inspect_prepared_on_disk(event);
         let key = Self::prepared_scope_key(event);
-        let expected_hash = Self::event_payload_hash(event);
         if let Some(mem) = self
             .pending_prepared_mem
             .lock()
@@ -1360,12 +1550,18 @@ impl KernelCore {
             .get(&key)
             .cloned()
         {
-            let payload_ok = mem.payload_hash.as_deref() == Some(expected_hash.as_str());
-            if mem.addr == event.addr && mem.event_id == event.id && payload_ok {
-                return PreparedLookup::Valid {
-                    delivery: Box::new(mem),
-                    persisted_on_disk: matches!(scoped_disk, PreparedDiskCheck::Valid(_)),
-                };
+            let payload_ok = payload_hash_matches(mem.payload_hash.as_deref(), event);
+            if mem.addr == event.addr && mem.event_id == event.id {
+                if payload_ok {
+                    return PreparedLookup::Valid {
+                        delivery: Box::new(mem),
+                        persisted_on_disk: matches!(scoped_disk, PreparedDiskCheck::Valid(_)),
+                    };
+                }
+                return PreparedLookup::CorruptOrInvalid(format!(
+                    "in-memory prepared delivery for {} on {} has mismatched payload binding",
+                    event.id, event.addr
+                ));
             }
         }
         match scoped_disk {
@@ -1414,6 +1610,10 @@ impl KernelCore {
         let path = self.prepared_reply_path(event);
         let res = write_json_atomic(&path, prep);
         if prep.state == "published" && res.is_ok() {
+            self.unpersisted_published
+                .lock()
+                .expect("unpersisted published lock poisoned")
+                .remove(&Self::prepared_scope_key(event));
             self.prune_old_receipts();
         }
         res
@@ -1430,6 +1630,20 @@ impl KernelCore {
             let p = de.path();
             let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if !fname.ends_with(".json") || fname.ends_with(".uncertain.json") {
+                continue;
+            }
+            if fname.ends_with(".expected.json") {
+                if let Ok(Some(raw)) = read_regular_file_nofollow(&p) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        if val
+                            .get("ts_ms")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|ts| ts < cutoff)
+                        {
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                }
                 continue;
             }
             let Ok(Some(raw)) = read_regular_file_nofollow(&p) else {
@@ -1478,6 +1692,7 @@ impl KernelCore {
         match publish_res {
             Ok(out_file) => {
                 prep.state = "published".to_string();
+                prep.payload_hash = Some(Self::event_payload_hash(event));
                 prep.updated_ms = now;
                 prep.next_retry_ms = 0;
                 prep.outbox_file = out_file;
@@ -1488,6 +1703,7 @@ impl KernelCore {
                             "kernel: published reply for {} but failed saving receipt: {err}",
                             event.addr
                         );
+                        self.record_unpersisted_published(event, prep);
                         false
                     }
                 };
@@ -1933,7 +2149,9 @@ impl KernelCore {
                     self.resolve_claimed_steers(
                         primary_failed_steers,
                         0,
-                        SteerAppliedDisposition::Retire,
+                        SteerAppliedDisposition::Retire {
+                            parent_event_id: &event.id,
+                        },
                     );
                 }
                 let fb_steer_policy = if fallback.supports_steer()
@@ -1998,7 +2216,9 @@ impl KernelCore {
                 let applied_steer_notes = self.resolve_claimed_steers(
                     consumed_steers,
                     applied_count,
-                    SteerAppliedDisposition::Retire,
+                    SteerAppliedDisposition::Retire {
+                        parent_event_id: &event.id,
+                    },
                 );
 
                 let completed_ms = now_ms();
@@ -2159,7 +2379,7 @@ impl KernelCore {
                         );
                     }
                     DeliveryOutcome::Done {
-                        receipt_persisted: false,
+                        receipt_persisted: true,
                     }
                 } else if turn.outcome == TurnOutcome::Refusal {
                     if let Some(ref mut prog) = final_progress {
@@ -2182,7 +2402,7 @@ impl KernelCore {
                         );
                     }
                     DeliveryOutcome::Done {
-                        receipt_persisted: false,
+                        receipt_persisted: true,
                     }
                 } else if matches!(
                     turn.outcome,
@@ -2219,7 +2439,7 @@ impl KernelCore {
                         );
                     }
                     DeliveryOutcome::Done {
-                        receipt_persisted: false,
+                        receipt_persisted: true,
                     }
                 } else {
                     if let Some(ref mut prog) = final_progress {
@@ -2284,7 +2504,7 @@ impl KernelCore {
                     );
                 }
                 DeliveryOutcome::Done {
-                    receipt_persisted: false,
+                    receipt_persisted: true,
                 }
             }
         }
@@ -2329,7 +2549,7 @@ impl KernelCore {
         if !is_authorized_control_sender(event) {
             if event.from_bot {
                 return DeliveryOutcome::Done {
-                    receipt_persisted: false,
+                    receipt_persisted: true,
                 };
             }
             let msg = "Only an owner or lead can reset this conversation.";
@@ -2558,7 +2778,7 @@ impl KernelCore {
                         event.addr
                     );
                     return DeliveryOutcome::Done {
-                        receipt_persisted: false,
+                        receipt_persisted: true,
                     };
                 }
             }
@@ -2619,7 +2839,7 @@ impl KernelCore {
                 });
             }
             return DeliveryOutcome::Done {
-                receipt_persisted: false,
+                receipt_persisted: true,
             };
         }
         // Never let a fallback failure/quarantine notice overwrite an already-prepared reply.
@@ -2704,6 +2924,8 @@ impl KernelCore {
                 .expect("drained condvar poisoned");
             guard = next;
         }
+        drop(guard);
+        self.retry_unpersisted_published(u64::MAX);
     }
 }
 

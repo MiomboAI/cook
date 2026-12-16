@@ -11,9 +11,10 @@ use self::daemons::DaemonSupervisor;
 use crate::error::{Error, Result};
 use crate::kernel::EXIT_RELOAD;
 use crate::store::{
-    build_fresh_child_env, create_private_dirs, next_id, next_seq, now_ms, parse_env_file,
-    read_regular_file_nofollow, replace_symlink_atomic, signal_pid, verify_owned_dir_no_symlink,
-    write_json_atomic, Address, Event, InboxSpool, Layout, PromoteMeta,
+    build_fresh_child_env, create_private_dirs, event_payload_hash, next_id, next_seq, now_ms,
+    parse_env_file, read_regular_file_nofollow, replace_symlink_atomic, signal_pid,
+    verify_owned_dir_no_symlink, write_json_atomic, Address, Event, InboxSpool, Layout,
+    PromoteMeta,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -490,6 +491,25 @@ fn mark_promotion_verified(
             eprintln!(
                 "boot: promotion continuation enqueue/reconciliation failed (will retry): {err}"
             );
+            return false;
+        }
+        // Persist a durable occurrence-to-payload binding BEFORE clearing `pending_verify` so
+        // any competing filename reusing `occ_key` with different content is rejected cleanly
+        // without blocking delivery of the genuine continuation signal (R8-03).
+        if let Err(err) = verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false)
+        {
+            eprintln!("boot: invalid promotion prepared dir (will retry): {err}");
+            return false;
+        }
+        let binding_path = layout.promote_binding_path(&occ_key);
+        let binding = serde_json::json!({
+            "occurrence_id": occ_key,
+            "addr": meta.notify_addr.as_str(),
+            "payload_hash": event_payload_hash(&ev),
+            "ts_ms": now_ms(),
+        });
+        if let Err(err) = write_json_atomic(&binding_path, &binding) {
+            eprintln!("boot: failed persisting promotion occurrence binding (will retry): {err}");
             return false;
         }
         if !receipt_already_valid {

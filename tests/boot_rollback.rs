@@ -988,4 +988,76 @@ fn astra_r5_k3_false_keyed_event_and_invalid_receipt_marker_never_retire_promoti
         drop(_guard);
         let _ = fs::remove_dir_all(layout.root());
     }
+
+    // Subcase D (R8-03): Competing alternate filename reusing promotion occurrence ID with
+    // `WRONG_ALT_CONTENT` in `state/inbox/` MUST be quarantined while `cook boot` persists the
+    // occurrence binding and delivers ONLY `GENUINE_R8_NOTE`!
+    {
+        let layout = temp_layout("k3-alt-filename");
+        layout.ensure_dirs().expect("dirs");
+        let rel = layout.releases_dir().join("cook-r8d");
+        fs::copy(&bin, &rel).expect("copy bin");
+        fs::set_permissions(&rel, fs::Permissions::from_mode(0o755)).expect("chmod");
+        cook::store::replace_symlink_atomic(&layout.current_bin(), &rel).expect("link current");
+
+        let occ_id = "prom-r8-alt-boot".to_string();
+        let addr = Address::try_new("cli:promo-r8d").expect("addr");
+        let meta = PromoteMeta {
+            promoted_ms: cook::store::now_ms(),
+            release_path: rel.display().to_string(),
+            notify_addr: addr.clone(),
+            pending_verify: true,
+            continuation_note: Some("GENUINE_R8_NOTE".into()),
+            occurrence_id: Some(occ_id.clone()),
+        };
+        write_json_atomic(&layout.promote_meta_path(), &meta).expect("write promote meta");
+
+        // Pre-seed a competing alternate filename with the SAME occurrence ID & WRONG_ALT_CONTENT.
+        let wrong_ev = Event::signal(occ_id.clone(), addr, "promote", "WRONG_ALT_CONTENT", 100);
+        cook::store::InboxSpool::new(layout.inbox_dir())
+            .push(&wrong_ev)
+            .expect("push competing alt filename");
+
+        let child = Command::new(&bin)
+            .args(["boot", "--mock"])
+            .env("COOK_ROOT", layout.root())
+            .env("COOK_BOOT_MIN_UPTIME_SECS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn boot");
+        let _guard = ChildGuard(child);
+        let _ = wait_for_pid(&layout, None, Duration::from_secs(5));
+
+        let dl = Instant::now() + Duration::from_secs(8);
+        let mut delivered = false;
+        while Instant::now() < dl {
+            let m_ok = fs::read_to_string(layout.promote_meta_path())
+                .ok()
+                .and_then(|s| serde_json::from_str::<PromoteMeta>(&s).ok())
+                .is_some_and(|m| !m.pending_verify && m.continuation_note.is_none());
+            let log_now = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+            if m_ok && log_now.contains("GENUINE_R8_NOTE") {
+                delivered = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+        let log_final = fs::read_to_string(layout.event_log_path()).unwrap_or_default();
+        assert!(
+            delivered,
+            "boot must deliver GENUINE_R8_NOTE despite competing alternate filename: {log_final}"
+        );
+        assert!(
+            !log_final.contains("WRONG_ALT_CONTENT"),
+            "competing alternate filename payload MUST NOT execute: {log_final}"
+        );
+        assert!(
+            layout.promote_binding_path(&occ_id).is_file(),
+            "boot must persist durable promote-<hash>.expected.json binding"
+        );
+        drop(_guard);
+        let _ = fs::remove_dir_all(layout.root());
+    }
 }

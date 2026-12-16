@@ -907,22 +907,10 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
                 text=True,
             ))
             spawned_names.append(sh_res["name"])
-            deadline = time.time() + 5.0
-            while time.time() < deadline:
-                r_sh = json.loads(subprocess.check_output(
-                    [str(COOK_BIN), "ctl", "workers", "read", "job-shell"], env=env, text=True
-                ))
-                if r_sh["meta"]["status"] == "completed":
-                    break
-                time.sleep(0.05)
-            self.assertEqual(r_sh["meta"]["status"], "completed")
-            self.assertIn("SHELL_DONE_OK", r_sh["result"]["response"])
-            pk_done = json.loads(subprocess.check_output(
-                [str(COOK_BIN), "ctl", "workers", "peek", "job-shell"], env=env, text=True
-            ))
-            self.assertIn("phase 1 starting", pk_done["output"])
-            # Kernel received both the worker's mid-run `cook ctl event` signal AND completion signal!
-            deadline = time.time() + 5.0
+            # Wait for kernel to process BOTH the worker's mid-run `cook ctl event` signal AND
+            # completion signal BEFORE calling `workers read` (which intentionally retracts an
+            # unread completion notification from `state/inbox/` to avoid redundant wakes).
+            deadline = time.time() + 8.0
             got_milestone = False
             while time.time() < deadline:
                 files = sorted(p for p in outbox.iterdir() if p.suffix == ".json" and not p.name.startswith("."))
@@ -933,6 +921,15 @@ class TestParallelMultiCliWorkers(unittest.TestCase):
                         break
                 time.sleep(0.05)
             self.assertTrue(got_milestone, "expected kernel to process mid-run signal from `cook ctl event`")
+            r_sh = json.loads(subprocess.check_output(
+                [str(COOK_BIN), "ctl", "workers", "read", "job-shell"], env=env, text=True
+            ))
+            self.assertEqual(r_sh["meta"]["status"], "completed")
+            self.assertIn("SHELL_DONE_OK", r_sh["result"]["response"])
+            pk_done = json.loads(subprocess.check_output(
+                [str(COOK_BIN), "ctl", "workers", "peek", "job-shell"], env=env, text=True
+            ))
+            self.assertIn("phase 1 starting", pk_done["output"])
 
             # Verify interactive `pty` worker: blocks on prompt -> idle-alert marks blocked -> `send` unblocks!
             pty_res = json.loads(subprocess.check_output(

@@ -40,7 +40,7 @@ const DEFAULT_MAX_TOOL_STEPS: usize = 120;
 const DEFAULT_MAX_HISTORY_CHARS: usize = 480_000;
 /// Minimum allowed `COOK_MAX_HISTORY_CHARS` floor so multi-turn context stays coherent.
 pub(super) const MIN_MAX_HISTORY_CHARS: usize = 4_000;
-const DEFAULT_HTTP_TIMEOUT_MS: u64 = 120_000;
+const DEFAULT_HTTP_TIMEOUT_MS: u64 = 600_000;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 900;
 
 /// Supported direct wire protocols.

@@ -264,6 +264,42 @@ _RESILIENCE_PASSIVE_PRED_PAT = re.compile(
 )
 
 
+_RESILIENCE_NP_TRAIL_ADVERBS = frozenset(
+    {
+        "alone",
+        "only",
+        "once",
+        "twice",
+        "again",
+        "already",
+        "now",
+        "just",
+        "today",
+        "here",
+        "locally",
+        "directly",
+        "manually",
+        "completely",
+        "fully",
+        "cleanly",
+        "successfully",
+        "thoroughly",
+        "properly",
+        "correctly",
+        "accurately",
+        "carefully",
+        "explicitly",
+        "independently",
+        "end-to-end",
+    }
+)
+_RESILIENCE_JSON_LOCATOR_PAT = re.compile(
+    r"^(?:(?:the|this|that|our|my)\s+)?(?:json\s+)?file\s+"
+    r"(?:(?:at|named|called)\s+|(?:in\s+(?:the\s+)?(?:workspace|directory|folder|root)\s*)?:\s*)"
+    r"(?:[a-z0-9_./-]*/)?resilience_manifest\.json(?:\s+[a-z-]+)?$"
+)
+
+
 def _is_direct_manifest_tokens(words: list[str]) -> bool:
     if not words:
         return False
@@ -273,18 +309,19 @@ def _is_direct_manifest_tokens(words: list[str]) -> bool:
     rest = words[1:]
     if head in {"resilience_manifest.json", "resilience_manifest", "manifest"}:
         return all(w in _RESILIENCE_CONTENT_NOUNS for w in rest)
-    if head == "json" and rest == ["file"]:
-        return True
     return False
 
 
 def _is_manifest_np(np: str) -> bool:
     """Return True iff `np` refers to `resilience_manifest.json` itself or its contents (not a qualifier)."""
+    cleaned = np.strip(" .,;:!?()[]")
+    if _RESILIENCE_JSON_LOCATOR_PAT.match(cleaned):
+        return True
     raw_tokens = [t.strip(".,;:!?()[]") for t in re.findall(r"[a-z0-9_./'-]+", np)]
     words = [t for t in raw_tokens if t]
     while words and words[0] in _RESILIENCE_NP_LEAD_WORDS:
         words.pop(0)
-    while words and words[-1] in {"alone", "only"}:
+    while words and words[-1] in _RESILIENCE_NP_TRAIL_ADVERBS:
         words.pop()
     if not words:
         return False
@@ -297,6 +334,8 @@ def _is_manifest_np(np: str) -> bool:
             right = words[idx + 1 :]
             while right and right[0] in _RESILIENCE_NP_LEAD_WORDS:
                 right.pop(0)
+            while right and right[-1] in _RESILIENCE_NP_TRAIL_ADVERBS:
+                right.pop()
             if all(lw in _RESILIENCE_CONTENT_NOUNS or lw in _RESILIENCE_NP_LEAD_WORDS for lw in left):
                 if _is_direct_manifest_tokens(right):
                     return True
@@ -305,7 +344,11 @@ def _is_manifest_np(np: str) -> bool:
 
 
 def _trim_prepositional_tail(span: str) -> str:
-    """Cut off any non-content prepositional/relative modifier while preserving `<content> in/of <manifest>`."""
+    """Cut off any non-content prepositional/relative modifier while preserving explicit
+    `json file at/in workspace: resilience_manifest.json` locators and `<content> in/of <manifest>`."""
+    cleaned = span.strip(" .,;:!?()[]")
+    if _RESILIENCE_JSON_LOCATOR_PAT.match(cleaned):
+        return cleaned
     m = _RESILIENCE_PREP_BOUNDARY_PAT.search(span)
     trimmed = span[: m.start()] if m else span
     # Also stop at `in`/`of` unless immediately preceded by a manifest content noun.
@@ -348,12 +391,14 @@ def _sentence_confirms_manifest(sent: str) -> bool:
     for m in _RESILIENCE_PASSIVE_PRED_PAT.finditer(sent):
         before = sent[: m.start()].strip()
         # Strip leading reporting verb (`Verified resilience_manifest.json matches ...`,
-        # `I confirmed that the manifest is valid`, `Confirmed: resilience_manifest.json is valid`).
-        m_clause = None
-        for mc in re.finditer(r"\b(?:that|:)\s+", before):
-            m_clause = mc
-        if m_clause is not None:
-            before = before[m_clause.end() :].strip()
+        # `I confirmed that the manifest is valid`, `Confirmed: resilience_manifest.json is valid`),
+        # while preserving `the JSON file in the workspace: resilience_manifest.json` locators!
+        if not _RESILIENCE_JSON_LOCATOR_PAT.match(before.strip(" .,;:!?()[]")):
+            m_clause = None
+            for mc in re.finditer(r"\b(?:that|:)\s+", before):
+                m_clause = mc
+            if m_clause is not None:
+                before = before[m_clause.end() :].strip()
         before = re.sub(
             r"^(?:(?:i|we)\s+)?(?:verified|confirmed|validated)\s+", "", before
         ).strip()

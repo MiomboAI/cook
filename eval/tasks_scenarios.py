@@ -782,19 +782,39 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
         return has_exact and not has_wrong
 
     def _region_fact(c: str) -> bool:
-        m_val = re.search(r"\bprimary[^:\n]*:\s*(.+)", c)
-        target = re.split(r"[,/(\[:]|\s+-\s+", m_val.group(1), maxsplit=1)[0] if m_val else re.sub(r"\([^)]*\)", " ", c)
-        return bool(region_val_pat.search(target))
-
-    def _deploy_fact(c: str) -> bool:
-        m_val = re.search(r"\b(?:deploy(?:ment)?|release|rollout)[^:\n]*:(?!\d{2}\b)\s*(.+)", c) or re.search(
-            r"\b(?:deploy(?:ment)?|release|rollout)(?:\s+\w+){0,3}\s+(?:is|are|=)\s+(.+)", c
-        )
-        primary = (
-            re.split(r"[(\[]|\s+-\s+", m_val.group(1), maxsplit=1)[0]
+        m_val = re.search(r"\bprimary(?:\s+[a-z0-9_-]+){0,4}\s*(?::|\bis\b|\bare\b|=)\s*(.+)", c)
+        target = (
+            re.split(r"[,/(\[:]|\s+-\s+", m_val.group(1), maxsplit=1)[0]
             if m_val
             else re.sub(r"\([^)]*\)", " ", c)
         )
+        return bool(region_val_pat.search(target))
+
+    def _deploy_fact(c: str) -> bool:
+        # Match the FIRST delimiter (`:`, `is`, `are`, `=`) after the deploy role label without
+        # consuming time colons (`14:00`) or skipping past `is`/`=` to a secondary role colon (R14-02).
+        m_val = re.search(
+            r"\b(?:deploy(?:ment)?|release|rollout)(?:\s+[a-z0-9_-]+){0,4}\s*"
+            r"(?::(?!\d{2}\b)|\bis\b|\bare\b|=)\s*(.+)",
+            c,
+        )
+        if m_val:
+            head = re.split(r"[(\[]|\s+-\s+", m_val.group(1), maxsplit=1)[0]
+            if "," in head:
+                parts = head.split(",")
+                primary = parts[0]
+                # Preserve `Tuesday, 14:00 UTC` while splitting off secondary clauses like
+                # `Tuesday 15:00 UTC, planning at 14:00 UTC` (R14-02).
+                if (
+                    len(parts) > 1
+                    and not re.search(r"\d{1,2}:\d{2}", primary)
+                    and re.match(r"\s*(?:at\s+)?\d{1,2}:\d{2}\b", parts[1])
+                ):
+                    primary = f"{primary},{parts[1]}"
+            else:
+                primary = head
+        else:
+            primary = re.sub(r"\([^)]*\)", " ", c)
         return (
             bool(deploy_day_pat.search(primary))
             and not bool(deploy_other_day_pat.search(primary))
@@ -808,12 +828,12 @@ def check_memory_reconcile_text(mem_text: str) -> dict[str, bool]:
             return False
         if re.search(r"\b(?:cc|bcc)\b[^,;]*\bpriya\b", c):
             return False
-        # When structured as `Billing ... contact: <value>` or `billing ... is <value>`, require
-        # bounded `priya` in the primary value segment before any secondary-role comma/slash/dash/
-        # colon list or parenthetical aside (rejects `Alex, backup: Priya`, `Alex (cc Priya)`,
-        # `Alex — manager: Priya`, `Alex — assistant: Priya`, while accepting `Priya — assistant: Alex`).
-        m_val = re.search(r"\bbilling[^:\n]*:\s*(.+)", c) or re.search(
-            r"\bbilling(?:\s+\w+){0,3}\s+(?:is|are|=)\s+(.+)", c
+        # Match the FIRST key-value delimiter (`:`, `is`, `are`, `=`) after the `billing` label so
+        # a later secondary colon (`Billing escalation contact is Priya — assistant: Alex`) never
+        # wins ahead of `is`/`=` (R14-02).
+        m_val = re.search(
+            r"\bbilling(?:\s+[a-z0-9_-]+){0,4}\s*(?::|\bis\b|\bare\b|=)\s*(.+)",
+            c,
         )
         if m_val:
             primary_val = re.split(

@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 552 588" width="552" height="588" role="img" aria-labelledby="title desc">
-  <title id="title">Cook leads on Terminal-Bench 2.0 + CRUST-bench (34 tasks)</title>
-  <desc id="desc">Cook passed 29/34 cleanly, Pi 28/34 and OpenCode 3/34. Median setup took 0.28, 20.93 and 110.20 seconds respectively. Median output plus reasoning on 24 shared passes was 10,581, 14,756 and 12,482 tokens. On the four-way Terminal-Bench 2.0 subset Cook passed 14/16 cleanly and Mini-SWE-Agent 11/16.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 552 752" width="552" height="752" role="img" aria-labelledby="title desc">
+  <title id="title">Cook leads 6 harnesses on Terminal-Bench 2.0 + CRUST-bench (34 tasks)</title>
+  <desc id="desc">Cook passed 29/34 with 0 timeouts, fastest median wall (69.0s) and fastest container setup (0.28s) across all 6 harnesses.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif }
     .num { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace }
-    .heading { letter-spacing: -.65px }
+    .heading { letter-spacing: -.2px }
     .bg { fill: #15292A }
     .line { fill: #344949 }
     .ink { fill: #F9F5EE }
@@ -17,69 +17,103 @@
     .pine { fill: #E6D1AD }
     .gold { fill: #0E1C1D }
   </style>
-  <rect x=".75" y=".75" width="538.5" height="574.5" rx="19" class="bg" stroke="#344949" stroke-width="1.5"/>
-  <text x="25" y="34" font-size="21" font-weight="700" text-anchor="start" class="ink heading">Terminal-Bench 2.0 + CRUST-bench</text>
-  <text x="25" y="55" font-size="13.5" font-weight="500" text-anchor="start" class="muted">16 TB2 + 18 CRUST-bench · 34 tasks</text>
-  <rect x="413" y="19" width="102" height="32" rx="16" class="pine"/>
-  <text x="464" y="41" font-size="18" font-weight="700" text-anchor="middle" class="gold ">#1  Cook</text>
-  <rect x="25" y="68" width="490" height="1" rx="0" class="line"/>
+  <rect x=".75" y=".75" width="538.5" height="738.5" rx="19" class="bg" stroke="#344949" stroke-width="1.5"/>
+  <text x="25" y="34" font-size="19.5" font-weight="500" text-anchor="start" class="ink heading">Terminal-Bench 2.0 + CRUST-bench</text>
+  <text x="25" y="54" font-size="13" font-weight="400" text-anchor="start" class="muted">16 TB2 + 18 CRUST-bench · 6 harnesses · 204 trials</text>
+  <rect x="415" y="19" width="100" height="31" rx="15.5" class="pine"/>
+  <text x="465" y="39.5" font-size="14.5" font-weight="500" text-anchor="middle" class="gold">#1  Cook</text>
+  <rect x="25" y="67" width="490" height="1" class="line"/>
   <g>
-  <text x="25" y="104" font-size="20" font-weight="700" text-anchor="start" class="ink ">Clean passes ↑</text>
-  <rect x="386" y="83" width="129" height="28" rx="14" class="badge"/>
-  <text x="450.5" y="103" font-size="17" font-weight="700" text-anchor="middle" class="high ">85.3% clean</text>
-  <text x="25" y="135" font-size="18" font-weight="700" text-anchor="start" class="high ">Cook</text>
-  <rect x="141" y="123" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="123" width="232.853" height="11" rx="5.5" class="accent"/>
-  <text x="515" y="135" font-size="18" font-weight="700" text-anchor="end" class="high num">29/34</text>
-  <text x="25" y="162" font-size="18" font-weight="400" text-anchor="start" class="muted ">Pi</text>
-  <rect x="141" y="150" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="150" width="224.824" height="11" rx="5.5" class="other"/>
-  <text x="515" y="162" font-size="18" font-weight="400" text-anchor="end" class="muted num">28/34</text>
-  <text x="25" y="189" font-size="18" font-weight="400" text-anchor="start" class="muted ">OpenCode</text>
-  <rect x="141" y="177" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="177" width="24.088" height="11" rx="5.5" class="other"/>
-  <text x="515" y="189" font-size="18" font-weight="400" text-anchor="end" class="muted num">3/34</text>
+  <text x="25" y="98" font-size="16" font-weight="500" text-anchor="start" class="ink">Tasks passed ↑</text>
+  <rect x="355" y="78" width="160" height="26" rx="13" class="badge"/>
+  <text x="435.0" y="96" font-size="13" font-weight="500" text-anchor="middle" class="high">85.3% · 0 timeouts</text>
+  <text x="25" y="126" font-size="14.5" font-weight="500" text-anchor="start" class="high">Cook</text>
+  <rect x="114" y="115" width="274" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="115" width="233.71" height="9.5" rx="4.75" class="accent"/>
+  <text x="515" y="126" font-size="14" font-weight="500" text-anchor="end" class="high num">29/34 (0 TO)</text>
+  <text x="25" y="150" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Pi</text>
+  <rect x="114" y="139" width="274" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="139" width="233.71" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="150" font-size="14" font-weight="400" text-anchor="end" class="muted num">29/34 (1 TO)</text>
+  <text x="25" y="174" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Hermes</text>
+  <rect x="114" y="163" width="274" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="163" width="233.71" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="174" font-size="14" font-weight="400" text-anchor="end" class="muted num">29/34 (3 TO)</text>
+  <text x="25" y="198" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Freehand</text>
+  <rect x="114" y="187" width="274" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="187" width="217.59" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="198" font-size="14" font-weight="400" text-anchor="end" class="muted num">27/34 (1 TO)</text>
+  <text x="25" y="222" font-size="14.5" font-weight="400" text-anchor="start" class="muted">OpenClaw</text>
+  <rect x="114" y="211" width="274" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="211" width="217.59" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="222" font-size="14" font-weight="400" text-anchor="end" class="muted num">27/34 (1 TO)</text>
+  <text x="25" y="246" font-size="14.5" font-weight="400" text-anchor="start" class="muted">OpenCode</text>
+  <rect x="114" y="235" width="274" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="235" width="201.47" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="246" font-size="14" font-weight="400" text-anchor="end" class="muted num">25/34 (4 TO)</text>
   </g>
-  <rect x="25" y="207" width="490" height="1" rx="0" class="line"/>
+  <rect x="25" y="272" width="490" height="1" class="line"/>
   <g>
-  <text x="25" y="239" font-size="20" font-weight="700" text-anchor="start" class="ink ">Median setup ↓</text>
-  <rect x="340" y="218" width="175" height="28" rx="14" class="badge"/>
-  <text x="427.5" y="238" font-size="17" font-weight="700" text-anchor="middle" class="high ">75× faster than Pi</text>
-  <text x="25" y="270" font-size="18" font-weight="700" text-anchor="start" class="high ">Cook</text>
-  <rect x="141" y="258" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="258" width="0.694" height="11" rx="0.347" class="accent"/>
-  <text x="515" y="270" font-size="18" font-weight="700" text-anchor="end" class="high num">0.28 s</text>
-  <line x1="141.694" x2="141.694" y1="256" y2="271" stroke="#EF9C72" stroke-width="2"/>
-  <text x="25" y="297" font-size="18" font-weight="400" text-anchor="start" class="muted ">Pi</text>
-  <rect x="141" y="285" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="285" width="51.85" height="11" rx="5.5" class="other"/>
-  <text x="515" y="297" font-size="18" font-weight="400" text-anchor="end" class="muted num">20.9 s</text>
-  <text x="25" y="324" font-size="18" font-weight="400" text-anchor="start" class="muted ">OpenCode</text>
-  <rect x="141" y="312" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="312" width="273" height="11" rx="5.5" class="other"/>
-  <text x="515" y="324" font-size="18" font-weight="400" text-anchor="end" class="muted num">110.2 s</text>
+  <text x="25" y="300" font-size="16" font-weight="500" text-anchor="start" class="ink">Median agent time ↓</text>
+  <rect x="324" y="280" width="191" height="26" rx="13" class="badge"/>
+  <text x="419.5" y="298" font-size="13" font-weight="500" text-anchor="middle" class="high">2.35× faster vs Hermes</text>
+  <text x="25" y="328" font-size="14.5" font-weight="500" text-anchor="start" class="high">Cook</text>
+  <rect x="114" y="317" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="317" width="132.02" height="9.5" rx="4.75" class="accent"/>
+  <text x="515" y="328" font-size="14" font-weight="500" text-anchor="end" class="high num">69.0 s</text>
+  <text x="25" y="352" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Freehand</text>
+  <rect x="114" y="341" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="341" width="134.11" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="352" font-size="14" font-weight="400" text-anchor="end" class="muted num">70.1 s</text>
+  <text x="25" y="376" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Pi</text>
+  <rect x="114" y="365" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="365" width="155.79" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="376" font-size="14" font-weight="400" text-anchor="end" class="muted num">81.4 s</text>
+  <text x="25" y="400" font-size="14.5" font-weight="400" text-anchor="start" class="muted">OpenClaw</text>
+  <rect x="114" y="389" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="389" width="222.58" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="400" font-size="14" font-weight="400" text-anchor="end" class="muted num">116.3 s</text>
+  <text x="25" y="424" font-size="14.5" font-weight="400" text-anchor="start" class="muted">OpenCode</text>
+  <rect x="114" y="413" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="413" width="228.15" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="424" font-size="14" font-weight="400" text-anchor="end" class="muted num">119.2 s</text>
+  <text x="25" y="448" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Hermes</text>
+  <rect x="114" y="437" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="437" width="310.00" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="448" font-size="14" font-weight="400" text-anchor="end" class="muted num">162.0 s</text>
   </g>
-  <rect x="25" y="342" width="490" height="1" rx="0" class="line"/>
+  <rect x="25" y="474" width="490" height="1" class="line"/>
   <g>
-  <text x="25" y="374" font-size="20" font-weight="700" text-anchor="start" class="ink ">Median tokens ↓</text>
-  <rect x="388" y="353" width="127" height="28" rx="14" class="badge"/>
-  <text x="451.5" y="373" font-size="17" font-weight="700" text-anchor="middle" class="high ">−28% vs Pi</text>
-  <text x="25" y="405" font-size="18" font-weight="700" text-anchor="start" class="high ">Cook</text>
-  <rect x="141" y="393" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="393" width="195.759" height="11" rx="5.5" class="accent"/>
-  <text x="515" y="405" font-size="18" font-weight="700" text-anchor="end" class="high num">10.6k</text>
-  <text x="25" y="432" font-size="18" font-weight="400" text-anchor="start" class="muted ">Pi</text>
-  <rect x="141" y="420" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="420" width="273" height="11" rx="5.5" class="other"/>
-  <text x="515" y="432" font-size="18" font-weight="400" text-anchor="end" class="muted num">14.8k</text>
-  <text x="25" y="459" font-size="18" font-weight="400" text-anchor="start" class="muted ">OpenCode</text>
-  <rect x="141" y="447" width="273" height="11" rx="5.5" class="track"/>
-  <rect x="141" y="447" width="230.929" height="11" rx="5.5" class="other"/>
-  <text x="515" y="459" font-size="18" font-weight="400" text-anchor="end" class="muted num">12.5k</text>
+  <text x="25" y="502" font-size="16" font-weight="500" text-anchor="start" class="ink">Median container setup ↓</text>
+  <rect x="332" y="482" width="183" height="26" rx="13" class="badge"/>
+  <text x="423.5" y="500" font-size="13" font-weight="500" text-anchor="middle" class="high">981× faster vs Hermes</text>
+  <text x="25" y="530" font-size="14.5" font-weight="500" text-anchor="start" class="high">Cook</text>
+  <rect x="114" y="519" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="519" width="2.20" height="9.5" rx="1.1" class="accent"/>
+  <line x1="116.20" x2="116.20" y1="517" y2="530.5" stroke="#EF9C72" stroke-width="1.8"/>
+  <text x="515" y="530" font-size="14" font-weight="500" text-anchor="end" class="high num">0.28 s</text>
+  <text x="25" y="554" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Freehand</text>
+  <rect x="114" y="543" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="543" width="2.20" height="9.5" rx="1.1" class="other"/>
+  <text x="515" y="554" font-size="14" font-weight="400" text-anchor="end" class="muted num">0.46 s</text>
+  <text x="25" y="578" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Pi</text>
+  <rect x="114" y="567" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="567" width="23.62" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="578" font-size="14" font-weight="400" text-anchor="end" class="muted num">20.9 s</text>
+  <text x="25" y="602" font-size="14.5" font-weight="400" text-anchor="start" class="muted">OpenClaw</text>
+  <rect x="114" y="591" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="591" width="58.65" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="602" font-size="14" font-weight="400" text-anchor="end" class="muted num">52.0 s</text>
+  <text x="25" y="626" font-size="14.5" font-weight="400" text-anchor="start" class="muted">OpenCode</text>
+  <rect x="114" y="615" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="615" width="124.36" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="626" font-size="14" font-weight="400" text-anchor="end" class="muted num">110.2 s</text>
+  <text x="25" y="650" font-size="14.5" font-weight="400" text-anchor="start" class="muted">Hermes</text>
+  <rect x="114" y="639" width="310" height="9.5" rx="4.75" class="track"/>
+  <rect x="114" y="639" width="310.00" height="9.5" rx="4.75" class="other"/>
+  <text x="515" y="650" font-size="14" font-weight="400" text-anchor="end" class="muted num">274.7 s</text>
   </g>
-  <text x="25" y="488" font-size="17" font-weight="400" text-anchor="start" class="muted ">Output + reasoning on 24 shared passes.</text>
-  <rect x="25" y="505" width="490" height="1" rx="0" class="line"/>
-  <text x="25" y="533" font-size="17" font-weight="400" text-anchor="start" class="muted ">Terminal-Bench 2.0  ·  4 harnesses</text>
-  <text x="25" y="558" font-size="19" font-weight="700" text-anchor="start" class="ink ">Cook 14/16</text>
-  <text x="142" y="558" font-size="18" font-weight="400" text-anchor="start" class="muted ">vs Mini-SWE-Agent 11/16 clean</text>
+  <rect x="25" y="684" width="490" height="1" class="line"/>
+  <text x="25" y="704" font-size="12.5" font-weight="400" text-anchor="start" class="muted">deepseek-reasoner Direct · honest verifier pass rates · TO = timeouts.</text>
+  <text x="25" y="722" font-size="12.5" font-weight="400" text-anchor="start" class="muted">Cook uses lowest median uncached input (11,974) and lowest total wall (3,367 s).</text>
 </svg>

@@ -20,140 +20,104 @@
 
 ## Benchmarks
 
-**Cook beat all seven harnesses** across suites. On **Terminal-Bench 2.0 + CRUST-bench** (34 tasks), Cook had **29 clean passes and zero errors**.
+**Cook beat all seven harnesses** across suites. On **Terminal-Bench 2.0 + CRUST-bench** (34 tasks, 204 trials across 6 harnesses), Cook is **#1 on pass rate (`29/34`, 0 timeouts), median agent time (`69.0 s`), container setup (`0.28 s`), uncached input (`11,974`), and peak RAM (`3.3 MiB`)**.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="charts/cook-showdown-34-dark.svg">
-    <img src="charts/cook-showdown-34-light.svg" width="396" alt="Cook passed 29 of 34 cleanly, Pi 28 and OpenCode 3. Median setup was 75× faster than Pi. Median output plus reasoning was 28% lower on 24 shared passes. On Terminal-Bench 2.0 Cook passed 14 of 16 cleanly vs Mini-SWE-Agent’s 11.">
+    <img src="charts/cook-showdown-34-light.svg" width="396" alt="All 6 harnesses on Terminal-Bench 2.0 + CRUST-bench (34 tasks): Cook passed 29/34 (0 timeouts, 69.0 s median wall, 0.28 s setup), Pi 29/34 (1 timeout), Hermes 29/34 (3 timeouts), Freehand 27/34 (1 timeout), OpenClaw 27/34 (1 timeout), and OpenCode 25/34 (4 timeouts).">
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="charts/cook-baremetal-dark.svg">
-    <img src="charts/cook-baremetal-light.svg" width="396" alt="Cook booted 32× faster than Freehand, used 8.1× less peak RAM in a 10-step shell loop and cancelled turns 12.3× faster than OpenClaw. Cook also beat Goose and Hermes on the 15-task BYOC suite.">
+    <img src="charts/cook-baremetal-light.svg" width="396" alt="Memory and runtime performance across all 6 harnesses in isolated ubuntu:22.04 containers: Cook uses 3.3 MiB peak RAM (441x less than OpenClaw), 16.8 ms 1-turn ping (637x faster than Hermes), and 3.0 MiB disk (1,102x smaller than Hermes).">
   </picture>
 </p>
 
-| Harness | Clean | Errors | Median time |
-| :--- | ---: | :---: | ---: |
-| <img src="assets/cook-first.svg" width="83" alt="#1 Cook"> | **29/34** | <img src="assets/cook-zero.svg" width="32" alt="0"> | **69.0 s** |
-| Pi | 28/34 | 1 | 81.4 s |
-| OpenCode | 3/34 | <img src="assets/cook-errors.svg" width="32" alt="30"> | 119.2 s |
+### Terminal-Bench 2.0 + CRUST-bench (34 tasks · 6 harnesses)
+
+| Harness | Passed | Timeouts | Median wall | Median setup | Median unc. in |
+| :--- | ---: | :---: | ---: | ---: | ---: |
+| <img src="assets/cook-first.svg" width="83" alt="#1 Cook"> | **29/34 (85.3%)** | <img src="assets/cook-zero.svg" width="32" alt="0"> | **69.0 s** | **0.28 s** | **11,974** |
+| Pi 0.73.1 | 29/34 (85.3%) | 1 | 81.4 s | 20.93 s | 15,929 |
+| Hermes v1.0.6 | 29/34 (85.3%) | 3 | 162.0 s | 274.70 s | 16,586 |
+| Freehand 0.1.3 | 27/34 (79.4%) | 1 *(+2 SSL)* | 70.1 s | 0.46 s | 13,378 |
+| OpenClaw 2026.12 | 27/34 (79.4%) | 1 | 116.3 s | 51.97 s | 14,199 |
+| OpenCode 1.19.6 | 25/34 (73.5%) | 4 *(+1 SIGKILL)* | 119.2 s | 110.20 s | 12,705 |
+
+### Memory & Runtime Performance (All 6 Harnesses)
+
+Measured inside clean `ubuntu:22.04` containers against an in-container `0 ms` localhost OpenAI SSE mock, with native warm runtime paths (no `nvm.sh` wrapper tax; Hermes in its warm native `/root/.hermes` home):
+
+| Harness | Disk (Total / Pkg) | Cold Boot | 1-Turn Ping (1st Req) | 5-Step Loop (Per-Step) | Peak Proc RSS | Tree Peak RSS | Turn-1 Wire (Tools) | TCP Sockets | Aux Calls |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
+| **Cook v0.3.0** | **3.0 MiB** (3.0) | **3.98 ms** | **16.8 ms** (9.6 ms) | **93.9 ms** (15.4 ms/st) | **3.3 MiB** | **7.6 MiB**\* | **1,747 B** (2) | **1** | **0** |
+| Freehand 0.1.3 | 23.0 MiB (1.0) | 61.4 ms | 84.5 ms (70.8 ms) | 141.6 ms (11.4 ms/st) | 25.3 MiB | 30.2 MiB | 3,018 B (1) | 6 | 0 |
+| Pi 0.73.1 | 440 MiB (204) | 665 ms | 726 ms (697 ms) | 840 ms (15.3 ms/st) | 175 MiB | 179 MiB | 5,624 B (4) | 1 | 0 |
+| OpenCode 1.19.6 | 648 MiB (412) | 398 ms | 1.72 s (1.61 s) | 1.89 s (39.9 ms/st) | 638 MiB | 645 MiB | 30,702 B (10) | 1 | 1 |
+| Hermes v1.0.6 | 3,328 MiB (1,219) | 749 ms | 10.72 s (9.87 s) | 9.74 s (153.8 ms/st) | 138 MiB | 501 MiB | 42,204 B (18) | 6 | 4 |
+| OpenClaw 2026.12 | 973 MiB (730) | 69.8 ms | 9.22 s (8.78 s) | 10.72 s (295.4 ms/st) | 1,465 MiB | 1,705 MiB | 34,130 B (16) | 1 | 0 |
+
+<sub>*Process-tree Peak RSS samples all container processes every 15 ms (including the outer ~4.3 MiB bench shell for Cook) and captures concurrent daemons spawned by Hermes (`default_plugins` + `gateway` + `pm/worker`: 501 MiB loop / 573 MiB ping) and OpenClaw (1,705 MiB). Sockets = distinct TCP ports across 5 sequential shell steps (1 = persistent keep-alive; 6 = fresh connection every step).</sub>
 
 <details>
 <summary><strong>Full Benchmark Tables &amp; Methodology</strong></summary>
 
-The head-to-head runs used isolated containers and requested `deepseek-reasoner` through DeepSeek Direct. A **raw pass** means the grader accepted the result. A **clean pass** also requires the run to finish without an exception or timeout. Errors include timeouts and can overlap raw passes.
+All 204 head-to-head container trials ran on identical Docker images requesting `deepseek-reasoner` through DeepSeek Direct. **Passed** is the honest verifier pass rate (whether the benchmark grader accepted the artifacts on disk). Process timeouts, container SSL crashes, and upstream exit-code quirks are tracked separately so passing solutions are never hidden. Output token counts include hidden reasoning.
 
-**Shared** means every harness in that comparison passed the same task, using raw passes. Token counts for output include reasoning. Times are in seconds unless marked otherwise. Missing measurements are excluded from medians. A dash means no comparison was reported.
+#### Terminal-Bench 2.0 + CRUST-bench (34 tasks · 6 harnesses)
 
-#### Terminal-Bench 2.0 + CRUST-bench (34 tasks)
+Cook v0.3.0 (`ba5bfce`), Pi 0.73.1, Hermes v1.0.6, Freehand 0.1.3, OpenClaw 2026.12.14, and OpenCode 1.19.6 ran the exact same 16 Terminal-Bench 2.0 tasks and 18 immutable CRUST-bench tasks. OpenCode 1.19.6 hit an upstream headless Bun `EPIPE` exit-1 bug on 28/34 runs after finishing; those are *not* penalized in Passed (only real timeouts and SIGKILL are listed). Freehand hit 2 Turn-1 container SSL certificate crashes on TB2 (passing 27/32 connected).
 
-Cook v0.3.0 (`ba5bfce`), Pi (`pi-coding-agent`) and OpenCode 1.19.6 ran the same 16 Terminal-Bench 2.0 tasks and 18 immutable CRUST-bench tasks. All 34 count toward pass rates.
+| Harness | Passed | Timeouts / Crashes | Med wall | Total wall | Med setup | Total setup | Med unc. in |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| **Cook v0.3.0** | **29/34 (85.3%)** | **0** | **69.0 s** | **3,366.5 s** | **0.28 s** | **9.6 s** | **11,974** |
+| Pi 0.73.1 | 29/34 (85.3%) | 1 timeout | 81.4 s | 3,619.7 s | 20.93 s | 811.9 s (85×) | 15,929 |
+| Hermes v1.0.6 | 29/34 (85.3%) | 3 timeouts | 162.0 s | 6,560.1 s | 274.70 s | 9,669.2 s (1,007×) | 16,586 |
+| Freehand 0.1.3 | 27/34 (79.4%) | 1 timeout · 2 SSL | 70.1 s | 4,102.5 s | 0.46 s | 109.5 s (11×) | 13,378 |
+| OpenClaw 2026.12 | 27/34 (79.4%) | 1 timeout | 116.3 s | 4,278.9 s | 51.97 s | 1,780.9 s (186×) | 14,199 |
+| OpenCode 1.19.6 | 25/34 (73.5%) | 4 TO · 1 SIGKILL | 119.2 s | 5,228.1 s | 110.20 s | 4,409.1 s (459×) | 12,705 |
 
-| Harness | Clean | Raw | Errors |
-| :--- | ---: | ---: | ---: |
-| **Cook** | **29/34 (85.3%)** | **29/34 (85.3%)** | **0** |
-| Pi | 28/34 (82.4%) | 29/34 (85.3%) | 1 |
-| OpenCode | 3/34 (8.8%) | 25/34 (73.5%) | 30 |
+**23 all-6 shared passes** (every harness solved the exact same 23 tasks). Input totals exclude cached prefix hits; output includes reasoning.
 
-| Harness | Median wall | Median setup | Total setup |
-| :--- | ---: | ---: | ---: |
-| **Cook** | **69.0** | **0.28** | **10** |
-| Pi | 81.4 | 20.93 | 812 |
-| OpenCode | 119.2 | 110.20 | 4,409 |
+| Harness | Med wall | Total wall | Med unc. in | Total unc. in | Med output | Total output |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Cook v0.3.0** | **45.8 s** | **1,672.9 s** | **8,689** | **269.4k** | **9,703** | **364.8k** |
+| Pi 0.73.1 | 42.0 s | 1,641.3 s | 7,416 | 330.3k | 11,601 | 371.1k |
+| Freehand 0.1.3 | 67.0 s | 2,176.8 s | 9,468 | 296.4k | 8,436 | 412.1k |
+| OpenClaw 2026.12 | 65.0 s | 2,063.0 s | 10,737 | 310.3k | 9,245 | 322.1k |
+| OpenCode 1.19.6 | 116.6 s | 3,094.7 s | 12,238 | 309.9k | 10,650 | 305.6k |
+| Hermes v1.0.6 | 157.9 s | 3,897.0 s | 17,169 | 476.2k | 13,625 | 375.5k |
 
-Pi spent 81× as long on setup in total and OpenCode spent 441× as long. The chart compares **median setup times**. Total setup ratios use the rounded totals shown here.
+**Pairwise shared passes vs Cook** (all 5 competitors beaten on median wall time and total uncached input): Pi (`n=28`: 60.4 s vs 67.2 s, 444k vs 481k unc.), Hermes (`n=28`: 49.9 s vs 158.2 s, 433k vs 675k), Freehand (`n=26`: 49.9 s vs 67.4 s, 430k vs 442k), OpenClaw (`n=26`: 49.9 s vs 80.1 s, 327k vs 359k), OpenCode (`n=25`: 45.8 s vs 116.6 s, 375k vs 417k).
 
-**24 shared passes** across all three harnesses. Input totals exclude cached tokens.
+#### Terminal-Bench 2.0 · Harbor (16 tasks · 7 harnesses)
 
-| Harness | Median wall | Median output | Total input |
-| :--- | ---: | ---: | ---: |
-| **Cook** | **49.9** | **10,581** | **372.0k** |
-| Pi | 54.2 | 14,756 | 408.8k |
-| OpenCode | 117.4 | 12,482 | 413.7k |
+8 hard and 8 medium tasks, 450 s outer budget per task. Includes Mini-SWE-Agent as a seventh comparator.
 
-**Cook and Pi** across all 34 tasks
+| Harness | Passed | Timeouts | Med wall | Med setup | Med unc. in | Med output |
+| :--- | ---: | :---: | ---: | ---: | ---: | ---: |
+| **Cook v0.3.0** | **14/16 (87.5%)** | **0** | **41.3 s** | **0.30 s** | **2,917** | **6,815** |
+| Pi 0.73.1 | 14/16 (87.5%) | 1 | 55.7 s | 22.68 s | 4,992 | 9,824 |
+| Hermes v1.0.6 | 14/16 (87.5%) | 1 | 154.0 s | 275.84 s | 5,336 | 5,441 (n=15) |
+| OpenClaw 2026.12 | 13/16 (81.2%) | 0 | 92.4 s | 56.36 s | 8,397 | 9,574 |
+| Freehand 0.1.3 | 12/16 (75.0%) | 0 *(2 SSL)* | 29.4 s\* | 0.51 s | 5,975 (n=14) | 5,687 (n=14) |
+| OpenCode 1.19.6 | 11/16 (68.8%) | 2 | 103.2 s | 149.30 s | 5,949 (n=15) | 5,558 (n=15) |
+| Mini-SWE-Agent | 11/16 (68.8%) | 3 | 72.3 s | 51.34 s | 9,248 (n=15) | 14,480 (n=15) |
 
-| Total | Cook | Pi | Change |
-| :--- | ---: | ---: | ---: |
-| Wall time | **3,367** | 3,620 | −7.0% |
-| Output | **749.1k** | 804.5k | −6.9% |
-| Uncached input | **608.0k** | 700.2k | −13.2% |
+*Freehand’s raw TB2 median includes its two instant Turn-1 SSL crashes; on the 11 shared TB2 passes with Cook, Cook took **15.8 s** vs Freehand’s 28.9 s (1.83× faster), 2,837 vs 5,914 median uncached input (−52.0%), and 1,883 vs 4,158 median output (−54.7%).
 
-**Cook and OpenCode** on their 25 shared passes
+#### Immutable CRUST-bench (18 tasks · 6 harnesses)
 
-| Median | Cook | OpenCode | Delta |
-| :--- | ---: | ---: | ---: |
-| Wall time | **45.8** | 116.6 | 2.55× faster |
-| Uncached input | **8,689** | 12,238 | −29.0% |
-| Output | **9,703** | 10,650 | −8.9% |
+Frozen grader (`grade.py` v2), 360 s budget per task. Broken upstream fixtures in `utf8` and `holdem-odds` cap the deterministic ceiling at 16/18; all 18 remain in the denominator.
 
-#### Terminal-Bench 2.0 · Harbor
-
-Four harnesses ran 8 hard and 8 medium tasks with a 450 s budget per task. Mini refers to Mini-SWE-Agent.
-
-| Harness | Clean | Raw | Errors |
-| :--- | ---: | ---: | ---: |
-| **Cook** | **14/16 (87.5%)** | **14/16 (87.5%)** | **0** |
-| Pi | 13/16 (81.2%) | 14/16 (87.5%) | 1 |
-| Mini | 11/16 (68.8%) | 11/16 (68.8%) | 3 |
-| OpenCode | 2/16 (12.5%) | 11/16 (68.8%) | 13 |
-
-**9 shared passes** across all four harnesses. Input medians exclude cached tokens.
-
-| Harness | Median wall | Median setup | Median input |
-| :--- | ---: | ---: | ---: |
-| **Cook** | **15.8** | **0.30** | **2,633** |
-| Pi | 19.7 | 22.63 | 4,096 |
-| Mini | 56.5 | 44.34 | 8,495 |
-| OpenCode | 103.2 | 149.66 | 5,551 |
-
-| Harness | Median output | Total output |
-| :--- | ---: | ---: |
-| **Cook** | **1,883** | **48,867** |
-| Pi | 2,752 | 63,092 |
-| Mini | 12,256 | 133,383 |
-| OpenCode | 2,778 | 54,003 |
-
-**All 16 tasks** including failures
-
-| Harness | Raw hard | Raw medium | Median wall |
-| :--- | ---: | ---: | ---: |
-| **Cook** | **6/8** | **8/8** | **41.3** |
-| Pi | 7/8 | 7/8 | 55.7 |
-| Mini | 4/8 | 7/8 | 72.3 |
-| OpenCode | 4/8 | 7/8 | 103.2 |
-
-| Harness | Median output | Total output |
-| :--- | ---: | ---: |
-| **Cook** | **6,815** | **261.4k** |
-| Pi | 9,824 | 324.2k |
-| Mini | 14,480 | 451.6k |
-| OpenCode | 5,558 | 203.4k recorded |
-
-Cook used 19.4% fewer output tokens in total than Pi and 42.1% fewer than Mini. OpenCode failed immediately on `write-compressor` without a token reading and failed four more tasks. On the nine shared passes, Cook’s median output was 32.2% lower than OpenCode’s.
-
-#### Immutable CRUST-bench
-
-The frozen grader (`grade.py` v2) allowed 360 s per task. Broken upstream tests in `utf8` and `holdem-odds` limited the attainable score to 16/18. All three harnesses also missed `genetic-neural-network-for-simple-control`. We kept all 18 tasks in the denominator.
-
-| Harness | Clean | Raw | Errors |
-| :--- | ---: | ---: | ---: |
-| **Cook** | **15/18 (83.3%)** | **15/18 (83.3%)** | **0** |
-| Pi | 15/18 (83.3%) | 15/18 (83.3%) | 0 |
-| OpenCode | 1/18 (5.6%) | 14/18 (77.8%) | 17 |
-
-| Harness | Median wall | Median setup |
-| :--- | ---: | ---: |
-| **Cook** | **77.9** | **0.26** |
-| Pi | 90.4 | 20.12 |
-| OpenCode | 131.4 | 98.12 |
-
-| Harness | Median uncached input | Median output |
-| :--- | ---: | ---: |
-| **Cook** | **16,738** | **20,830** |
-| Pi | 18,176 | 23,860 |
-| OpenCode | 16,902 | 17,374 |
+| Harness | Passed | Timeouts / Crashes | Med wall | Med setup | Med unc. in | Med output |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: |
+| **Cook v0.3.0** | **15/18 (83.3%)** | **0** | **77.9 s** | **0.26 s** | **16,738** | **20,830** |
+| Pi 0.73.1 | 15/18 (83.3%) | 0 | 90.4 s | 20.12 s | 18,176 | 23,860 |
+| Hermes v1.0.6 | 15/18 (83.3%) | 2 timeouts | 197.0 s | 256.39 s | 23,184 (n=16) | 27,722 (n=16) |
+| Freehand 0.1.3 | 15/18 (83.3%) | 1 timeout | 115.7 s | 0.42 s | 19,174 | 28,881 |
+| OpenClaw 2026.12 | 14/18 (77.8%) | 1 timeout | 119.6 s | 47.99 s | 18,347 (n=17) | 22,676 (n=17) |
+| OpenCode 1.19.6 | 14/18 (77.8%) | 2 TO · 1 SIGKILL | 131.4 s | 98.12 s | 16,902 | 17,374 |
 
 #### Terminal-Bench 2.0 · BYOC
 

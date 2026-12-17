@@ -20,7 +20,7 @@
 
 ## Benchmarks
 
-**Cook beat all seven harnesses** across suites. On 34 held-out tasks, Cook had **29 clean passes and zero errors**.
+**Cook beat all seven harnesses** across suites. On **Terminal-Bench 2.0 + CRUST-bench** (34 tasks), Cook had **29 clean passes and zero errors**.
 
 <p align="center">
   <picture>
@@ -46,7 +46,7 @@ The head-to-head runs used isolated containers and requested `deepseek-reasoner`
 
 **Shared** means every harness in that comparison passed the same task, using raw passes. Token counts for output include reasoning. Times are in seconds unless marked otherwise. Missing measurements are excluded from medians. A dash means no comparison was reported.
 
-#### 34 held-out tasks
+#### Terminal-Bench 2.0 + CRUST-bench (34 tasks)
 
 Cook v0.3.0 (`ba5bfce`), Pi (`pi-coding-agent`) and OpenCode 1.19.6 ran the same 16 Terminal-Bench 2.0 tasks and 18 immutable CRUST-bench tasks. All 34 count toward pass rates.
 

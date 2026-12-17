@@ -14,6 +14,14 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg"></a>
   <a href="https://www.rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2021-orange.svg"></a>
+  <a href="https://github.com/MiomboAI/cook/releases/tag/v0.3.0"><img alt="Release: v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-233E3F.svg"></a>
+</p>
+
+<p align="center">
+  <a href="https://miombo.com/cook/"><strong>Launch Page &amp; Film</strong></a> &middot;
+  <a href="https://miombo.com/cook/slides/">Interactive Slides</a> &middot;
+  <a href="https://miombo.com/cook/media/cook-v0.3.0-launch-slides.pdf">Slide Deck (PDF)</a> &middot;
+  <a href="https://github.com/MiomboAI/cook/releases/tag/v0.3.0">Prebuilt Binaries (v0.3.0)</a>
 </p>
 
 ## Design

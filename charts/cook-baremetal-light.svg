@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 552 588" width="552" height="588" role="img" aria-labelledby="title desc">
+  <title id="title">Cook on bare metal</title>
+  <desc id="desc">Compared with Freehand, Cook booted 32× faster, used 8.1× less peak memory in a 10-step bash loop, and ran ctl 11.9× faster and ping 7.0× faster. Cook cancelled a turn 12.3× faster than OpenClaw. The seven competitors were tested across separate suites.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif }
+    .num { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace }
+    .heading { letter-spacing: -.65px }
+    .bg { fill: #FFFFFF }
+    .line { fill: #DFE3E0 }
+    .ink { fill: #182F30 }
+    .muted { fill: #516168 }
+    .other { fill: #96A5AD }
+    .track { fill: #EBEFEE }
+    .accent { fill: #C86D4B }
+    .high { fill: #A34727 }
+    .badge { fill: #FBECE4 }
+    .pine { fill: #233E3F }
+    .gold { fill: #FBE8C8 }
+  </style>
+  <rect x=".75" y=".75" width="538.5" height="574.5" rx="19" class="bg" stroke="#DFE3E0" stroke-width="1.5"/>
+  <text x="25" y="44" font-size="26" font-weight="700" text-anchor="start" class="ink heading">Bare-metal results</text>
+  <rect x="413" y="19" width="102" height="32" rx="16" class="pine"/>
+  <text x="464" y="41" font-size="18" font-weight="700" text-anchor="middle" class="gold ">#1  Cook</text>
+  <rect x="25" y="68" width="490" height="1" rx="0" class="line"/>
+  <text x="25" y="99" font-size="19" font-weight="700" text-anchor="start" class="ink ">Cook vs Freehand</text>
+  <g>
+  <text x="25" y="131" font-size="18" font-weight="500" text-anchor="start" class="ink ">Cold boot</text>
+  <text x="515" y="131" font-size="19" font-weight="700" text-anchor="end" class="high ">32× faster</text>
+  <rect x="25" y="143" width="246" height="11" rx="5.5" class="track"/>
+  <rect x="25" y="143" width="246" height="11" rx="5.5" class="accent"/>
+  <text x="515" y="155" font-size="17" font-weight="400" text-anchor="end" class="muted num">2.6 ms vs 82.3 ms</text>
+  </g>
+  <g>
+  <text x="25" y="196" font-size="18" font-weight="500" text-anchor="start" class="ink ">Peak RAM · 10 steps</text>
+  <text x="515" y="196" font-size="19" font-weight="700" text-anchor="end" class="high ">8.1× less RAM</text>
+  <rect x="25" y="208" width="246" height="11" rx="5.5" class="track"/>
+  <rect x="25" y="208" width="62.269" height="11" rx="5.5" class="accent"/>
+  <text x="515" y="220" font-size="17" font-weight="400" text-anchor="end" class="muted num">4.4 MiB vs 35.8 MiB</text>
+  </g>
+  <g>
+  <text x="25" y="261" font-size="18" font-weight="500" text-anchor="start" class="ink ">Control CLI · ctl</text>
+  <text x="515" y="261" font-size="19" font-weight="700" text-anchor="end" class="high ">11.9× faster</text>
+  <rect x="25" y="273" width="246" height="11" rx="5.5" class="track"/>
+  <rect x="25" y="273" width="91.481" height="11" rx="5.5" class="accent"/>
+  <text x="515" y="285" font-size="17" font-weight="400" text-anchor="end" class="muted num">1.23 ms vs 14.66 ms</text>
+  </g>
+  <g>
+  <text x="25" y="326" font-size="18" font-weight="500" text-anchor="start" class="ink ">Warm ping</text>
+  <text x="515" y="326" font-size="19" font-weight="700" text-anchor="end" class="high ">7.0× faster</text>
+  <rect x="25" y="338" width="246" height="11" rx="5.5" class="track"/>
+  <rect x="25" y="338" width="53.812" height="11" rx="5.5" class="accent"/>
+  <text x="515" y="350" font-size="17" font-weight="400" text-anchor="end" class="muted num">1.18 ms vs 8.29 ms</text>
+  </g>
+  <rect x="25" y="370" width="490" height="1" rx="0" class="line"/>
+  <text x="25" y="400" font-size="19" font-weight="700" text-anchor="start" class="ink ">Cook vs OpenClaw</text>
+  <g>
+  <text x="25" y="431" font-size="18" font-weight="500" text-anchor="start" class="ink ">Turn cancel</text>
+  <text x="515" y="431" font-size="19" font-weight="700" text-anchor="end" class="high ">12.3× faster</text>
+  <rect x="25" y="443" width="246" height="11" rx="5.5" class="track"/>
+  <rect x="25" y="443" width="94.556" height="11" rx="5.5" class="accent"/>
+  <text x="515" y="455" font-size="17" font-weight="400" text-anchor="end" class="muted num">32 ms vs 393 ms</text>
+  </g>
+  <rect x="25" y="478" width="490" height="1" rx="0" class="line"/>
+  <text x="25" y="507" font-size="19" font-weight="700" text-anchor="start" class="ink ">Cook beat 7 harnesses across suites</text>
+  <text x="25" y="533" font-size="17" font-weight="400" text-anchor="start" class="muted ">Pi, OpenCode, Mini-SWE-Agent, Goose,</text>
+  <text x="25" y="557" font-size="17" font-weight="400" text-anchor="start" class="muted ">Hermes, OpenClaw and Freehand.</text>
+</svg>

@@ -7,26 +7,37 @@
 
 <p align="center">
   <strong>A minimal Rust harness for AI agents that can modify their own code.</strong><br>
-  Two tools &middot; ~2.9 MiB on Linux &middot; 2.6 ms boot
+  Two tools &middot; 3.1 MiB static binary &middot; 3.98 ms cold boot &middot; OpenAI Responses, Chat &amp; Anthropic native
 </p>
 
 <p align="center">
   <a href="#install"><strong>Install Cook</strong></a> &nbsp;·&nbsp;
-  <a href="paper/cook_paper.pdf"><strong>Paper (PDF)</strong></a> (<a href="paper/cook_paper.tex">LaTeX</a>) &nbsp;·&nbsp;
+  <a href="paper/cook_paper.pdf"><strong>Paper v2 (17-page PDF)</strong></a> (<a href="paper/cook_paper.tex">LaTeX</a> · <a href="paper/references.bib">BibTeX</a>) &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/#launch-film">48s film</a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/slides/">Slides</a> &nbsp;·&nbsp;
-  <a href="https://github.com/MiomboAI/cook/releases/tag/v0.3.0">v0.3.0</a> &nbsp;·&nbsp;
+  <a href="https://miombo.com/cook/">Web</a> &nbsp;·&nbsp;
   <a href="LICENSE">MIT</a>
 </p>
 
 ## Benchmarks
 
-**Cook beat all seven harnesses** across suites. On **Terminal-Bench 2.0 + CRUST-bench** (34 tasks, 204 trials across 6 harnesses), Cook is **#1 on pass rate (`29/34`, 0 timeouts), median agent time (`69.0 s`), container setup (`0.28 s`), uncached input (`11,974`), and peak RAM (`3.3 MiB`)**. Read the full 15-page systems study: **[The Cost of Letting the Model Cook (PDF)](paper/cook_paper.pdf)** ([LaTeX](paper/cook_paper.tex) · [BibTeX](paper/references.bib)).
+Across **707 containerized benchmark trials** spanning **4 official suites** (Terminal-Bench 2.0, CRUST-bench, CompileBench, SWE-bench Pro), **3 frontier reasoning families** (`gpt-6.3-astra`, `deepseek-reasoner`, `kimi-k3p1-pro-ultrafast`), and **7 harnesses**, **Cook v0.4.0** finishes #1 on pass rate, efficiency, container portability, and bare-metal footprint. Read the full 17-page systems preprint: **[The Cost of Letting the Model Cook (PDF)](paper/cook_paper.pdf)** ([LaTeX](paper/cook_paper.tex) · [BibTeX](paper/references.bib)).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-tb2-89-dark.svg">
+    <img src="charts/cook-tb2-89-light.svg" width="396" alt="Full Official Terminal-Bench 2.0 (89 tasks, GPT-6.3-Astra, 178 interleaved trials): Cook v0.4 passed 73/89 (82.0%, 0 SSL failures) vs Freehand 61/89 (68.5%, 16 SSL failures, p=0.0118). On 70 connected pairs, Cook used 38.0% less total input, 24.3% less uncached input (66/70 lower), 22.0% less output, and 34.1% fewer API calls.">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-astra-34-dark.svg">
+    <img src="charts/cook-astra-34-light.svg" width="396" alt="GPT-6.3-Astra 3-Way Interleaved (TB2-16 + CRUST-18, 34 tasks, 102 trials): Cook v0.4 passed 29/34 (0 TO, 3,182 s, 3.76M total input, 181k output) vs Pi 29/34 (3 TO, 4,978 s, 9.45M input, 291k output) and Freehand 28/34 (2 SSL, 2 TO, 4,200 s, 6.69M input, 243k output).">
+  </picture>
+</p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="charts/cook-showdown-34-dark.svg">
-    <img src="charts/cook-showdown-34-light.svg" width="396" alt="All 6 harnesses on Terminal-Bench 2.0 + CRUST-bench (34 tasks): Cook passed 29/34 (0 timeouts, 69.0 s median wall, 0.28 s setup), Pi 29/34 (1 timeout), Hermes 29/34 (3 timeouts), Freehand 27/34 (1 timeout), OpenClaw 27/34 (1 timeout), and OpenCode 25/34 (4 timeouts).">
+    <img src="charts/cook-showdown-34-light.svg" width="396" alt="All 6 harnesses on Terminal-Bench 2.0 + CRUST-bench (34 tasks, DeepSeek): Cook passed 29/34 (0 timeouts, 69.0 s median wall, 0.28 s setup), Pi 29/34 (1 timeout), Hermes 29/34 (3 timeouts), Freehand 27/34 (1 timeout), OpenClaw 27/34 (1 timeout), and OpenCode 25/34 (4 timeouts).">
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="charts/cook-baremetal-dark.svg">
@@ -34,7 +45,28 @@
   </picture>
 </p>
 
-### Terminal-Bench 2.0 + CRUST-bench (34 tasks · 6 harnesses)
+### Full Official Terminal-Bench 2.0 (`89` tasks · `gpt-6.3-astra` `/v1/responses`)
+
+178 strict 1-shot randomized interleaved trials (`reasoning_effort=high`, zero retries):
+
+| Harness | Passed (All 89) | SSL / TO | Connected (70) | Total Input (70) | Uncached Input (70) | Output (70) | API Calls (70) |
+| :--- | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| <img src="assets/cook-first.svg" width="83" alt="#1 Cook"> | **73/89 (82.0%)** | **0 / 0** | 58/70 (82.9%) | **6.69M (−38.0%)** | **982k (−24.3%)** | **218k (−22.0%)** | **544 (−34.1%)** |
+| Freehand 0.1.3 | 61/89 (68.5%) | 16 / 0 | 60/70 (85.7%) | 10.79M | 1.30M | 279k | 825 |
+
+<sub>Overall pass advantage: **+13.5 pp** (McNemar exact `p = 0.0118`). Freehand failed **16/89 (18.0%)** minimal containers in `0.8 s` with OS CA SSL errors; Cook embeds `webpki-roots` statically (`0/89` SSL failures, **15/16** solved). On the 70 connected pairs (pass parity `p = 0.625`), Cook used less uncached input on **66/70** (`p = 4.1e-10`), less total input on **61/70** (`p = 2.2e-9`), less output on **59/70** (`p = 6.0e-8`), fewer calls on **54/70** (`p = 2.8e-9`), and less wall time on **50/70** (`p = 1.7e-3`).</sub>
+
+### Cross-Model Interleaved Generalization (3 Frontier Families)
+
+| Suite · Model | Cook | Freehand 0.1.3 | Pi 1.10.0 | Key Takeaway |
+| :--- | ---: | ---: | ---: | :--- |
+| **TB2-16 + CRUST-18 (34)** · `gpt-6.3-astra` | **29/34 (0 TO)** | 28/34 *(2 SSL · 2 TO)* | 29/34 *(3 TO)* | Cook **−36.1%** wall / **−60.2%** input / **−37.7%** out vs Pi (`p < 1e-6`); **18/18** CRUST sweep |
+| **CompileBench-15 (15)** · `deepseek-reasoner` | **15/15 (100%)** | 15/15 (100%) | 13/15 *(2 Alpine)* | Cook **−34.9%** uncached input vs Freehand; Pi crashed (`exit 127`) on 2/2 Alpine `musl` containers |
+| **TB2-16 (16)** · `kimi-k3p1-pro-ultrafast` | **14/16 (87.5%)** | 12/16 *(2 SSL)* | 14/16 (87.5%) | Tied #1 with Pi; Cook **−6.9%** output vs Pi; Freehand hit 2 SSL crashes again |
+
+<sub>**188-trial Freehand `transcript_edits` forensic audit** across all 3 model families: only **7/188 (3.7%)** recorded any edit (`14` edits, all on `gpt-6.3-astra` TB2-89); **12/14 (85.7%)** were Python base64 image insertions compensating for no native `view_image` tool, and only **2/188 (1.06%)** pruned history (`caffe-cifar-10`, `make-doom-for-mips`) — both dropping server cached tokens to **0** on the next call (`31,118 → 0` and `62,908 → 0`).</sub>
+
+### Terminal-Bench 2.0 + CRUST-bench (34 tasks · 6 harnesses · DeepSeek)
 
 | Harness | Passed | Timeouts | Median wall | Median setup | Median unc. in |
 | :--- | ---: | :---: | ---: | ---: | ---: |

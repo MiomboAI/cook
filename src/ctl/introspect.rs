@@ -427,7 +427,7 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
     let prev = store.load(&addr)?;
     let prev_sid = prev.as_ref().and_then(|r| r.session_id.clone());
     if let Some(eng) = prev.as_ref().and_then(|r| r.engine.as_deref()) {
-        if !matches!(eng, "openai" | "anthropic") {
+        if crate::api_engine::ApiProtocol::from_engine_name(eng).is_none() {
             return Err(Error::msg(format!(
                 "session compact is only supported for native API sessions (thread {addr} uses {eng:?}); use `cook ctl session reset {addr}` instead"
             )));
@@ -447,10 +447,17 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
         .and_then(|v| v.get("system").and_then(Value::as_str))
         .map(str::to_string);
     // Prefer recorded engine kind over message-shape sniffing so empty Anthropic sessions format cleanly.
-    let is_anthropic = match prev.as_ref().and_then(|r| r.engine.as_deref()) {
-        Some("anthropic") => true,
-        Some("openai") => false,
-        _ => prev_val
+    let is_anthropic = match prev
+        .as_ref()
+        .and_then(|r| r.engine.as_deref())
+        .and_then(crate::api_engine::ApiProtocol::from_engine_name)
+    {
+        Some(crate::api_engine::ApiProtocol::Anthropic) => true,
+        Some(
+            crate::api_engine::ApiProtocol::OpenAi
+            | crate::api_engine::ApiProtocol::OpenAiResponses,
+        ) => false,
+        None => prev_val
             .as_ref()
             .and_then(|v| v.get("messages").and_then(Value::as_array))
             .and_then(|arr| arr.first())

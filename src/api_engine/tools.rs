@@ -989,6 +989,45 @@ impl OutputSpool {
     }
 }
 
+/// Spool an oversized successful text tool output to a private `0600` file under `sessions_dir`
+/// and return an inline head+tail excerpt within `max_inline_bytes`. Returns `None` if the text
+/// already fits or if the disk spool cannot be written (preserving full fidelity on disk error).
+pub(super) fn spool_text_to_cap(
+    sessions_dir: &Path,
+    text: &str,
+    max_inline_bytes: usize,
+) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.len() <= max_inline_bytes || max_inline_bytes < 512 {
+        return None;
+    }
+    if create_private_dirs(sessions_dir).is_err() {
+        return None;
+    }
+    let path = sessions_dir.join(format!("{}.out", next_id("cmd")));
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .ok()?;
+    if f.write_all(bytes).is_err() || f.flush().is_err() {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    drop(f);
+    let head_len = ((max_inline_bytes * 45) / 100).min(bytes.len());
+    let tail_len = ((max_inline_bytes * 55) / 100).min(bytes.len().saturating_sub(head_len));
+    let head = String::from_utf8_lossy(snap_utf8_head(&bytes[..head_len]));
+    let tail = String::from_utf8_lossy(snap_utf8_tail(&bytes[bytes.len() - tail_len..]));
+    Some(format!(
+        "{head}\n…(spooled {} bytes to {}; showing head+tail within {} B allowance)…\n{tail}",
+        bytes.len(),
+        path.display(),
+        max_inline_bytes
+    ))
+}
+
 fn spawn_spool_reader<R: Read + Send + 'static>(
     mut reader: R,
     spool: Arc<Mutex<OutputSpool>>,

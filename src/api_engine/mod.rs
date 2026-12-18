@@ -49,8 +49,34 @@ pub enum ApiProtocol {
     /// OpenAI Chat Completions compatible (`/chat/completions` — OpenAI, Z.ai, Cerebras,
     /// Fireworks, DeepSeek, Groq, xAI, Moonshot, OpenRouter, Ollama, vLLM, etc.).
     OpenAi,
+    /// OpenAI Responses API (`/responses` — GPT-6 / reasoning models requiring encrypted
+    /// reasoning replay and native flat function tools with `store: false`).
+    OpenAiResponses,
     /// Anthropic Messages compatible (`/v1/messages` — Anthropic, Z.ai Anthropic, Qwen, proxies).
     Anthropic,
+}
+
+impl ApiProtocol {
+    /// Parse a CLI/env engine name (`"openai"`, `"openai-responses"`, `"responses"`, `"anthropic"`).
+    #[must_use]
+    pub fn from_engine_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "openai" => Some(Self::OpenAi),
+            "openai-responses" | "openai_responses" | "responses" => Some(Self::OpenAiResponses),
+            "anthropic" => Some(Self::Anthropic),
+            _ => None,
+        }
+    }
+
+    /// Canonical engine identifier for config, CLI, and introspection.
+    #[must_use]
+    pub const fn as_engine_name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::OpenAiResponses => "openai-responses",
+            Self::Anthropic => "anthropic",
+        }
+    }
 }
 
 /// Static configuration for [`ApiEngine`].
@@ -116,7 +142,7 @@ impl ApiConfig {
             model: model.into(),
             effort: None,
             max_tokens: match protocol {
-                ApiProtocol::OpenAi => None,
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => None,
                 ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
             },
             max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
@@ -164,15 +190,20 @@ impl ApiConfig {
     where
         F: Fn(&[&str]) -> Option<String>,
     {
+        let eng_name = protocol.as_engine_name();
         let (base_url, api_key, model) = match (protocol, fallback) {
-            (ApiProtocol::OpenAi, false) => {
+            (ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses, false) => {
                 let base = lookup(&["COOK_API_URL", "OPENAI_BASE_URL"])
                     .unwrap_or_else(|| DEFAULT_OPENAI_BASE.to_string());
                 let key = lookup(&["COOK_API_KEY", "OPENAI_API_KEY"]).ok_or_else(|| {
-                    Error::msg("COOK_ENGINE=openai requires COOK_API_KEY or OPENAI_API_KEY")
+                    Error::msg(format!(
+                        "COOK_ENGINE={eng_name} requires COOK_API_KEY or OPENAI_API_KEY"
+                    ))
                 })?;
                 let model = lookup(&["COOK_MODEL", "OPENAI_MODEL"]).ok_or_else(|| {
-                    Error::msg("COOK_ENGINE=openai requires COOK_MODEL or OPENAI_MODEL")
+                    Error::msg(format!(
+                        "COOK_ENGINE={eng_name} requires COOK_MODEL or OPENAI_MODEL"
+                    ))
                 })?;
                 (base, key, model)
             }
@@ -186,20 +217,20 @@ impl ApiConfig {
                     .unwrap_or_else(|| DEFAULT_ANTHROPIC_MODEL.to_string());
                 (base, key, model)
             }
-            (ApiProtocol::OpenAi, true) => {
+            (ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses, true) => {
                 let base = lookup(&["COOK_FALLBACK_API_URL", "OPENAI_BASE_URL"])
                     .unwrap_or_else(|| DEFAULT_OPENAI_BASE.to_string());
                 let key = lookup(&["COOK_FALLBACK_API_KEY", "OPENAI_API_KEY"]).ok_or_else(
                     || {
-                        Error::msg(
-                            "COOK_FALLBACK_ENGINE=openai requires COOK_FALLBACK_API_KEY or OPENAI_API_KEY",
-                        )
+                        Error::msg(format!(
+                            "COOK_FALLBACK_ENGINE={eng_name} requires COOK_FALLBACK_API_KEY or OPENAI_API_KEY"
+                        ))
                     },
                 )?;
                 let model = lookup(&["COOK_FALLBACK_MODEL", "OPENAI_MODEL"]).ok_or_else(|| {
-                    Error::msg(
-                        "COOK_FALLBACK_ENGINE=openai requires COOK_FALLBACK_MODEL or OPENAI_MODEL",
-                    )
+                    Error::msg(format!(
+                        "COOK_FALLBACK_ENGINE={eng_name} requires COOK_FALLBACK_MODEL or OPENAI_MODEL"
+                    ))
                 })?;
                 (base, key, model)
             }
@@ -224,23 +255,22 @@ impl ApiConfig {
         } else {
             lookup(&["COOK_EFFORT", "COOK_REASONING_EFFORT"])
         };
+        let default_max_tokens = match protocol {
+            ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => None,
+            ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
+        };
         let max_tokens = match lookup(&["COOK_MAX_TOKENS"]).as_deref() {
             Some(v)
                 if v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("none") || v == "0" =>
             {
-                match protocol {
-                    ApiProtocol::OpenAi => None,
-                    ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
-                }
+                default_max_tokens
             }
-            Some(v) => v.parse::<u32>().ok().filter(|&n| n > 0).or(match protocol {
-                ApiProtocol::OpenAi => None,
-                ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
-            }),
-            None => match protocol {
-                ApiProtocol::OpenAi => None,
-                ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
-            },
+            Some(v) => v
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0)
+                .or(default_max_tokens),
+            None => default_max_tokens,
         };
         let max_tool_steps = lookup(&["COOK_MAX_TOOL_STEPS"])
             .and_then(|v| v.parse::<usize>().ok())
@@ -290,6 +320,13 @@ impl ApiConfig {
                     format!("{base}/chat/completions")
                 }
             }
+            ApiProtocol::OpenAiResponses => {
+                if base.ends_with("/responses") {
+                    base.to_string()
+                } else {
+                    format!("{base}/responses")
+                }
+            }
             ApiProtocol::Anthropic => {
                 if base.ends_with("/messages") {
                     base.to_string()
@@ -309,6 +346,7 @@ impl ApiConfig {
 pub(super) struct ModelCaps {
     pub(super) stream_options: bool,
     pub(super) active_reasoning: bool,
+    pub(super) include_encrypted_reasoning: bool,
     pub(super) vision: bool,
     pub(super) max_completion_tokens: bool,
     pub(super) effort: bool,
@@ -322,6 +360,7 @@ impl Default for ModelCaps {
         Self {
             stream_options: true,
             active_reasoning: true,
+            include_encrypted_reasoning: true,
             vision: true,
             max_completion_tokens: false,
             effort: true,
@@ -531,10 +570,7 @@ impl Engine for ApiEngine {
     fn info(&self) -> Value {
         json!({
             "kind": "api",
-            "engine": match self.cfg.protocol {
-                ApiProtocol::OpenAi => "openai",
-                ApiProtocol::Anthropic => "anthropic",
-            },
+            "engine": self.cfg.protocol.as_engine_name(),
             "model": self.cfg.model,
             "effort": self.cfg.effort,
             "api_url": sanitize_endpoint_url(&self.cfg.endpoint_url()),
@@ -660,6 +696,30 @@ mod tests {
             .endpoint_url(),
             "https://api.openai.com/v1/chat/completions"
         );
+        assert_eq!(
+            mk(ApiProtocol::OpenAiResponses, "https://api.openai.com/v1").endpoint_url(),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            mk(
+                ApiProtocol::OpenAiResponses,
+                "https://api.openai.com/v1/responses"
+            )
+            .endpoint_url(),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            ApiProtocol::from_engine_name("openai-responses"),
+            Some(ApiProtocol::OpenAiResponses)
+        );
+        assert_eq!(
+            ApiProtocol::from_engine_name("responses"),
+            Some(ApiProtocol::OpenAiResponses)
+        );
+        assert_eq!(
+            ApiProtocol::OpenAiResponses.as_engine_name(),
+            "openai-responses"
+        );
     }
 
     #[test]
@@ -740,6 +800,8 @@ mod tests {
                 include_stream_usage: true,
                 active_turn_start: 2,
                 send_active_reasoning: false,
+                send_encrypted_reasoning: true,
+                prompt_cache_key: None,
                 send_images: true,
                 use_max_completion_tokens: false,
                 send_effort: true,
@@ -761,6 +823,8 @@ mod tests {
                 include_stream_usage: true,
                 active_turn_start: 2,
                 send_active_reasoning: true,
+                send_encrypted_reasoning: true,
+                prompt_cache_key: None,
                 send_images: true,
                 use_max_completion_tokens: false,
                 send_effort: true,
@@ -1191,15 +1255,23 @@ mod tests {
 
     #[test]
     fn literal_harness_second_turn_root_survives_stage2_and_stage3_on_both_protocols() {
-        for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+        for proto in [
+            ApiProtocol::OpenAi,
+            ApiProtocol::OpenAiResponses,
+            ApiProtocol::Anthropic,
+        ] {
             let mk_user = |txt: &str| match proto {
-                ApiProtocol::OpenAi => json!({ "role": "user", "content": txt }),
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
+                    json!({ "role": "user", "content": txt })
+                }
                 ApiProtocol::Anthropic => {
                     json!({ "role": "user", "content": [{ "type": "text", "text": txt }] })
                 }
             };
             let mk_asst_text = |txt: &str| match proto {
-                ApiProtocol::OpenAi => json!({ "role": "assistant", "content": txt }),
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
+                    json!({ "role": "assistant", "content": txt })
+                }
                 ApiProtocol::Anthropic => {
                     json!({ "role": "assistant", "content": [{ "type": "text", "text": txt }] })
                 }
@@ -1217,6 +1289,18 @@ mod tests {
                             "role": "assistant",
                             "content": "",
                             "tool_calls": [{ "id": format!("c{i}"), "type": "function", "function": { "name": "bash", "arguments": "{}" } }]
+                        }));
+                        msgs.push(json!({
+                            "role": "tool",
+                            "tool_call_id": format!("c{i}"),
+                            "content": "A".repeat(1_600),
+                        }));
+                    }
+                    ApiProtocol::OpenAiResponses => {
+                        msgs.push(json!({
+                            "role": "assistant",
+                            "content": "",
+                            "_responses_items": [{ "type": "function_call", "call_id": format!("c{i}"), "name": "bash", "arguments": "{}" }]
                         }));
                         msgs.push(json!({
                             "role": "tool",
@@ -1258,5 +1342,91 @@ mod tests {
                 "({proto:?}): PRIOR_ROOT should have been evicted before CURRENT_ROOT"
             );
         }
+    }
+
+    #[test]
+    fn openai_responses_wire_preserves_encrypted_reasoning_strips_ids_and_repairs_orphans() {
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::OpenAiResponses,
+            "https://api.openai.com/v1",
+            "k",
+            "gpt-6.3-astra",
+            Layout::new(PathBuf::from("/tmp/agent-test-responses")),
+        );
+        cfg.effort = Some("high".to_string());
+        let mut msgs = vec![
+            json!({ "role": "user", "content": "turn 1" }),
+            json!({
+                "role": "assistant",
+                "content": "done 1",
+                "_responses_items": [
+                    { "type": "reasoning", "id": "rs_old", "encrypted_content": "old_enc", "summary": [] },
+                    { "type": "message", "id": "msg_old", "role": "assistant", "content": [{ "type": "output_text", "text": "done 1" }] }
+                ]
+            }),
+            json!({ "role": "user", "content": "turn 2" }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "_responses_items": [
+                    { "type": "reasoning", "id": "rs_empty", "summary": [] },
+                    { "type": "reasoning", "id": "rs_cur", "encrypted_content": "cur_enc", "summary": [] },
+                    { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "bash", "arguments": "{\"command\":\"echo hi\"}" }
+                ]
+            }),
+        ];
+        // Unpaired function_call in _responses_items must be repaired cleanly.
+        assert_eq!(
+            repair_unpaired_tool_calls(&mut msgs, ApiProtocol::OpenAiResponses),
+            1
+        );
+        assert_eq!(msgs.len(), 5);
+        assert_eq!(msgs[4]["tool_call_id"], "call_1");
+
+        let body = build_request_body(
+            &cfg,
+            Some("Be terse."),
+            &msgs,
+            RequestOptions {
+                tool_mode: ToolMode::Auto,
+                include_stream_usage: false,
+                active_turn_start: 2,
+                send_active_reasoning: true,
+                send_encrypted_reasoning: true,
+                prompt_cache_key: Some("sess-42"),
+                send_images: true,
+                use_max_completion_tokens: false,
+                send_effort: true,
+                send_adaptive_thinking: false,
+                max_tokens_override: None,
+            },
+        );
+        assert_eq!(body["instructions"], "Be terse.");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        assert_eq!(body["prompt_cache_key"], "sess-42");
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["name"], "bash");
+
+        let input = body["input"].as_array().expect("input array");
+        // turn1 user + turn1 message (rs_old stripped) + turn2 user + rs_cur (rs_empty skipped) + function_call + function_call_output = 6
+        assert_eq!(input.len(), 6, "input={input:?}");
+        assert_eq!(input[1]["type"], "message");
+        assert!(input[1].get("id").is_none(), "message id must be stripped");
+        assert_eq!(input[3]["type"], "reasoning");
+        assert_eq!(input[3]["encrypted_content"], "cur_enc");
+        assert!(
+            input[3].get("id").is_none(),
+            "reasoning id must be stripped"
+        );
+        assert_eq!(input[4]["type"], "function_call");
+        assert_eq!(input[4]["call_id"], "call_1");
+        assert!(
+            input[4].get("id").is_none(),
+            "function_call id must be stripped"
+        );
+        assert_eq!(input[5]["type"], "function_call_output");
+        assert_eq!(input[5]["call_id"], "call_1");
     }
 }

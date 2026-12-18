@@ -491,7 +491,7 @@ pub(super) fn message_char_len(val: &Value) -> usize {
         Value::Object(map) => {
             if matches!(
                 map.get("type").and_then(Value::as_str),
-                Some("image_url" | "image")
+                Some("image_url" | "image" | "input_image")
             ) {
                 return IMAGE_BUDGET_CHARS;
             }
@@ -505,15 +505,27 @@ pub(super) fn message_char_len(val: &Value) -> usize {
 }
 
 /// Zero-allocation character-weight estimate for one wire message, optionally excluding OpenAI
-/// `reasoning_content` / `reasoning` / `reasoning_details` fields that are stripped on completed
-/// prior turns.
+/// `reasoning_content` / `reasoning` / `reasoning_details` fields or Responses API `reasoning`
+/// items that are stripped on completed prior turns.
 pub(super) fn wire_message_char_len(val: &Value, include_reasoning: bool) -> usize {
-    if include_reasoning || val.get("role").and_then(Value::as_str) != Some("assistant") {
+    if val.get("role").and_then(Value::as_str) != Some("assistant") {
         return message_char_len(val);
     }
     let Some(map) = val.as_object() else {
         return message_char_len(val);
     };
+    if let Some(items) = map.get("_responses_items").and_then(Value::as_array) {
+        return items
+            .iter()
+            .filter(|it| {
+                include_reasoning || it.get("type").and_then(Value::as_str) != Some("reasoning")
+            })
+            .map(message_char_len)
+            .sum();
+    }
+    if include_reasoning {
+        return message_char_len(val);
+    }
     map.iter()
         .filter(|(k, _)| {
             !matches!(
@@ -526,7 +538,7 @@ pub(super) fn wire_message_char_len(val: &Value, include_reasoning: bool) -> usi
 }
 
 /// Wire character weight of `messages` matching what `build_request_body` actually transmits
-/// (completed prior turns' OpenAI `reasoning_content` is excluded, and active OpenAI reasoning is
+/// (completed prior turns' OpenAI reasoning items are excluded, and active OpenAI reasoning is
 /// only counted when `send_active_reasoning` is enabled by resolved model capabilities).
 pub(super) fn history_wire_char_len(
     messages: &[Value],
@@ -538,7 +550,7 @@ pub(super) fn history_wire_char_len(
         .iter()
         .enumerate()
         .map(|(idx, msg)| {
-            let keep_reasoning = protocol != ApiProtocol::OpenAi
+            let keep_reasoning = protocol == ApiProtocol::Anthropic
                 || (send_active_reasoning && idx >= active_turn_start);
             wire_message_char_len(msg, keep_reasoning)
         })
@@ -599,7 +611,7 @@ pub(super) fn is_clean_turn_start(msg: &Value, protocol: ApiProtocol) -> bool {
         return false;
     }
     match protocol {
-        ApiProtocol::OpenAi => true,
+        ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => true,
         ApiProtocol::Anthropic => {
             !msg.get("content")
                 .and_then(Value::as_array)
@@ -704,7 +716,7 @@ fn compact_older_tool_outputs(
             break;
         }
         match protocol {
-            ApiProtocol::OpenAi => {
+            ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
                 if msg.get("role").and_then(Value::as_str) != Some("tool") {
                     continue;
                 }
@@ -794,6 +806,12 @@ fn strip_older_openai_reasoning(
             obj.remove("reasoning_content");
             obj.remove("reasoning");
             obj.remove("reasoning_details");
+            if let Some(items) = obj
+                .get_mut("_responses_items")
+                .and_then(Value::as_array_mut)
+            {
+                items.retain(|it| it.get("type").and_then(Value::as_str) != Some("reasoning"));
+            }
         }
         out.stripped_reasoning += 1;
         out.saved_chars = out.saved_chars.saturating_add(saved);
@@ -859,7 +877,7 @@ pub(super) fn trim_history_low_water_at_root(
     let target_chars = (max_chars.saturating_mul(TRIM_LOW_WATER_NUM) / TRIM_LOW_WATER_DEN).max(1);
 
     // Stage 0 (OpenAI): strip stale active-turn reasoning scratchpad before erasing source code!
-    let mut cur_total = if protocol == ApiProtocol::OpenAi
+    let mut cur_total = if matches!(protocol, ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses)
         && send_active_reasoning
         && messages.len() > 2
     {
@@ -892,7 +910,7 @@ pub(super) fn trim_history_low_water_at_root(
             .map(|(idx, m)| {
                 wire_message_char_len(
                     m,
-                    protocol != ApiProtocol::OpenAi
+                    protocol == ApiProtocol::Anthropic
                         || (send_active_reasoning && idx >= active_start),
                 )
             })
@@ -966,7 +984,7 @@ pub(super) fn trim_history_low_water_at_root(
             .map(|(idx, m)| {
                 wire_message_char_len(
                     m,
-                    protocol != ApiProtocol::OpenAi
+                    protocol == ApiProtocol::Anthropic
                         || (send_active_reasoning && idx >= active_start),
                 )
             })
@@ -1015,7 +1033,9 @@ pub(super) fn trim_history_low_water_at_root(
                     let live_steers = extract_live_steer_texts(&msg);
                     if !live_steers.is_empty() {
                         match protocol {
-                            ApiProtocol::OpenAi => pinned_steers.push(msg),
+                            ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
+                                pinned_steers.push(msg);
+                            }
                             ApiProtocol::Anthropic => {
                                 // Archive full message (including any paired tool_results) while pinning
                                 // the live steer text blocks into the pinned root user message.
@@ -1025,7 +1045,9 @@ pub(super) fn trim_history_low_water_at_root(
                         }
                     } else if is_clean_turn_start(&msg, protocol) {
                         match protocol {
-                            ApiProtocol::OpenAi => pinned_steers.push(msg),
+                            ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
+                                pinned_steers.push(msg);
+                            }
                             ApiProtocol::Anthropic => {
                                 if let Some(s) = msg.get("content").and_then(Value::as_str) {
                                     pinned_steer_texts.push(s.to_string());
@@ -1106,7 +1128,7 @@ pub(super) fn insert_trim_notice(
 ) -> (usize, usize) {
     let idx = usize::from(pinned_root && !messages.is_empty());
     match protocol {
-        ApiProtocol::OpenAi => {
+        ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
             messages.insert(idx, json!({ "role": "user", "content": note }));
             (idx, 1)
         }
@@ -1157,7 +1179,7 @@ pub(super) fn repair_unpaired_tool_calls(
     protocol: ApiProtocol,
 ) -> usize {
     match protocol {
-        ApiProtocol::OpenAi => {
+        ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
             let mut added = 0usize;
             let mut i = 0usize;
             while i < messages.len() {
@@ -1165,16 +1187,36 @@ pub(super) fn repair_unpaired_tool_calls(
                     i += 1;
                     continue;
                 }
-                let call_ids: Vec<String> = messages[i]
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|tc| tc.get("id").and_then(Value::as_str))
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let call_ids: Vec<String> = match protocol {
+                    ApiProtocol::OpenAi => messages[i]
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|tc| tc.get("id").and_then(Value::as_str))
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    ApiProtocol::OpenAiResponses => messages[i]
+                        .get("_responses_items")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|it| {
+                                    it.get("type").and_then(Value::as_str) == Some("function_call")
+                                })
+                                .filter_map(|it| {
+                                    it.get("call_id")
+                                        .or_else(|| it.get("id"))
+                                        .and_then(Value::as_str)
+                                })
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    ApiProtocol::Anthropic => unreachable!(),
+                };
                 if call_ids.is_empty() {
                     i += 1;
                     continue;

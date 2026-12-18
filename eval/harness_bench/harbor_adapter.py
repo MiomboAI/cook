@@ -112,7 +112,7 @@ class CookHarborAgent(BaseAgent):
         return "cook"
 
     def version(self) -> str | None:
-        return "0.3.0"
+        return "0.4.0"
 
     def _resolved_model(self) -> str:
         if self.model_name:
@@ -329,7 +329,7 @@ class CookHarborAgent(BaseAgent):
                 if isinstance(raw_accounting, str) and raw_accounting in ("inclusive", "exclusive")
                 else None
             )
-        elif self.protocol == "openai":
+        elif self.protocol in ("openai", "openai-responses", "openai_responses", "responses"):
             accounting = "inclusive"
         elif self.protocol == "anthropic":
             accounting = "exclusive"

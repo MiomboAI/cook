@@ -453,15 +453,8 @@ pub fn resolve_engine(layout: &Layout, mode: EngineMode) -> Result<Arc<dyn Engin
         })));
     }
     if let Ok(raw) = std::env::var("COOK_ENGINE") {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "openai" => return Ok(Arc::new(ApiEngine::from_env(layout, ApiProtocol::OpenAi)?)),
-            "anthropic" => {
-                return Ok(Arc::new(ApiEngine::from_env(
-                    layout,
-                    ApiProtocol::Anthropic,
-                )?))
-            }
-            _ => {}
+        if let Some(proto) = ApiProtocol::from_engine_name(&raw) {
+            return Ok(Arc::new(ApiEngine::from_env(layout, proto)?));
         }
     }
     Ok(Arc::new(PluginEngine::from_env(layout)?))
@@ -479,13 +472,12 @@ pub fn resolve_fallback_engine(layout: &Layout, mode: EngineMode) -> Option<Arc<
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty())?;
-    let res: Result<Arc<dyn Engine>> = match raw.as_str() {
-        "openai" => ApiEngine::from_fallback_env(layout, ApiProtocol::OpenAi)
-            .map(|e| Arc::new(e) as Arc<dyn Engine>),
-        "anthropic" => ApiEngine::from_fallback_env(layout, ApiProtocol::Anthropic)
-            .map(|e| Arc::new(e) as Arc<dyn Engine>),
-        other => {
-            PluginEngine::from_fallback_env(layout, other).map(|e| Arc::new(e) as Arc<dyn Engine>)
+    let res: Result<Arc<dyn Engine>> = match ApiProtocol::from_engine_name(&raw) {
+        Some(proto) => {
+            ApiEngine::from_fallback_env(layout, proto).map(|e| Arc::new(e) as Arc<dyn Engine>)
+        }
+        None => {
+            PluginEngine::from_fallback_env(layout, &raw).map(|e| Arc::new(e) as Arc<dyn Engine>)
         }
     };
     match res {

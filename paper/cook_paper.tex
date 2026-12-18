@@ -22,44 +22,58 @@
 \definecolor{Rust}{HTML}{9C492C}
 \colorlet{Paper}{white}
 \usepackage[colorlinks=true,allcolors=Pine,pdfauthor={Miombo AI},pdftitle={The Cost of Letting the Model Cook}]{hyperref}
-\title{The Cost of Letting the Model Cook}
-\author{Miombo AI}
-\date{18 December 2026}
+\title{\bfseries The Cost of Letting the Model Cook:\\Deployment, Reasoning, and Verifier Outcomes in Coding Agents}
+\author{\bfseries Miombo AI Research\\Miombo AI, Toronto, Canada\\\texttt{info@miombo.com}}
+\date{December 18, 2026}
 \pagestyle{fancy}\fancyhf{}
 \newcommand{\meta}{\sffamily\fontsize{9}{11}\selectfont}
-\newcommand{\medium}{\sffamily\fontsize{10.6}{12}\selectfont}
+\newcommand{\medium}{\rmfamily\bfseries\fontsize{10.4}{12}\selectfont}
 \newcommand{\plotface}{\sffamily\fontsize{9.05}{11}\selectfont}
 \newcommand{\plotbold}{\sffamily\bfseries\fontsize{9.35}{11}\selectfont}
 \newcommand{\tinyplot}{\sffamily\fontsize{8.3}{10}\selectfont}
 \newcommand{\figroman}{\rmfamily\fontsize{9.4}{11}\selectfont}
 \newcommand{\paint}[1]{\color{#1}}
-\renewcommand{\headrule}{\hbox to\headwidth{\color{Mist}\leaders\hrule height.6pt\hfill}}
-\renewcommand{\footrule}{\hbox to\headwidth{\color{Mist}\leaders\hrule height.5pt\hfill}}
-\fancyhead[L]{\meta\color{Slate}MIOMBO AI\quad / \quad SYSTEMS RESEARCH}
-\fancyhead[R]{\meta\color{Slate}\rightmark}
-\fancyfoot[L]{\meta\color{Slate}Cook v0.3.0}
-\fancyfoot[C]{\meta\color{Slate}\thepage}
-\fancyfoot[R]{\meta\color{Slate}December 2026}
+\renewcommand{\headrule}{\ifnum\value{page}=1\else\hbox to\headwidth{\color{Mist}\leaders\hrule height.45pt\hfill}\fi}
+\renewcommand{\footrulewidth}{0pt}
+\fancyhead[L]{\ifnum\value{page}=1\else\rmfamily\itshape\fontsize{9}{11}\selectfont\color{Slate}The Cost of Letting the Model Cook\fi}
+\fancyhead[R]{\ifnum\value{page}=1\else\rmfamily\itshape\fontsize{9}{11}\selectfont\color{Slate}\rightmark\fi}
+\fancyfoot[C]{\rmfamily\fontsize{9.5}{11}\selectfont\color{Ink}\thepage}
 \setlength{\aboverulesep}{2.4pt}\setlength{\belowrulesep}{2.4pt}\setlength{\parindent}{12pt}\setlength{\parskip}{2.5pt}
 \setlength{\emergencystretch}{2em}\setlength{\tabcolsep}{2.5pt}
 \renewcommand{\arraystretch}{1.04}
 \setcounter{secnumdepth}{0}
 \makeatletter
-\renewcommand\section{\@startsection{section}{1}{0pt}{-4pt}{5pt}{\normalfont\fontsize{17}{19}\selectfont\color{Pine}}}
-\renewcommand\subsection{\@startsection{subsection}{2}{0pt}{-7pt}{2pt}{\normalfont\large\itshape\color{Pine}}}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-4pt}{5pt}{\normalfont\bfseries\fontsize{13.5}{16}\selectfont\color{Ink}}}
+\renewcommand\subsection{\@startsection{subsection}{2}{0pt}{-7pt}{2pt}{\normalfont\bfseries\itshape\fontsize{11.2}{13.5}\selectfont\color{Ink}}}
 \makeatother
-\newcommand{\StartPage}[2]{\ifnum#1=1\markright{18 December 2026}\else\markright{#2}\fi\color{Ink}\fontsize{10.95}{13.45}\selectfont}
+\newcommand{\StartPage}[2]{\ifnum#1=1\thispagestyle{plain}\markright{}\else\markright{#2}\fi\color{Ink}\fontsize{10.95}{13.45}\selectfont}
 \newcommand{\EndPage}{\par\clearpage}
 \newcommand{\equationline}[2]{\begin{equation}#2\tag{#1}\end{equation}}
 \DeclareTextFontCommand{\codeface}{\ttfamily\fontsize{9.6}{11}\selectfont}
 \let\texttt\codeface
-\newcommand{\microhead}[1]{\par\vspace{3pt}\noindent{\medium\color{Pine}#1}\enspace}
+\newcommand{\microhead}[1]{\par\vspace{3pt}\noindent{\medium\color{Ink}#1}\enspace}
 \newcommand{\smallnote}[1]{\par{\fontsize{9.55}{11.95}\selectfont\noindent #1\par}}
-\newcommand{\heading}[2]{\vspace*{4pt}\noindent{\fontsize{27.5}{31}\selectfont\color{Pine}#1\par}\vspace{4pt}\noindent{\large\itshape\color{Pine}#2\par}\vspace{9pt}}
-\newcommand{\abstractbox}[1]{\par\vspace{10pt}\begingroup\setlength{\fboxsep}{12pt}%
- \noindent\colorbox{Sand}{\begin{minipage}{\dimexpr\linewidth-2\fboxsep\relax}
- \fontsize{9.55}{12.7}\selectfont{\meta\color{Pine}ABSTRACT\par}\vspace{5pt}#1\end{minipage}}\par\endgroup\vspace{5pt}}
-\DeclareCaptionFont{pine}{\color{Pine}\medium}
+\newcommand{\heading}[2]{%
+  \vspace*{-8pt}%
+  \noindent{\fontsize{8.8}{10.5}\selectfont\color{Slate}\textsc{Preprint}\hfill\itshape December 18, 2026\par}%
+  \vspace{6pt}\noindent{\color{Ink}\rule{\linewidth}{1.6pt}}\par\vspace{11pt}%
+  \begin{center}%
+    {\bfseries\fontsize{16.5}{20.5}\selectfont\color{Ink}#1\\[3pt]%
+     \fontsize{13.8}{17.5}\selectfont#2\par}%
+  \end{center}%
+  \vspace{8pt}\noindent{\color{Ink}\rule{\linewidth}{.55pt}}\par\vspace{10pt}%
+  \begin{center}%
+    {\bfseries\fontsize{11}{13.5}\selectfont\color{Ink}Miombo AI Research\par}%
+    \vspace{2pt}{\fontsize{9.8}{12}\selectfont\color{Ink}Miombo AI, Toronto, Canada\par}%
+    \vspace{3pt}{\fontsize{9.2}{11.5}\selectfont\color{Slate}%
+      \texttt{info@miombo.com}\quad$\cdot$\quad
+      Code: \href{https://github.com/MiomboAI/cook}{\texttt{github.com/MiomboAI/cook}}\quad$\cdot$\quad
+      Page: \href{https://miombo.com/cook/}{\texttt{miombo.com/cook}}\par}%
+  \end{center}\vspace{6pt}}
+\newcommand{\abstractbox}[1]{\par\vspace{4pt}%
+  \begin{center}{\bfseries\fontsize{10.5}{12.5}\selectfont\color{Ink}Abstract}\end{center}\vspace{-2pt}%
+  \begingroup\leftskip=22pt\rightskip=22pt\fontsize{9.55}{12.55}\selectfont\noindent#1\par\endgroup\vspace{10pt}}
+\DeclareCaptionFont{pine}{\color{Ink}\bfseries}
 \DeclareCaptionFont{minor}{\fontsize{9.55}{11.95}\selectfont}
 \captionsetup{font=minor,labelfont=pine,labelsep=quad,justification=raggedright,singlelinecheck=false,skip=4pt}
 \captionsetup[table]{position=top}
@@ -117,17 +131,23 @@
 \font\tableface=rm-lmr10 at 9.55pt
 \font\monoface=rm-lmtt10 at 9.6pt
 \font\bibface=rm-lmr10 at 9.55pt
-\font\displayface=rm-lmr17 at 27.5pt
-\font\sectface=rm-lmr12 at 17pt
-\font\leadface=rm-lmri10 at 13pt
+\font\displayface=rm-lmbx12 at 16.5pt
+\font\sectface=rm-lmbx12 at 13.5pt
+\font\leadface=rm-lmbx12 at 13.8pt
+\font\authorface=rm-lmbx10 at 11pt
+\font\affilface=rm-lmr10 at 9.8pt
+\font\scface=rm-lmcsc10 at 9pt
+\font\headital=rm-lmri10 at 9pt
 \font\italface=rm-lmri10 at 10.95pt
-\font\subface=rm-lmri10 at 12.4pt
+\font\subface=rm-lmri10 at 11.8pt
 \font\meta=rm-lmss10 at 9pt
-\font\medium=rm-lmss10 at 10.6pt
+\font\medium=rm-lmbx10 at 10.2pt
+\font\absheadface=rm-lmbx10 at 10.5pt
 \font\plotface=rm-lmss10 at 9.05pt
 \font\plotbold=rm-lmssbx10 at 9.35pt
 \font\tinyplot=rm-lmss10 at 8.3pt
 \font\figroman=rm-lmr10 at 9.4pt
+\font\footnumface=rm-lmr10 at 9.6pt
 \def\Pine{.137 .243 .247}\def\Clay{.784 .427 .294}\def\Sand{.980 .973 .957}
 \def\Ink{.125 .157 .153}\def\Slate{.263 .341 .337}\def\Mist{.839 .875 .863}
 \def\Lake{.21 .47 .45}\def\Rust{.61 .285 .174}\def\Paper{1 1 1}
@@ -148,22 +168,35 @@
  \message{Page \pagenoHere: \the\dimexpr\ht\leafbox+\dp\leafbox\relax}
  \shipout\vbox{\booksettings\pdfdest name{p\pagenoHere} fit
  \pdfoutline goto name{p\pagenoHere} {\topicHere}%
- \hbox to\hsize{\meta\paint{Slate}MIOMBO AI\quad / \quad SYSTEMS RESEARCH\hfil
- \ifnum\pagenoHere=1 18 December 2026\else \topicHere\fi}\vskip6pt
- \ifnum\pagenoHere=1 \paint{Clay}\else\paint{Mist}\fi\hrule height.65pt\paint{Ink}
- \vskip13pt\vbox to660pt{\unvbox\leafbox\vfil}\vskip12pt
- \paint{Mist}\hrule height.5pt\vskip6pt
- \hbox to\hsize{\meta\paint{Slate}Cook v0.3.0\hfil \pagenoHere\hfil December 2026}\paint{Ink}}}
-\def\section#1{\par\noindent{\sectface\paint{Pine}#1}\paint{Ink}\par\vskip4pt\noindent\ignorespaces}
-\def\subsection#1{\par\vskip5pt\noindent{\subface\paint{Pine}#1}\paint{Ink}\par\vskip.5pt\noindent\ignorespaces}
-\def\microhead#1{\par\vskip3pt\noindent{\medium\paint{Pine}#1}\paint{Ink}\enspace\ignorespaces}
+ \ifnum\pagenoHere=1
+  \hbox to\hsize{\scface\paint{Slate}Preprint\hfil{\headital December 18, 2026}}\vskip7pt
+  \paint{Ink}\vskip0pt
+  \vbox to672pt{\unvbox\leafbox\vfil}\vskip12pt
+ \else
+  \hbox to\hsize{\headital\paint{Slate}The Cost of Letting the Model Cook\hfil \topicHere}\vskip5pt
+  \paint{Mist}\hrule height.45pt\paint{Ink}
+  \vskip13pt\vbox to666pt{\unvbox\leafbox\vfil}\vskip12pt
+ \fi
+ \hbox to\hsize{\hfil\footnumface\paint{Ink}\pagenoHere\hfil}}}
+\def\section#1{\par\noindent{\sectface\paint{Ink}#1}\paint{Ink}\par\vskip4pt\noindent\ignorespaces}
+\def\subsection#1{\par\vskip5pt\noindent{\subface\paint{Ink}#1}\paint{Ink}\par\vskip1pt\noindent\ignorespaces}
+\def\microhead#1{\par\vskip3pt\noindent{\medium\paint{Ink}#1}\paint{Ink}\enspace\ignorespaces}
 \long\def\smallnote#1{\par\begingroup\minorface\baselineskip=11.95pt\noindent#1\par\endgroup}
-\def\heading#1#2{\vskip5pt\noindent{\displayface\paint{Pine}#1}\par\vskip5pt
- \noindent{\leadface #2}\paint{Ink}\par\vskip10pt}
-\long\def\abstractbox#1{\par\vskip12pt\setbox0=\vbox{\hsize=428pt\parskip=0pt
- \minorface\baselineskip=12.75pt\noindent\paint{Pine}{\meta ABSTRACT}\par\vskip5pt\paint{Ink}\noindent #1\par}
- \nointerlineskip\hbox{\rlap{\paint{Sand}\vrule width454pt height\dimexpr\ht0+12pt\relax depth\dimexpr\dp0+12pt\relax}\paint{Ink}\kern13pt\box0}\vskip18pt}
-\def\legend#1#2#3{\par\vskip3pt\smallnote{{\medium\paint{Pine}#1 #2}\paint{Ink}\quad #3}\vskip3pt}
+\def\heading#1#2{%
+ \paint{Ink}\hrule height1.6pt\vskip11pt
+ \centerline{\displayface\paint{Ink}#1}\vskip3pt
+ \centerline{\leadface\paint{Ink}#2}\vskip10pt
+ \paint{Ink}\hrule height.55pt\vskip10pt
+ \centerline{\authorface\paint{Ink}Miombo AI Research}\vskip2.5pt
+ \centerline{\affilface\paint{Ink}Miombo AI, Toronto, Canada}\vskip3pt
+ \centerline{\minorface\paint{Slate}\texttt{info@miombo.com}\quad$\cdot$\quad
+  Code: \href{https://github.com/MiomboAI/cook}{\texttt{github.com/MiomboAI/cook}}\quad$\cdot$\quad
+  Page: \href{https://miombo.com/cook/}{\texttt{miombo.com/cook}}}\paint{Ink}\vskip10pt}
+\long\def\abstractbox#1{\par\vskip2pt
+ \centerline{\absheadface\paint{Ink}Abstract}\vskip5pt
+ \begingroup\leftskip=22pt\rightskip=22pt\minorface\baselineskip=12.45pt\parskip=0pt\noindent\paint{Ink}#1\par\endgroup
+ \vskip12pt}
+\def\legend#1#2#3{\par\vskip3pt\smallnote{{\medium\paint{Ink}#1 #2.}\paint{Ink}\enspace #3}\vskip3pt}
 \def\toprule{\noalign{\paint{Pine}\hrule height.65pt\paint{Ink}\vskip3pt}}
 \def\midrule{\noalign{\vskip2.5pt\paint{Mist}\hrule height.55pt\paint{Ink}\vskip2.5pt}}
 \def\bottomrule{\noalign{\vskip3pt\paint{Pine}\hrule height.65pt\paint{Ink}}}
@@ -234,8 +267,7 @@
 \setlength{\abovedisplayskip}{7pt}\setlength{\belowdisplayskip}{7pt}
 \fi
 \StartPage{1}{The Cost of Letting the Model Cook}
-\heading{The Cost of Letting the Model Cook}{Deployment, reasoning and verifier outcomes in coding agents}
-\noindent{\medium Miombo AI\hfill\href{https://github.com/MiomboAI/cook}{github.com/MiomboAI/cook}}\par
+\heading{The Cost of Letting the Model Cook:}{Deployment, Reasoning, and Verifier Outcomes in Coding Agents}
 
 \abstractbox{An agent can leave a correct program behind when its process times out. It can also return almost immediately because it never reached the model. We measure both events in a study of Cook, a Rust harness with two tools and a 120-word container prompt. Six harnesses attempted the same 16 Terminal-Bench 2.0 tasks and 18 tasks with a frozen CRUST-bench grader. Cook, Pi and Hermes each earned 29/34 verifier passes, at mean scheduled times of 134, 160 and 531 seconds. Four of nine execution timeouts earned credit. Freehand passed 27/34 and tied Cook at 27/32 where it connected. Runs used separate time blocks and requested \texttt{deepseek/deepseek-reasoner} through DeepSeek Direct. Cook consistently reported \texttt{deepseek-flash}. A trace audit puts an upper bound of 3.81\% on the agent time a late warning could save with earlier work fixed. Hidden reasoning accounted for 97.5\% of the output reduction after a prompt revision. A subsequent bundle moved feedback earlier and carried unused tool output allowance forward. It preserved all 15 CRUST passes while reducing agent time there by 12.5\%, yet lost three medium terminal tasks. Its 27/34 fell short of the 29-pass release rule.}
 

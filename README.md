@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="#install"><strong>Install Cook</strong></a> &nbsp;·&nbsp;
+  <a href="paper/cook_paper.pdf"><strong>Paper (PDF)</strong></a> (<a href="paper/cook_paper.tex">LaTeX</a>) &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/#launch-film">48s film</a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/slides/">Slides</a> &nbsp;·&nbsp;
   <a href="https://github.com/MiomboAI/cook/releases/tag/v0.3.0">v0.3.0</a> &nbsp;·&nbsp;
@@ -20,7 +21,7 @@
 
 ## Benchmarks
 
-**Cook beat all seven harnesses** across suites. On **Terminal-Bench 2.0 + CRUST-bench** (34 tasks, 204 trials across 6 harnesses), Cook is **#1 on pass rate (`29/34`, 0 timeouts), median agent time (`69.0 s`), container setup (`0.28 s`), uncached input (`11,974`), and peak RAM (`3.3 MiB`)**.
+**Cook beat all seven harnesses** across suites. On **Terminal-Bench 2.0 + CRUST-bench** (34 tasks, 204 trials across 6 harnesses), Cook is **#1 on pass rate (`29/34`, 0 timeouts), median agent time (`69.0 s`), container setup (`0.28 s`), uncached input (`11,974`), and peak RAM (`3.3 MiB`)**. Read the full 15-page systems study: **[The Cost of Letting the Model Cook (PDF)](paper/cook_paper.pdf)** ([LaTeX](paper/cook_paper.tex) · [BibTeX](paper/references.bib)).
 
 <p align="center">
   <picture>
@@ -38,7 +39,7 @@
 | Harness | Passed | Timeouts | Median wall | Median setup | Median unc. in |
 | :--- | ---: | :---: | ---: | ---: | ---: |
 | <img src="assets/cook-first.svg" width="83" alt="#1 Cook"> | **29/34 (85.3%)** | <img src="assets/cook-zero.svg" width="32" alt="0"> | **69.0 s** | **0.28 s** | **11,974** |
-| Pi 0.73.1 | 29/34 (85.3%) | 1 | 81.4 s | 20.93 s | 15,929 |
+| Pi 1.10.0 | 29/34 (85.3%) | 1 | 81.4 s | 20.93 s | 15,929 |
 | Hermes v1.0.6 | 29/34 (85.3%) | 3 | 162.0 s | 274.70 s | 16,586 |
 | Freehand 0.1.3 | 27/34 (79.4%) | 1 *(+2 SSL)* | 70.1 s | 0.46 s | 13,378 |
 | OpenClaw 2026.12 | 27/34 (79.4%) | 1 | 116.3 s | 51.97 s | 14,199 |
@@ -66,12 +67,12 @@ All 204 head-to-head container trials ran on identical Docker images requesting 
 
 #### Terminal-Bench 2.0 + CRUST-bench (34 tasks · 6 harnesses)
 
-Cook v0.3.0 (`ba5bfce`), Pi 0.73.1, Hermes v1.0.6, Freehand 0.1.3, OpenClaw 2026.12.14, and OpenCode 1.19.6 ran the exact same 16 Terminal-Bench 2.0 tasks and 18 immutable CRUST-bench tasks. OpenCode 1.19.6 hit an upstream headless Bun `EPIPE` exit-1 bug on 28/34 runs after finishing; those are *not* penalized in Passed (only real timeouts and SIGKILL are listed). Freehand hit 2 Turn-1 container SSL certificate crashes on TB2 (passing 27/32 connected).
+Cook v0.3.0 (`ba5bfce`), Pi 1.10.0, Hermes v1.0.6, Freehand 0.1.3, OpenClaw 2026.12.14, and OpenCode 1.19.6 ran the exact same 16 Terminal-Bench 2.0 tasks and 18 immutable CRUST-bench tasks. OpenCode 1.19.6 hit an upstream headless Bun `EPIPE` exit-1 bug on 28/34 runs after finishing; those are *not* penalized in Passed (only real timeouts and SIGKILL are listed). Freehand hit 2 Turn-1 container SSL certificate crashes on TB2 (passing 27/32 connected).
 
 | Harness | Passed | Timeouts / Crashes | Med wall | Total wall | Med setup | Total setup | Med unc. in |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
 | **Cook v0.3.0** | **29/34 (85.3%)** | **0** | **69.0 s** | **3,366.5 s** | **0.28 s** | **9.6 s** | **11,974** |
-| Pi 0.73.1 | 29/34 (85.3%) | 1 timeout | 81.4 s | 3,619.7 s | 20.93 s | 811.9 s (85×) | 15,929 |
+| Pi 1.10.0 | 29/34 (85.3%) | 1 timeout | 81.4 s | 3,619.7 s | 20.93 s | 811.9 s (85×) | 15,929 |
 | Hermes v1.0.6 | 29/34 (85.3%) | 3 timeouts | 162.0 s | 6,560.1 s | 274.70 s | 9,669.2 s (1,007×) | 16,586 |
 | Freehand 0.1.3 | 27/34 (79.4%) | 1 timeout · 2 SSL | 70.1 s | 4,102.5 s | 0.46 s | 109.5 s (11×) | 13,378 |
 | OpenClaw 2026.12 | 27/34 (79.4%) | 1 timeout | 116.3 s | 4,278.9 s | 51.97 s | 1,780.9 s (186×) | 14,199 |
@@ -82,7 +83,7 @@ Cook v0.3.0 (`ba5bfce`), Pi 0.73.1, Hermes v1.0.6, Freehand 0.1.3, OpenClaw 2026
 | Harness | Med wall | Total wall | Med unc. in | Total unc. in | Med output | Total output |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Cook v0.3.0** | **45.8 s** | **1,672.9 s** | **8,689** | **269.4k** | **9,703** | **364.8k** |
-| Pi 0.73.1 | 42.0 s | 1,641.3 s | 7,416 | 330.3k | 11,601 | 371.1k |
+| Pi 1.10.0 | 42.0 s | 1,641.3 s | 7,416 | 330.3k | 11,601 | 371.1k |
 | Freehand 0.1.3 | 67.0 s | 2,176.8 s | 9,468 | 296.4k | 8,436 | 412.1k |
 | OpenClaw 2026.12 | 65.0 s | 2,063.0 s | 10,737 | 310.3k | 9,245 | 322.1k |
 | OpenCode 1.19.6 | 116.6 s | 3,094.7 s | 12,238 | 309.9k | 10,650 | 305.6k |
@@ -97,7 +98,7 @@ Cook v0.3.0 (`ba5bfce`), Pi 0.73.1, Hermes v1.0.6, Freehand 0.1.3, OpenClaw 2026
 | Harness | Passed | Timeouts | Med wall | Med setup | Med unc. in | Med output |
 | :--- | ---: | :---: | ---: | ---: | ---: | ---: |
 | **Cook v0.3.0** | **14/16 (87.5%)** | **0** | **41.3 s** | **0.30 s** | **2,917** | **6,815** |
-| Pi 0.73.1 | 14/16 (87.5%) | 1 | 55.7 s | 22.68 s | 4,992 | 9,824 |
+| Pi 1.10.0 | 14/16 (87.5%) | 1 | 55.7 s | 22.68 s | 4,992 | 9,824 |
 | Hermes v1.0.6 | 14/16 (87.5%) | 1 | 154.0 s | 275.84 s | 5,336 | 5,441 (n=15) |
 | OpenClaw 2026.12 | 13/16 (81.2%) | 0 | 92.4 s | 56.36 s | 8,397 | 9,574 |
 | Freehand 0.1.3 | 12/16 (75.0%) | 0 *(2 SSL)* | 29.4 s\* | 0.51 s | 5,975 (n=14) | 5,687 (n=14) |
@@ -113,7 +114,7 @@ Frozen grader (`grade.py` v2), 360 s budget per task. Broken upstream fixtures i
 | Harness | Passed | Timeouts / Crashes | Med wall | Med setup | Med unc. in | Med output |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: |
 | **Cook v0.3.0** | **15/18 (83.3%)** | **0** | **77.9 s** | **0.26 s** | **16,738** | **20,830** |
-| Pi 0.73.1 | 15/18 (83.3%) | 0 | 90.4 s | 20.12 s | 18,176 | 23,860 |
+| Pi 1.10.0 | 15/18 (83.3%) | 0 | 90.4 s | 20.12 s | 18,176 | 23,860 |
 | Hermes v1.0.6 | 15/18 (83.3%) | 2 timeouts | 197.0 s | 256.39 s | 23,184 (n=16) | 27,722 (n=16) |
 | Freehand 0.1.3 | 15/18 (83.3%) | 1 timeout | 115.7 s | 0.42 s | 19,174 | 28,881 |
 | OpenClaw 2026.12 | 14/18 (77.8%) | 1 timeout | 119.6 s | 47.99 s | 18,347 (n=17) | 22,676 (n=17) |

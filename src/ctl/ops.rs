@@ -752,43 +752,32 @@ fn validate_configured_engine_binaries(
             continue;
         }
         let is_fallback = env_key == "COOK_FALLBACK_ENGINE";
-        match eng_low.as_str() {
-            "openai" | "anthropic" => {
-                if !structural {
-                    let proto = if eng_low == "anthropic" {
-                        crate::api_engine::ApiProtocol::Anthropic
-                    } else {
-                        crate::api_engine::ApiProtocol::OpenAi
-                    };
-                    if let Err(err) = crate::api_engine::ApiConfig::from_lookup(
-                        layout,
-                        proto,
-                        is_fallback,
-                        lookup,
-                    ) {
-                        errors.push(json!({
-                            "file": layout.env_path(),
-                            "error": err.to_string(),
-                        }));
-                    }
-                }
-                continue;
-            }
-            "command" => {
-                let cmd_var = if is_fallback {
-                    "COOK_FALLBACK_COMMAND"
-                } else {
-                    "COOK_COMMAND"
-                };
-                if !structural && lookup(&[cmd_var]).is_none() {
+        if let Some(proto) = crate::api_engine::ApiProtocol::from_engine_name(&eng_low) {
+            if !structural {
+                if let Err(err) =
+                    crate::api_engine::ApiConfig::from_lookup(layout, proto, is_fallback, lookup)
+                {
                     errors.push(json!({
                         "file": layout.env_path(),
-                        "error": format!("{env_key}=command requires {cmd_var}"),
+                        "error": err.to_string(),
                     }));
                 }
-                continue;
             }
-            _ => {}
+            continue;
+        }
+        if eng_low == "command" {
+            let cmd_var = if is_fallback {
+                "COOK_FALLBACK_COMMAND"
+            } else {
+                "COOK_COMMAND"
+            };
+            if !structural && lookup(&[cmd_var]).is_none() {
+                errors.push(json!({
+                    "file": layout.env_path(),
+                    "error": format!("{env_key}=command requires {cmd_var}"),
+                }));
+            }
+            continue;
         }
         let Some(plugin) = plugins.iter().find(|p| {
             p.name.eq_ignore_ascii_case(&eng_low)

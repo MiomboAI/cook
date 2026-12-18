@@ -1,4 +1,4 @@
-//! Protocol codecs for OpenAI Chat Completions and Anthropic Messages (SSE & JSON).
+//! Protocol codecs for OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages (SSE & JSON).
 //!
 //! Normalizes both wire protocols into a single [`StepOutput`] stream event contract:
 //! - Captures OpenAI `reasoning_content` / `reasoning` and Anthropic `thinking` / `redacted_thinking`
@@ -81,7 +81,7 @@ pub(super) enum TokenAccounting {
 impl From<ApiProtocol> for TokenAccounting {
     fn from(protocol: ApiProtocol) -> Self {
         match protocol {
-            ApiProtocol::OpenAi => Self::Inclusive,
+            ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => Self::Inclusive,
             ApiProtocol::Anthropic => Self::Exclusive,
         }
     }
@@ -174,6 +174,10 @@ impl StepUsage {
         if let Some(n) = u
             .get("prompt_tokens_details")
             .and_then(|d| d.get("cached_tokens"))
+            .or_else(|| {
+                u.get("input_tokens_details")
+                    .and_then(|d| d.get("cached_tokens"))
+            })
             .or_else(|| u.get("prompt_cache_hit_tokens"))
             .or_else(|| u.get("cached_tokens"))
             .and_then(Value::as_u64)
@@ -183,6 +187,10 @@ impl StepUsage {
         if let Some(n) = u
             .get("prompt_tokens_details")
             .and_then(|d| d.get("cache_write_tokens"))
+            .or_else(|| {
+                u.get("input_tokens_details")
+                    .and_then(|d| d.get("cache_write_tokens"))
+            })
             .or_else(|| u.get("cache_write_tokens"))
             .and_then(Value::as_u64)
         {
@@ -191,6 +199,10 @@ impl StepUsage {
         if let Some(n) = u
             .get("completion_tokens_details")
             .and_then(|d| d.get("reasoning_tokens"))
+            .or_else(|| {
+                u.get("output_tokens_details")
+                    .and_then(|d| d.get("reasoning_tokens"))
+            })
             .and_then(Value::as_u64)
         {
             self.reasoning_tokens = n;
@@ -289,6 +301,25 @@ pub(super) fn openai_tools_schema() -> &'static Value {
     })
 }
 
+pub(super) fn openai_responses_tools_schema() -> &'static Value {
+    static TOOLS: OnceLock<Value> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        Value::Array(
+            TOOL_SPECS
+                .iter()
+                .map(|spec| {
+                    json!({
+                        "type": "function",
+                        "name": spec.name,
+                        "description": spec.description,
+                        "parameters": (spec.parameters)(),
+                    })
+                })
+                .collect(),
+        )
+    })
+}
+
 pub(super) fn anthropic_tools_schema() -> &'static Value {
     static TOOLS: OnceLock<Value> = OnceLock::new();
     TOOLS.get_or_init(|| {
@@ -317,18 +348,23 @@ pub(super) fn anthropic_tools_schema() -> &'static Value {
 
 /// Request build flags for [`build_request_body`].
 #[derive(Debug, Clone, Copy)]
-pub(super) struct RequestOptions {
+pub(super) struct RequestOptions<'a> {
     pub(super) tool_mode: ToolMode,
     pub(super) include_stream_usage: bool,
     /// Index in `messages` where the current user turn starts.
     pub(super) active_turn_start: usize,
-    /// Echo `reasoning_content` for assistant messages in the active turn (auto-downgraded on HTTP 400/422).
+    /// Echo active-turn reasoning (`reasoning_content` on Chat Completions or encrypted
+    /// `reasoning` items on Responses API; auto-downgraded on HTTP 400/422).
     pub(super) send_active_reasoning: bool,
+    /// Request `include: ["reasoning.encrypted_content"]` on OpenAI Responses API (auto-downgraded on 400/422).
+    pub(super) send_encrypted_reasoning: bool,
+    /// Optional session cache affinity key sent as `prompt_cache_key` on OpenAI Responses API.
+    pub(super) prompt_cache_key: Option<&'a str>,
     /// Include multimodal image blocks (auto-downgraded to text stubs on HTTP 400/422).
     pub(super) send_images: bool,
     /// Use `max_completion_tokens` instead of `max_tokens` on OpenAI reasoning models (auto-upgraded on 400/422).
     pub(super) use_max_completion_tokens: bool,
-    /// Include configured reasoning effort (`reasoning_effort` / `output_config.effort`).
+    /// Include configured reasoning effort (`reasoning_effort` / `reasoning.effort` / `output_config.effort`).
     pub(super) send_effort: bool,
     /// Pair Anthropic `output_config.effort` with `thinking: { "type": "adaptive" }` (auto-downgraded on 400/422).
     pub(super) send_adaptive_thinking: bool,
@@ -336,12 +372,12 @@ pub(super) struct RequestOptions {
     pub(super) max_tokens_override: Option<u32>,
 }
 
-/// Build the wire JSON body for either OpenAI Chat Completions or Anthropic Messages.
+/// Build the wire JSON body for OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages.
 pub(super) fn build_request_body(
     cfg: &ApiConfig,
     system: Option<&str>,
     messages: &[Value],
-    opts: RequestOptions,
+    opts: RequestOptions<'_>,
 ) -> Value {
     match cfg.protocol {
         ApiProtocol::OpenAi => {
@@ -390,6 +426,102 @@ pub(super) fn build_request_body(
                     if let Some(ref eff) = cfg.effort {
                         obj.insert("reasoning_effort".into(), json!(eff));
                     }
+                }
+            }
+            body
+        }
+        ApiProtocol::OpenAiResponses => {
+            let mut input = Vec::with_capacity(messages.len() * 2);
+            for (idx, msg) in messages.iter().enumerate() {
+                let keep_reasoning = opts.send_active_reasoning && idx >= opts.active_turn_start;
+                match msg.get("role").and_then(Value::as_str) {
+                    Some("user") => {
+                        let wire = if opts.send_images {
+                            msg.clone()
+                        } else {
+                            strip_images_in_value(msg)
+                        };
+                        input.push(wire);
+                    }
+                    Some("tool") => {
+                        if let Some(call_id) = msg.get("tool_call_id").and_then(Value::as_str) {
+                            let out = msg
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            input.push(json!({
+                                "type": "function_call_output",
+                                "call_id": call_id,
+                                "output": out,
+                            }));
+                        }
+                    }
+                    Some("assistant") => {
+                        if let Some(items) = msg.get("_responses_items").and_then(Value::as_array) {
+                            for item in items {
+                                let item_type = item.get("type").and_then(Value::as_str);
+                                if item_type == Some("reasoning") {
+                                    let has_enc = item
+                                        .get("encrypted_content")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|s| !s.is_empty());
+                                    if !keep_reasoning || !has_enc {
+                                        continue;
+                                    }
+                                }
+                                input.push(prepare_responses_wire_item(item));
+                            }
+                        } else if let Some(content) = msg.get("content") {
+                            let non_empty = match content {
+                                Value::String(s) => !s.is_empty(),
+                                Value::Array(arr) => !arr.is_empty(),
+                                _ => false,
+                            };
+                            if non_empty {
+                                input.push(json!({
+                                    "role": "assistant",
+                                    "content": content,
+                                }));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut body = json!({
+                "model": cfg.model,
+                "input": input,
+                "stream": true,
+                "store": false,
+            });
+            if let Some(obj) = body.as_object_mut() {
+                if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+                    obj.insert("instructions".into(), json!(sys));
+                }
+                if let Some(max_tok) = cfg.max_tokens {
+                    obj.insert("max_output_tokens".into(), json!(max_tok));
+                }
+                match opts.tool_mode {
+                    ToolMode::Auto => {
+                        obj.insert("tools".into(), openai_responses_tools_schema().clone());
+                        obj.insert("tool_choice".into(), json!("auto"));
+                    }
+                    ToolMode::DisabledKeepSchema => {
+                        obj.insert("tools".into(), openai_responses_tools_schema().clone());
+                        obj.insert("tool_choice".into(), json!("none"));
+                    }
+                    ToolMode::OmitTools => {}
+                }
+                if opts.send_effort {
+                    if let Some(ref eff) = cfg.effort {
+                        obj.insert("reasoning".into(), json!({ "effort": eff }));
+                    }
+                }
+                if opts.send_encrypted_reasoning {
+                    obj.insert("include".into(), json!(["reasoning.encrypted_content"]));
+                }
+                if let Some(key) = opts.prompt_cache_key.filter(|k| !k.is_empty()) {
+                    obj.insert("prompt_cache_key".into(), json!(key));
                 }
             }
             body
@@ -461,7 +593,7 @@ fn count_images_in_value(val: &Value) -> usize {
         Value::Object(map) => {
             if matches!(
                 map.get("type").and_then(Value::as_str),
-                Some("image_url" | "image")
+                Some("image_url" | "image" | "input_image")
             ) {
                 1
             } else {
@@ -507,12 +639,15 @@ fn evict_images_in_value(
     }
     match val {
         Value::Object(map) => {
-            if matches!(
-                map.get("type").and_then(Value::as_str),
-                Some("image_url" | "image")
-            ) {
+            let block_type = map.get("type").and_then(Value::as_str);
+            if matches!(block_type, Some("image_url" | "image" | "input_image")) {
+                let replacement_type = if block_type == Some("input_image") {
+                    "input_text"
+                } else {
+                    "text"
+                };
                 *val = json!({
-                    "type": "text",
+                    "type": replacement_type,
                     "text": reason,
                 });
                 *remaining -= 1;
@@ -541,12 +676,15 @@ fn evict_images_in_value(
 fn strip_images_in_value(val: &Value) -> Value {
     match val {
         Value::Object(map) => {
-            if matches!(
-                map.get("type").and_then(Value::as_str),
-                Some("image_url" | "image")
-            ) {
+            let block_type = map.get("type").and_then(Value::as_str);
+            if matches!(block_type, Some("image_url" | "image" | "input_image")) {
+                let replacement_type = if block_type == Some("input_image") {
+                    "input_text"
+                } else {
+                    "text"
+                };
                 return json!({
-                    "type": "text",
+                    "type": replacement_type,
                     "text": "[image omitted: model/endpoint does not support vision]",
                 });
             }
@@ -559,6 +697,24 @@ fn strip_images_in_value(val: &Value) -> Value {
         Value::Array(arr) => Value::Array(arr.iter().map(strip_images_in_value).collect()),
         _ => val.clone(),
     }
+}
+
+/// Strip connection-scoped item `id` fields from replayed Responses API output items when
+/// `store: false`, avoiding upstream connection-affinity errors while keeping `call_id` intact.
+fn prepare_responses_wire_item(item: &Value) -> Value {
+    let Some(obj) = item.as_object() else {
+        return item.clone();
+    };
+    let strip_id = matches!(
+        obj.get("type").and_then(Value::as_str),
+        Some("message" | "reasoning" | "function_call")
+    );
+    if !strip_id || !obj.contains_key("id") {
+        return item.clone();
+    }
+    let mut out = obj.clone();
+    out.remove("id");
+    Value::Object(out)
 }
 
 /// Prepare one OpenAI history message for the wire: normalize `content: null` on tool-call
@@ -594,7 +750,7 @@ pub(super) fn push_user_message(
     text: &str,
 ) -> SteerUndo {
     match protocol {
-        ApiProtocol::OpenAi => {
+        ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
             messages.push(json!({ "role": "user", "content": text }));
             SteerUndo::PushedMessage
         }
@@ -628,7 +784,7 @@ pub(super) fn append_tool_results(
     note: Option<String>,
 ) -> Option<SteerUndo> {
     match protocol {
-        ApiProtocol::OpenAi => {
+        ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
             let mut images = Vec::new();
             for (call, output) in calls.iter().zip(outputs) {
                 messages.push(json!({
@@ -651,14 +807,24 @@ pub(super) fn append_tool_results(
                     None => format!("[harness] attached image(s): {labels}"),
                 };
                 let mut parts = Vec::with_capacity(images.len() + 1);
-                parts.push(json!({ "type": "text", "text": header }));
-                for img in images {
-                    parts.push(json!({
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("data:{};base64,{}", img.media_type, img.data_b64),
-                        }
-                    }));
+                if protocol == ApiProtocol::OpenAiResponses {
+                    parts.push(json!({ "type": "input_text", "text": header }));
+                    for img in images {
+                        parts.push(json!({
+                            "type": "input_image",
+                            "image_url": format!("data:{};base64,{}", img.media_type, img.data_b64),
+                        }));
+                    }
+                } else {
+                    parts.push(json!({ "type": "text", "text": header }));
+                    for img in images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.media_type, img.data_b64),
+                            }
+                        }));
+                    }
                 }
                 messages.push(json!({ "role": "user", "content": parts }));
             } else if let Some(n) = note {
@@ -792,6 +958,7 @@ pub(super) fn read_step_response(
 ) -> Result<StepOutput> {
     match protocol {
         ApiProtocol::OpenAi => read_openai_response(resp, on_delta, abort_check),
+        ApiProtocol::OpenAiResponses => read_openai_responses_response(resp, on_delta, abort_check),
         ApiProtocol::Anthropic => read_anthropic_response(resp, on_delta, abort_check),
     }
 }
@@ -1120,6 +1287,37 @@ pub(super) fn strip_tool_calls_from_assistant_message(
                 Some(build_openai_assistant_message(text, reasoning, &[]))
             }
         }
+        ApiProtocol::OpenAiResponses => {
+            let filtered: Vec<Value> = assistant_msg
+                .get("_responses_items")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|it| {
+                            it.get("type").and_then(Value::as_str) != Some("function_call")
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has_message = filtered
+                .iter()
+                .any(|it| it.get("type").and_then(Value::as_str) == Some("message"));
+            if has_message {
+                Some(json!({
+                    "role": "assistant",
+                    "content": text,
+                    "_responses_items": filtered,
+                }))
+            } else if !text.is_empty() {
+                Some(json!({
+                    "role": "assistant",
+                    "content": text,
+                }))
+            } else {
+                None
+            }
+        }
         ApiProtocol::Anthropic => {
             let mut filtered: Vec<Value> = assistant_msg
                 .get("content")
@@ -1437,6 +1635,453 @@ fn parse_openai_json(resp: &Value, on_delta: Option<StreamCallback<'_>>) -> Resu
     Ok(StepOutput {
         text,
         thinking: reasoning,
+        tool_calls,
+        assistant_message,
+        has_assistant_content,
+        served_model,
+        usage,
+        stop_reason,
+    })
+}
+
+/// Read an OpenAI Responses API SSE stream (or fall back cleanly to non-streaming JSON).
+fn read_openai_responses_response(
+    resp: ureq::Response,
+    on_delta: Option<StreamCallback<'_>>,
+    abort_check: &dyn Fn() -> Option<StreamAbort>,
+) -> Result<StepOutput> {
+    if !is_sse_response(&resp) {
+        let text = read_bounded_json_body(resp, "OpenAI Responses", abort_check)?;
+        let val: Value = serde_json::from_str(&text)?;
+        return parse_openai_responses_json(&val, on_delta);
+    }
+
+    let mut sse = SseReader::new(resp.into_reader(), "OpenAI Responses");
+    let mut streamed_text = String::new();
+    let mut served_model: Option<String> = None;
+    let mut done_items: BTreeMap<usize, Value> = BTreeMap::new();
+    let mut final_response: Option<Value> = None;
+    let mut saw_tool = false;
+    let mut saw_terminal = false;
+    let mut refused = false;
+    let mut content_bytes: usize = 0;
+
+    loop {
+        if let Some(reason) = abort_check() {
+            return Err(stream_abort_error(reason));
+        }
+        let Some(frame) = sse.next_event(abort_check)? else {
+            break;
+        };
+        let data = frame.data.trim();
+        if data.is_empty() {
+            continue;
+        }
+        if data == "[DONE]" {
+            sse.drain_to_eof_for_keepalive();
+            break;
+        }
+        let ev = match serde_json::from_str::<Value>(data) {
+            Ok(v) => v,
+            Err(err) => {
+                if frame.event.as_deref() == Some("error") {
+                    return Err(Error::msg(format!(
+                        "OpenAI Responses stream error: {}",
+                        truncate_chars(data, 320)
+                    )));
+                }
+                return Err(Error::json(
+                    format!(
+                        "malformed OpenAI Responses SSE JSON frame: {}",
+                        truncate_chars(data, 160)
+                    ),
+                    err,
+                ));
+            }
+        };
+        let ev_type = ev
+            .get("type")
+            .and_then(Value::as_str)
+            .or(frame.event.as_deref());
+        match ev_type {
+            Some("error") => {
+                let detail = ev.get("error").unwrap_or(&ev).to_string();
+                return Err(Error::msg(format!(
+                    "OpenAI Responses stream error: {}",
+                    truncate_chars(&detail, 320)
+                )));
+            }
+            Some("response.failed") => {
+                let detail = ev
+                    .get("response")
+                    .and_then(|r| r.get("error"))
+                    .unwrap_or(&ev)
+                    .to_string();
+                return Err(Error::msg(format!(
+                    "OpenAI Responses stream failed: {}",
+                    truncate_chars(&detail, 320)
+                )));
+            }
+            Some("response.created" | "response.in_progress") => {
+                if served_model.is_none() {
+                    if let Some(m) = ev
+                        .get("response")
+                        .and_then(|r| r.get("model"))
+                        .and_then(Value::as_str)
+                    {
+                        served_model = Some(validate_served_model(
+                            m,
+                            &mut content_bytes,
+                            "OpenAI Responses",
+                        )?);
+                    }
+                }
+            }
+            Some("response.output_item.added") => {
+                if ev
+                    .get("item")
+                    .and_then(|it| it.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("function_call")
+                {
+                    saw_tool = true;
+                }
+            }
+            Some("response.output_text.delta") => {
+                if let Some(piece) = ev.get("delta").and_then(Value::as_str) {
+                    if !piece.is_empty() {
+                        charge_content(&mut content_bytes, piece.len(), "OpenAI Responses")?;
+                        streamed_text.push_str(piece);
+                        if !saw_tool {
+                            if let Some(cb) = on_delta {
+                                cb(&streamed_text);
+                            }
+                        }
+                    }
+                }
+            }
+            Some("response.refusal.delta" | "response.refusal.done") => {
+                refused = true;
+            }
+            Some("response.output_item.done") => {
+                if let Some(item) = ev.get("item").filter(|v| v.is_object()) {
+                    let idx = ev
+                        .get("output_index")
+                        .and_then(Value::as_u64)
+                        .map_or_else(|| done_items.len(), |n| n as usize);
+                    if !done_items.contains_key(&idx) && done_items.len() >= MAX_SSE_BLOCKS {
+                        return Err(Error::invalid_input(
+                            "OpenAI Responses SSE output item count exceeded safety limit",
+                        ));
+                    }
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        saw_tool = true;
+                    }
+                    done_items.insert(idx, item.clone());
+                }
+            }
+            Some("response.completed" | "response.incomplete") => {
+                saw_terminal = true;
+                final_response = ev.get("response").cloned();
+                sse.drain_to_eof_for_keepalive();
+                break;
+            }
+            _ => {}
+        }
+    }
+    if let Some(reason) = abort_check() {
+        return Err(stream_abort_error(reason));
+    }
+
+    finalize_openai_responses_object(
+        final_response.as_ref(),
+        done_items.into_values().collect(),
+        saw_terminal,
+        refused,
+        streamed_text,
+        served_model,
+        content_bytes,
+        on_delta,
+    )
+}
+
+fn parse_openai_responses_json(
+    resp: &Value,
+    on_delta: Option<StreamCallback<'_>>,
+) -> Result<StepOutput> {
+    if let Some(err) = resp.get("error").filter(|v| !v.is_null()) {
+        return Err(Error::msg(format!(
+            "OpenAI Responses error: {}",
+            truncate_chars(&err.to_string(), 320)
+        )));
+    }
+    let status = resp.get("status").and_then(Value::as_str);
+    let saw_terminal = matches!(status, Some("completed" | "incomplete"));
+    if !saw_terminal && resp.get("output").and_then(Value::as_array).is_none() {
+        return Err(Error::msg(format!(
+            "missing output array in OpenAI Responses object: {}",
+            truncate_chars(&resp.to_string(), 260)
+        )));
+    }
+    finalize_openai_responses_object(
+        Some(resp),
+        Vec::new(),
+        saw_terminal || resp.get("output").is_some(),
+        false,
+        String::new(),
+        None,
+        0,
+        on_delta,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_openai_responses_object(
+    resp_obj: Option<&Value>,
+    fallback_items: Vec<Value>,
+    saw_terminal: bool,
+    mut refused: bool,
+    streamed_text: String,
+    mut served_model: Option<String>,
+    mut content_bytes: usize,
+    on_delta: Option<StreamCallback<'_>>,
+) -> Result<StepOutput> {
+    if let Some(r) = resp_obj {
+        if let Some(err) = r.get("error").filter(|v| !v.is_null()) {
+            return Err(Error::msg(format!(
+                "OpenAI Responses error: {}",
+                truncate_chars(&err.to_string(), 320)
+            )));
+        }
+        if r.get("status").and_then(Value::as_str) == Some("failed") {
+            return Err(Error::msg(format!(
+                "OpenAI Responses failed: {}",
+                truncate_chars(&r.to_string(), 320)
+            )));
+        }
+        if served_model.is_none() {
+            if let Some(m) = r.get("model").and_then(Value::as_str) {
+                served_model = Some(validate_served_model(
+                    m,
+                    &mut content_bytes,
+                    "OpenAI Responses",
+                )?);
+            }
+        }
+    }
+
+    let mut usage = StepUsage {
+        accounting: TokenAccounting::Inclusive,
+        ..StepUsage::default()
+    };
+    if let Some(u) = resp_obj
+        .and_then(|r| r.get("usage"))
+        .filter(|v| v.is_object())
+    {
+        usage.merge_openai(u);
+    }
+
+    let raw_output: &[Value] = match resp_obj
+        .and_then(|r| r.get("output"))
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        Some(arr) => arr.as_slice(),
+        None => fallback_items.as_slice(),
+    };
+    if raw_output.len() > MAX_SSE_BLOCKS {
+        return Err(Error::invalid_input(
+            "OpenAI Responses output item count exceeded safety limit",
+        ));
+    }
+
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut refusal_parts: Vec<String> = Vec::new();
+    let mut thinking_parts: Vec<String> = Vec::new();
+    let mut tool_calls: Vec<ToolCall> = Vec::new();
+    let mut stored_items: Vec<Value> = Vec::new();
+
+    for (idx, item) in raw_output.iter().enumerate() {
+        match item.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                let mut had_part = false;
+                if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                    for part in parts {
+                        match part.get("type").and_then(Value::as_str) {
+                            Some("output_text" | "text") => {
+                                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                    if !t.is_empty() {
+                                        charge_content(
+                                            &mut content_bytes,
+                                            t.len(),
+                                            "OpenAI Responses",
+                                        )?;
+                                        text_parts.push(t.to_string());
+                                        had_part = true;
+                                    }
+                                }
+                            }
+                            Some("refusal") => {
+                                refused = true;
+                                if let Some(r) = part.get("refusal").and_then(Value::as_str) {
+                                    if !r.is_empty() {
+                                        charge_content(
+                                            &mut content_bytes,
+                                            r.len(),
+                                            "OpenAI Responses",
+                                        )?;
+                                        refusal_parts.push(r.to_string());
+                                        had_part = true;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if had_part {
+                    stored_items.push(item.clone());
+                }
+            }
+            Some("reasoning") => {
+                if let Some(summary) = item.get("summary").and_then(Value::as_array) {
+                    for s in summary {
+                        if let Some(t) = s.get("text").and_then(Value::as_str) {
+                            if !t.is_empty() {
+                                charge_content(&mut content_bytes, t.len(), "OpenAI Responses")?;
+                                thinking_parts.push(t.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(content) = item.get("content").and_then(Value::as_array) {
+                    for c in content {
+                        if let Some(t) = c.get("text").and_then(Value::as_str) {
+                            if !t.is_empty() {
+                                charge_content(&mut content_bytes, t.len(), "OpenAI Responses")?;
+                                thinking_parts.push(t.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(enc) = item
+                    .get("encrypted_content")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    charge_content(&mut content_bytes, enc.len(), "OpenAI Responses")?;
+                    stored_items.push(item.clone());
+                }
+            }
+            Some("function_call") => {
+                let Some(name) = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                if tool_calls.len() >= MAX_SSE_TOOL_CALLS {
+                    return Err(Error::invalid_input(
+                        "OpenAI Responses tool call count exceeded safety limit",
+                    ));
+                }
+                let call_id = item
+                    .get("call_id")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("call_{}_{idx}", crate::store::next_seq()));
+                let (raw_arguments, input, parse_error) = match item.get("arguments") {
+                    Some(Value::String(s)) => {
+                        let (parsed, err) = parse_tool_json_args(s);
+                        (s.clone(), parsed, err)
+                    }
+                    Some(v @ Value::Object(_)) => (
+                        serde_json::to_string(v).unwrap_or_default(),
+                        v.clone(),
+                        None,
+                    ),
+                    _ => ("{}".to_string(), json!({}), None),
+                };
+                charge_content(
+                    &mut content_bytes,
+                    call_id
+                        .len()
+                        .saturating_add(name.len())
+                        .saturating_add(raw_arguments.len()),
+                    "OpenAI Responses",
+                )?;
+                let safe_args = if parse_error.is_some() {
+                    "{}"
+                } else {
+                    raw_arguments.as_str()
+                };
+                stored_items.push(json!({
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": name,
+                    "arguments": safe_args,
+                }));
+                tool_calls.push(ToolCall {
+                    id: call_id,
+                    name,
+                    raw_arguments,
+                    input,
+                    parse_error,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let text = if !text_parts.is_empty() {
+        text_parts.join("")
+    } else if !streamed_text.is_empty() {
+        streamed_text.clone()
+    } else if refused {
+        refusal_parts.join("")
+    } else {
+        String::new()
+    };
+    if streamed_text.is_empty() && tool_calls.is_empty() && !text.is_empty() {
+        if let Some(cb) = on_delta {
+            cb(&text);
+        }
+    }
+
+    let status = resp_obj
+        .and_then(|r| r.get("status"))
+        .and_then(Value::as_str);
+    let incomplete_reason = resp_obj
+        .and_then(|r| r.get("incomplete_details"))
+        .and_then(|d| d.get("reason"))
+        .and_then(Value::as_str);
+    let stop_reason = if refused || incomplete_reason == Some("content_filter") {
+        StopReason::Refusal
+    } else if status == Some("incomplete") && incomplete_reason == Some("max_output_tokens") {
+        StopReason::MaxTokens
+    } else if !saw_terminal {
+        StopReason::PrematureEof
+    } else if !tool_calls.is_empty() {
+        StopReason::ToolUse
+    } else {
+        StopReason::EndTurn
+    };
+
+    let has_assistant_content =
+        !text.is_empty() || !tool_calls.is_empty() || !stored_items.is_empty();
+    let assistant_message = json!({
+        "role": "assistant",
+        "content": text,
+        "_responses_items": stored_items,
+    });
+
+    Ok(StepOutput {
+        text,
+        thinking: thinking_parts.join("\n"),
         tool_calls,
         assistant_message,
         has_assistant_content,

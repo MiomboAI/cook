@@ -3342,6 +3342,7 @@ fn astra_r5_m1_max_tokens_text_plus_tool_batch_has_zero_orphans_both_protocols()
                         .and_then(Value::as_array)
                         .is_some_and(|arr| arr.iter().any(|b| b["type"] == "tool_use"))
                 }),
+                ApiProtocol::OpenAiResponses => unreachable!("test loops OpenAi and Anthropic"),
             }
         };
 
@@ -3388,6 +3389,7 @@ fn astra_r5_m1_max_tokens_text_plus_tool_batch_has_zero_orphans_both_protocols()
                         ],
                         "usage": {"input_tokens": 10, "output_tokens": 5}
                     })),
+                    ApiProtocol::OpenAiResponses => unreachable!("test loops OpenAi and Anthropic"),
                 };
                 match n {
                     0 | 2 | 3 | 4 | 5 => mk_cutoff(),
@@ -3403,6 +3405,9 @@ fn astra_r5_m1_max_tokens_text_plus_tool_batch_has_zero_orphans_both_protocols()
                             "content": [{"type": "text", "text": "CLEAN_OK"}],
                             "usage": {"input_tokens": 10, "output_tokens": 5}
                         })),
+                        ApiProtocol::OpenAiResponses => {
+                            unreachable!("test loops OpenAi and Anthropic")
+                        }
                     },
                 }
             }),
@@ -3510,6 +3515,9 @@ fn astra_r5_m2_and_m4_literal_harness_root_and_empty_wrapup_usage_both_protocols
                         "content": [{"type": "tool_use", "id": format!("t_m2_{n}"), "name": "bash", "input": {"command": cmd}}],
                         "usage": {"input_tokens": 10, "output_tokens": 5}
                     })),
+                    (ApiProtocol::OpenAiResponses, _) => {
+                        unreachable!("test loops OpenAi and Anthropic")
+                    }
                 }
             }),
         );
@@ -3599,6 +3607,9 @@ fn astra_r5_m2_and_m4_literal_harness_root_and_empty_wrapup_usage_both_protocols
                         "content": [{"type": "text", "text": "   "}],
                         "usage": {"input_tokens": 12, "output_tokens": 4}
                     })),
+                    (ApiProtocol::OpenAiResponses, _) => {
+                        unreachable!("test loops OpenAi and Anthropic")
+                    }
                 }
             }),
         );
@@ -3784,6 +3795,9 @@ fn astra_r5_w1_w3_http_timeout_late_json_sse_ids_comments_and_oversize_json() {
                         ApiProtocol::Anthropic => format!(
                             "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":{idx},\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{one_mb}\",\"name\":\"bash\",\"input\":{{}}}}}}\n\n"
                         ),
+                        ApiProtocol::OpenAiResponses => {
+                            unreachable!("test loops OpenAi and Anthropic")
+                        }
                     };
                     if s.write_all(frame.as_bytes()).is_err() {
                         break;
@@ -4110,6 +4124,9 @@ fn astra_r6_m1_m2_w1_w3_merged_root_cutoff_prefix_wrap_sanitize_timeout_and_mode
                         "stop_reason": "tool_use",
                         "usage": {"input_tokens": 10, "output_tokens": 5}
                     }),
+                    (ApiProtocol::OpenAiResponses, _) => {
+                        unreachable!("test loops OpenAi and Anthropic")
+                    }
                 };
                 let body = resp_json.to_string();
                 let resp = format!(
@@ -4338,4 +4355,116 @@ fn astra_r6_m1_m2_w1_w3_merged_root_cutoff_prefix_wrap_sanitize_timeout_and_mode
         drop(srv);
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn openai_responses_streaming_tool_loop_reasoning_replay_and_incomplete_recovery() {
+    let dir = temp_dir("openai-responses-sse");
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_bg = Arc::clone(&step);
+
+    let (base_url, recorded, srv) = spawn_mock_http(
+        3,
+        Box::new(move |path, _headers, _body| {
+            assert_eq!(path, "/v1/responses", "unexpected endpoint path {path}");
+            match step_bg.fetch_add(1, Ordering::SeqCst) {
+                0 => MockReply::Sse(vec![
+                    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-6.3-astra\",\"status\":\"in_progress\"}}\n\n".into(),
+                    "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_r1\",\"name\":\"bash\",\"arguments\":\"\"}}\n\n".into(),
+                    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-6.3-astra\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"ENC_BLOB_STEP1\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_r1\",\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"printf RESPONSES_OK\\\"}\",\"status\":\"completed\"}],\"usage\":{\"input_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":0,\"cache_write_tokens\":100},\"output_tokens\":35,\"output_tokens_details\":{\"reasoning_tokens\":20}}}}\n\n".into(),
+                ]),
+                1 => MockReply::Sse(vec![
+                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Part 1 \"}\n\n".into(),
+                    "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_2\",\"model\":\"gpt-6.3-astra\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"type\":\"message\",\"id\":\"msg_2\",\"role\":\"assistant\",\"status\":\"incomplete\",\"content\":[{\"type\":\"output_text\",\"text\":\"Part 1 \"}]}],\"usage\":{\"input_tokens\":220,\"input_tokens_details\":{\"cached_tokens\":120,\"cache_write_tokens\":0},\"output_tokens\":25,\"output_tokens_details\":{\"reasoning_tokens\":10}}}}\n\n".into(),
+                ]),
+                _ => MockReply::Sse(vec![
+                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"and Part 2\"}\n\n".into(),
+                    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_3\",\"model\":\"gpt-6.3-astra\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_3\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"and Part 2\"}]}],\"usage\":{\"input_tokens\":260,\"input_tokens_details\":{\"cached_tokens\":200,\"cache_write_tokens\":0},\"output_tokens\":15,\"output_tokens_details\":{\"reasoning_tokens\":5}}}}\n\n".into(),
+                ]),
+            }
+        }),
+    );
+
+    let mut cfg = ApiConfig::new(
+        ApiProtocol::OpenAiResponses,
+        base_url,
+        "sk-test",
+        "gpt-6.3-astra",
+        layout,
+    );
+    cfg.effort = Some("high".to_string());
+    let engine = ApiEngine::new(cfg);
+
+    let deltas = Arc::new(Mutex::new(Vec::<String>::new()));
+    let deltas_cb = Arc::clone(&deltas);
+    let on_delta = move |chunk: &str| {
+        deltas_cb.lock().expect("lock").push(chunk.to_string());
+    };
+
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: Some("You are terse."),
+            prompt: "Run bash and finish.",
+            session_id: Some("sess-resp-1"),
+            workdir: &dir,
+            env: &[],
+            on_delta: Some(&on_delta),
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("turn succeeds");
+
+    srv.join().expect("server thread");
+
+    assert_eq!(res.response, "Part 1 and Part 2");
+    assert_eq!(res.outcome, cook::engine::TurnOutcome::Completed);
+    assert_eq!(res.served_model.as_deref(), Some("gpt-6.3-astra"));
+    let usage = res.usage.expect("usage present");
+    assert_eq!(usage["accounting"], "inclusive");
+    assert_eq!(usage["api_calls"], 3);
+    assert_eq!(usage["usage_steps"], 3);
+    assert_eq!(usage["usage_complete"], true);
+    assert_eq!(usage["input_tokens"], 600);
+    assert_eq!(usage["output_tokens"], 75);
+    assert_eq!(usage["cache_read_tokens"], 320);
+    assert_eq!(usage["cache_write_tokens"], 100);
+    assert_eq!(usage["reasoning_tokens"], 35);
+
+    let reqs = recorded.lock().expect("lock");
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs[0]["instructions"], "You are terse.");
+    assert_eq!(reqs[0]["store"], false);
+    assert_eq!(reqs[0]["reasoning"]["effort"], "high");
+    assert_eq!(reqs[0]["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(reqs[0]["prompt_cache_key"], "sess-resp-1");
+    assert_eq!(reqs[0]["tools"][0]["name"], "bash");
+
+    // Step 2 must replay encrypted reasoning & function_call without item IDs + real bash output!
+    let in2 = reqs[1]["input"].as_array().expect("input 2");
+    assert_eq!(in2.len(), 4, "in2={in2:?}");
+    assert_eq!(in2[1]["type"], "reasoning");
+    assert_eq!(in2[1]["encrypted_content"], "ENC_BLOB_STEP1");
+    assert!(in2[1].get("id").is_none());
+    assert_eq!(in2[2]["type"], "function_call");
+    assert_eq!(in2[2]["call_id"], "call_r1");
+    assert!(in2[2].get("id").is_none());
+    assert_eq!(in2[3]["type"], "function_call_output");
+    assert_eq!(in2[3]["call_id"], "call_r1");
+    assert!(
+        in2[3]["output"]
+            .as_str()
+            .expect("output str")
+            .contains("RESPONSES_OK"),
+        "missing bash stdout in function_call_output: {:?}",
+        in2[3]
+    );
+
+    let streamed = deltas.lock().expect("lock");
+    assert_eq!(
+        streamed.last().map(String::as_str),
+        Some("Part 1 and Part 2")
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

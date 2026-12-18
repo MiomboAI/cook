@@ -5,7 +5,9 @@ use crate::api_engine::session::{
     format_trim_note, history_wire_char_len, insert_trim_notice, trim_history_low_water_at_root,
     SessionStore, StoredSession, TrimReport, TurnStepStats, IMAGE_BUDGET_CHARS,
 };
-use crate::api_engine::tools::{execute_tool_batch, truncate_chars, ToolContext, ToolOutput};
+use crate::api_engine::tools::{
+    execute_tool_batch, spool_text_to_cap, truncate_chars, ToolContext, ToolOutput,
+};
 use crate::api_engine::wire::{
     append_steer_message, append_tool_results, build_request_body, count_images_in_messages,
     evict_oldest_images_in_messages, messages_contain_images, read_step_response,
@@ -40,6 +42,8 @@ const MIN_BUDGET_FOR_TIME_WARN_SECS: u64 = 120;
 const BUDGET_SIGNAL_MIN_STEPS: usize = 4;
 const BUDGET_SIGNAL_MIN_ELAPSED_SECS: u64 = 30;
 const BUDGET_SIGNAL_MIN_CTX_PCT: usize = 70;
+const OUTPUT_ALLOWANCE_CREDIT_BYTES: usize = 8 * 1024;
+const OUTPUT_ALLOWANCE_MAX_BYTES: usize = 64 * 1024;
 const WRAP_UP_GRACE: Duration = Duration::from_secs(20);
 const CANCEL_WATCH_POLL: Duration = Duration::from_millis(25);
 const MAX_STEERS_PER_POLL: usize = 32;
@@ -271,7 +275,7 @@ impl TurnRuntime<'_> {
                 req = req.set("x-session-affinity", session_id);
             }
             match self.cfg.protocol {
-                ApiProtocol::OpenAi => {
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
                     req = req.set("Authorization", &format!("Bearer {}", self.cfg.api_key));
                 }
                 ApiProtocol::Anthropic => {
@@ -366,12 +370,12 @@ impl TurnRuntime<'_> {
     /// (`stream_options`, `reasoning_content`, `max_completion_tokens`, `effort`, `tool_choice`,
     /// tiered multi-image vision recovery) and premature-EOF / mid-stream I/O retry.
     #[allow(clippy::too_many_arguments)]
-    fn call_model_step(
+    fn call_model_step<'a>(
         &self,
         url: &str,
-        session_id: &str,
+        session_id: &'a str,
         session: &mut StoredSession,
-        opts: RequestOptions,
+        opts: RequestOptions<'a>,
         on_delta: Option<StreamCallback<'_>>,
         gov: &TurnGovernor<'_>,
     ) -> Result<StepOutput> {
@@ -384,8 +388,17 @@ impl TurnRuntime<'_> {
             effective_opts.include_stream_usage = opts.include_stream_usage
                 && self.cfg.protocol == ApiProtocol::OpenAi
                 && caps.stream_options;
-            effective_opts.send_active_reasoning =
-                self.cfg.protocol == ApiProtocol::OpenAi && caps.active_reasoning;
+            effective_opts.send_active_reasoning = matches!(
+                self.cfg.protocol,
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses
+            ) && caps.active_reasoning;
+            effective_opts.send_encrypted_reasoning = self.cfg.protocol
+                == ApiProtocol::OpenAiResponses
+                && opts.send_encrypted_reasoning
+                && caps.include_encrypted_reasoning;
+            effective_opts.prompt_cache_key = (self.cfg.protocol == ApiProtocol::OpenAiResponses
+                && !session_id.is_empty())
+            .then_some(session_id);
             effective_opts.send_images = opts.send_images && caps.vision;
             effective_opts.use_max_completion_tokens =
                 self.cfg.protocol == ApiProtocol::OpenAi && caps.max_completion_tokens;
@@ -483,9 +496,22 @@ impl TurnRuntime<'_> {
                         compat_retries += 1;
                         continue;
                     }
+                    if self.cfg.protocol == ApiProtocol::OpenAiResponses
+                        && effective_opts.send_encrypted_reasoning
+                        && (lower.contains("encrypted_content") || lower.contains("include"))
+                    {
+                        self.update_model_caps(|c| c.include_encrypted_reasoning = false);
+                        eprintln!(
+                            "api_engine: disabling encrypted reasoning include for {} after HTTP {status}",
+                            self.cfg.model
+                        );
+                        compat_retries += 1;
+                        continue;
+                    }
                     if effective_opts.send_effort
                         && self.cfg.effort.is_some()
                         && (lower.contains("reasoning_effort")
+                            || lower.contains("reasoning.effort")
                             || lower.contains("output_config")
                             || (lower.contains("effort")
                                 && (lower.contains("unsupported")
@@ -738,6 +764,8 @@ impl TurnRuntime<'_> {
                 include_stream_usage: true,
                 active_turn_start: state.active_turn_start,
                 send_active_reasoning: true,
+                send_encrypted_reasoning: true,
+                prompt_cache_key: None,
                 send_images: true,
                 use_max_completion_tokens: false,
                 send_effort: true,
@@ -835,6 +863,7 @@ pub(super) fn run_unified_turn(
     let mut max_tokens_retries = 0usize;
     let mut overflow_retries = 0usize;
     let mut time_warned = false;
+    let mut output_allowance: usize = 0;
     let mut progress = TurnProgress::default();
     let mut completed_steps = 0usize;
     let mut reply_prefix = String::new();
@@ -943,6 +972,8 @@ pub(super) fn run_unified_turn(
                 include_stream_usage: true,
                 active_turn_start: state.active_turn_start,
                 send_active_reasoning: true,
+                send_encrypted_reasoning: true,
+                prompt_cache_key: None,
                 send_images: true,
                 use_max_completion_tokens: false,
                 send_effort: true,
@@ -1257,6 +1288,26 @@ pub(super) fn run_unified_turn(
         };
         let mut outputs =
             run_tools_with_cancel_watch(&step_out.tool_calls, req, &rt.cfg.layout, &tool_ctx, &gov);
+
+        // Carry-forward token-bucket output allowance (isolated single-factor mechanism):
+        // credit +8 KiB per successful text result up to 64 KiB and spool overflow to private 0600
+        // disk files on the live tail without ever mutating prior turns (100% KV-cache safe).
+        for out in &mut outputs {
+            if !out.is_error && out.image.is_none() && out.text.starts_with("exit_code: 0\n") {
+                output_allowance = output_allowance
+                    .saturating_add(OUTPUT_ALLOWANCE_CREDIT_BYTES)
+                    .min(OUTPUT_ALLOWANCE_MAX_BYTES);
+                let cap = output_allowance.max(OUTPUT_ALLOWANCE_CREDIT_BYTES);
+                if out.text.len() > cap {
+                    if let Some(spooled) =
+                        spool_text_to_cap(&rt.cfg.layout.sessions_dir(), &out.text, cap)
+                    {
+                        out.text = spooled;
+                    }
+                }
+                output_allowance = output_allowance.saturating_sub(out.text.len());
+            }
+        }
 
         if let Some(on_progress) = req.on_progress {
             for (idx, task) in progress.tasks.iter_mut().skip(batch_start_idx).enumerate() {

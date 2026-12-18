@@ -174,15 +174,11 @@ fn run_turn_cmd(layout: &Layout, args: &[String]) -> Result<ExitCode> {
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let protocol = match raw_proto.as_str() {
-        "openai" => ApiProtocol::OpenAi,
-        "anthropic" => ApiProtocol::Anthropic,
-        other => {
-            return Err(Error::invalid_input(format!(
-                "usage: cook turn [openai|anthropic] [--json] (got {other:?})"
-            )));
-        }
-    };
+    let protocol = ApiProtocol::from_engine_name(&raw_proto).ok_or_else(|| {
+        Error::invalid_input(format!(
+            "usage: cook turn [openai|openai-responses|anthropic] [--json] (got {raw_proto:?})"
+        ))
+    })?;
 
     let mut prompt = String::new();
     std::io::stdin()

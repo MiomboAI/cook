@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>A minimal Rust harness for AI agents that can modify their own code.</strong><br>
-  Two tools &middot; 3.1 MiB static binary &middot; 3.98 ms cold boot &middot; OpenAI Responses, Chat &amp; Anthropic native
+  Two tools &middot; No specialized memory system &middot; 3.1 MiB static binary &middot; 3.98 ms cold boot &middot; OpenAI Responses, Chat &amp; Anthropic native
 </p>
 
 <p align="center">
@@ -234,8 +234,8 @@ COOK_ROOT=/tmp/my-cook ./target/release/cook plugin cli   # terminal 2
 ## Design
 
 - **Two tools.** The model runs `bash` and `view_image` with full trust. Use Cook in an environment where it can run commands without approval.
+- **No specialized memory system.** No vector database, no embeddings, no RAG pipeline, no ingest-time LLM summarization, and no background memory daemon. Cook writes verbatim files (`events.jsonl`, optional plain-text `memory.md`) and lets the model search them directly on demand (including via a rebuildable SQLite FTS5 index) — zero MemoryTax, zero ingest token overhead, built to scale directly as frontier models get smarter.
 - **Detached workers.** Cook handles chat and coordination while workers run long jobs, survive restarts and report back.
-- **Searchable memory.** Cook saves events verbatim and searches them with SQLite on demand. No model calls at ingest.
 - **Automatic rollback.** `cook boot` verifies a replacement kernel and rolls back if it crashes during verification.
 
 <details>
@@ -247,7 +247,7 @@ COOK_ROOT=/tmp/my-cook ./target/release/cook plugin cli   # terminal 2
 
 **Messaging.** Atomic `0600` files in `state/inbox/` and `state/outbox/` survive kernel reloads up to each adapter’s acknowledgement boundary. Slack, Board, Vercel Board and the CLI use the same [plugin protocol](PLUGINS.md), with no local IPC sockets.
 
-**Memory and plugins.** Keep `events.jsonl` (L2), query SQLite FTS5/SQL (L1) and optionally maintain `memory.md` (L0). Python 3 plugins use the standard library for memory, workers, capabilities, heartbeat and cloning. The supervisor manages kernel and daemons, checks builds with `cook ctl check` and supports live reloads.
+**Plain files, no memory subsystem.** Verbatim append-only `events.jsonl` (L2), an optional rebuildable SQLite FTS5/SQL index (L1), and optional agent-edited `memory.md` (L0) — no vector store, no embeddings, no LLM calls at ingest. Python 3 plugins use the standard library for indexing, workers, capabilities, heartbeat and cloning. The supervisor manages kernel and daemons, checks builds with `cook ctl check` and supports live reloads.
 
 [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) · [Unhobbling Agent Harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) · [MemoryTax](https://arxiv.org/abs/2610.29823) · [The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
 

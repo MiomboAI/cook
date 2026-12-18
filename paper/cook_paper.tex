@@ -1,6 +1,6 @@
-% The Cost of Letting the Model Cook | Miombo AI
+% The Cost of Letting the Model Cook | Miombo AI | preprint v2
 % Overleaf / arXiv: run pdfLaTeX twice. The BibTeX-generated references are
-% embedded, as are all five figures. To regenerate citations from references.bib
+% embedded, as are all six figures. To regenerate citations from references.bib
 % define \UseBibTeX before this file and run pdfLaTeX, BibTeX, pdfLaTeX twice.
 % A second native backend supports "pdftex cook_paper.tex" without a LaTeX format.
 % Both backends typeset the same manuscript, tables, equations and figure data.
@@ -8,21 +8,26 @@
 \documentclass[11pt,letterpaper]{article}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
-\usepackage{lmodern,microtype}
-\usepackage[letterpaper,textwidth=454pt,textheight=674pt,top=69pt,headheight=15pt,headsep=13pt,footskip=26pt]{geometry}
-\usepackage{amsmath,amssymb,booktabs,array,xcolor,tikz,pgfplots,caption,fancyhdr}
-\pgfplotsset{compat=1.18}
-\definecolor{Pine}{HTML}{233E3F}
-\definecolor{Clay}{HTML}{C86D4B}
-\definecolor{Sand}{HTML}{FAF8F4}
-\definecolor{Ink}{HTML}{202827}
-\definecolor{Slate}{HTML}{435756}
-\definecolor{Mist}{HTML}{D6DFDC}
-\definecolor{Lake}{HTML}{367873}
-\definecolor{Rust}{HTML}{9C492C}
-\colorlet{Paper}{white}
-\usepackage[colorlinks=true,allcolors=Pine,pdfauthor={Miombo AI},pdftitle={The Cost of Letting the Model Cook}]{hyperref}
-\title{\bfseries The Cost of Letting the Model Cook:\\Deployment, Reasoning, and Verifier Outcomes in Coding Agents}
+\usepackage{lmodern}
+\usepackage[letterpaper,textwidth=454pt,textheight=674pt,top=69pt,headheight=22pt,headsep=13pt,footskip=26pt]{geometry}
+\usepackage{amsmath,amssymb,array,color,fancyhdr}
+\definecolor{Pine}{rgb}{.137,.243,.247}
+\definecolor{Clay}{rgb}{.784,.427,.294}
+\definecolor{Sand}{rgb}{.980,.973,.957}
+\definecolor{Ink}{rgb}{.125,.157,.153}
+\definecolor{Slate}{rgb}{.263,.341,.337}
+\definecolor{Mist}{rgb}{.839,.875,.863}
+\definecolor{Lake}{rgb}{.21,.47,.45}
+\definecolor{Rust}{rgb}{.61,.285,.174}
+\definecolor{Paper}{rgb}{1,1,1}
+\pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
+ /Subject (Preprint v2 - Portability, prefix replay, and the price of a solved task)}
+\newcommand{\href}[2]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} user{/Subtype /Link /A << /S /URI /URI (\pdfescapestring{#1}) >>}{\color{Pine}#2}\pdfendlink}
+\let\originalcite\cite
+\renewcommand{\cite}[1]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} goto name{cite#1}{\color{Pine}\originalcite{#1}}\pdfendlink}
+\let\originalbibitem\bibitem
+\renewcommand{\bibitem}[1]{\originalbibitem{#1}\pdfdest name{cite#1} xyz}
+\title{\bfseries The Cost of Letting the Model Cook\\Portability, Prefix Replay, and the Price of a Solved Task}
 \author{\bfseries Miombo AI Research\\Miombo AI, Toronto, Canada\\\texttt{info@miombo.com}}
 \date{December 18, 2026}
 \pagestyle{fancy}\fancyhf{}
@@ -38,7 +43,7 @@
 \fancyhead[L]{\ifnum\value{page}=1\else\rmfamily\itshape\fontsize{9}{11}\selectfont\color{Slate}The Cost of Letting the Model Cook\fi}
 \fancyhead[R]{\ifnum\value{page}=1\else\rmfamily\itshape\fontsize{9}{11}\selectfont\color{Slate}\rightmark\fi}
 \fancyfoot[C]{\rmfamily\fontsize{9.5}{11}\selectfont\color{Ink}\thepage}
-\setlength{\aboverulesep}{2.4pt}\setlength{\belowrulesep}{2.4pt}\setlength{\parindent}{12pt}\setlength{\parskip}{2.5pt}
+\setlength{\parindent}{12pt}\setlength{\parskip}{2.5pt}
 \setlength{\emergencystretch}{2em}\setlength{\tabcolsep}{2.5pt}
 \renewcommand{\arraystretch}{1.04}
 \setcounter{secnumdepth}{0}
@@ -54,76 +59,40 @@
 \newcommand{\microhead}[1]{\par\vspace{3pt}\noindent{\medium\color{Ink}#1}\enspace}
 \newcommand{\smallnote}[1]{\par{\fontsize{9.55}{11.95}\selectfont\noindent #1\par}}
 \newcommand{\heading}[2]{%
-  \vspace*{-8pt}%
-  \noindent{\fontsize{8.8}{10.5}\selectfont\color{Slate}\textsc{Preprint}\hfill\itshape December 18, 2026\par}%
-  \vspace{6pt}\noindent{\color{Ink}\rule{\linewidth}{1.6pt}}\par\vspace{11pt}%
-  \begin{center}%
-    {\bfseries\fontsize{16.5}{20.5}\selectfont\color{Ink}#1\\[3pt]%
-     \fontsize{13.8}{17.5}\selectfont#2\par}%
-  \end{center}%
-  \vspace{8pt}\noindent{\color{Ink}\rule{\linewidth}{.55pt}}\par\vspace{10pt}%
-  \begin{center}%
-    {\bfseries\fontsize{11}{13.5}\selectfont\color{Ink}Miombo AI Research\par}%
-    \vspace{2pt}{\fontsize{9.8}{12}\selectfont\color{Ink}Miombo AI, Toronto, Canada\par}%
-    \vspace{3pt}{\fontsize{9.2}{11.5}\selectfont\color{Slate}%
-      \texttt{info@miombo.com}\quad$\cdot$\quad
-      Code: \href{https://github.com/MiomboAI/cook}{\texttt{github.com/MiomboAI/cook}}\quad$\cdot$\quad
-      Page: \href{https://miombo.com/cook/}{\texttt{miombo.com/cook}}\par}%
-  \end{center}\vspace{6pt}}
-\newcommand{\abstractbox}[1]{\par\vspace{4pt}%
-  \begin{center}{\bfseries\fontsize{10.5}{12.5}\selectfont\color{Ink}Abstract}\end{center}\vspace{-2pt}%
-  \begingroup\leftskip=22pt\rightskip=22pt\fontsize{9.55}{12.55}\selectfont\noindent#1\par\endgroup\vspace{10pt}}
-\DeclareCaptionFont{pine}{\color{Ink}\bfseries}
-\DeclareCaptionFont{minor}{\fontsize{9.55}{11.95}\selectfont}
-\captionsetup{font=minor,labelfont=pine,labelsep=quad,justification=raggedright,singlelinecheck=false,skip=4pt}
-\captionsetup[table]{position=top}
-\newcommand{\FigureNote}[2]{\begingroup\captionof{figure}{#2}\label{fig:#1}\par\endgroup}
-\newcommand{\Table}[3]{\par\begingroup\vspace{3pt}\captionof{table}{#2}\label{tab:#1}%
+  \par\vspace*{-26pt}\begingroup\setlength{\parskip}{0pt}%
+  \hbox to\linewidth{\fontsize{9}{11}\selectfont\color{Slate}\textsc{Preprint}\hfil\itshape December 18, 2026}%
+  \vskip7pt\color{Ink}\hrule height1.6pt\vskip11pt
+  \centerline{\bfseries\fontsize{16.5}{20.5}\selectfont #1}\vskip3pt
+  \centerline{\bfseries\fontsize{13.8}{17.5}\selectfont #2}\vskip10pt
+  \hrule height.55pt\vskip10pt
+  \centerline{\bfseries\fontsize{11}{13.5}\selectfont Miombo AI Research}\vskip2.5pt
+  \centerline{\fontsize{9.8}{12}\selectfont Miombo AI, Toronto, Canada}\vskip3pt
+  \centerline{\fontsize{9.55}{11.5}\selectfont\color{Slate}\texttt{info@miombo.com}\quad$\cdot$\quad
+   Code: \href{https://github.com/MiomboAI/cook}{\texttt{github.com/MiomboAI/cook}}\quad$\cdot$\quad
+   Page: \href{https://miombo.com/cook/}{\texttt{miombo.com/cook}}}%
+  \endgroup\vskip10pt}
+\newcommand{\abstractbox}[1]{\par\vskip2pt
+  \centerline{\bfseries\fontsize{10.5}{12.5}\selectfont Abstract}\vskip5pt
+  \begingroup\leftskip=22pt\rightskip=22pt\fontsize{9.55}{12.45}\selectfont\parskip=0pt\noindent#1\par\endgroup
+  \vskip12pt}
+\newcommand{\legend}[3]{\par\vspace{3pt}\smallnote{{\medium #1 #2.}\enspace #3}\vspace{3pt}}
+\newcommand{\FigureNote}[2]{\refstepcounter{figure}\label{fig:#1}\legend{Figure}{#1}{#2}}
+\newcommand{\toprule}{\noalign{\color{Pine}\hrule height.65pt\color{Ink}\vskip3pt}}
+\newcommand{\midrule}{\noalign{\vskip2.5pt\color{Mist}\hrule height.55pt\color{Ink}\vskip2.5pt}}
+\newcommand{\bottomrule}{\noalign{\vskip3pt\color{Pine}\hrule height.65pt\color{Ink}}}
+\newcommand{\Table}[3]{\par\vspace{4pt}\begingroup\refstepcounter{table}\label{tab:#1}\legend{Table}{#1}{#2}%
  \noindent\fontsize{9.55}{12.15}\selectfont\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}#3@{}}\toprule}
-\newcommand{\EndTable}{\end{tabular*}\endgroup\par\vspace{4pt}}
-\newcommand{\Canvas}[1]{\par\vspace{5pt}\noindent\begin{tikzpicture}[x=1pt,y=1pt,
- every node/.style={inner sep=0pt,outer sep=0pt,font=\plotface}]
- \path[use as bounding box] (0,0) rectangle (454,#1);}
-\newcommand{\EndCanvas}{\end{tikzpicture}\par}
-\newcommand{\Fleft}[4]{\node[anchor=base west,text=#3] at (#1,#2) {#4};}
-\newcommand{\Fright}[4]{\node[anchor=base east,text=#3] at (#1,#2) {#4};}
-\newcommand{\Fmid}[4]{\node[anchor=base,text=#3] at (#1,#2) {#4};}
-\newcommand{\Frect}[5]{\fill[#5] (#1,#2) rectangle ++(#3,#4);}
-\newcommand{\Fline}[6]{\draw[draw=#5,line width=#6pt] (#1,#2)--++(#3,#4);}
-\newcommand{\Fdot}[3]{\fill[#3] (#1,#2) circle[radius=2.85pt];}
-\newcommand{\Fsq}[3]{\draw[draw=#3,fill=white,line width=.95pt] (#1,#2) ++(-2.45,-2.45) rectangle ++(4.9,4.9);}
-\newcommand{\RefStart}{\begingroup\fontsize{9.55}{11.6}\selectfont\setlength{\parskip}{0pt}%
- \let\origbib\thebibliography\renewcommand{\thebibliography}[1]{\origbib{##1}\setlength{\itemsep}{2.5pt}\setlength{\parsep}{0pt}}}
+\newcommand{\EndTable}{\end{tabular*}\par\endgroup\vspace{4pt}}
+\newcommand{\RefStart}{\begingroup\fontsize{9.55}{11.4}\selectfont\setlength{\parskip}{0pt}%
+ \let\origbib\thebibliography\renewcommand{\thebibliography}[1]{\origbib{##1}\rightskip=0pt plus 3em\setlength{\itemsep}{2.5pt}\setlength{\parsep}{0pt}}}
 \newcommand{\RefEnd}{\endgroup}
 
 \else
 % Plain pdfTeX backend. Dimensions in TeX points.
 \pdfoutput=1 \pdfpagewidth=8.5in \pdfpageheight=11in
 \pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
- /Subject (Verifier outcomes and systems costs in coding agents)}
+ /Subject (Preprint v2 - Portability, prefix replay, and the price of a solved task)}
 \input glyphtounicode
-\pdfglyphtounicode{braceleftbig}{007B}
-\pdfglyphtounicode{braceleftBig}{007B}
-\pdfglyphtounicode{braceleftbigg}{007B}
-\pdfglyphtounicode{braceleftBigg}{007B}
-\pdfglyphtounicode{bracerightbig}{007D}
-\pdfglyphtounicode{bracerightBig}{007D}
-\pdfglyphtounicode{bracerightbigg}{007D}
-\pdfglyphtounicode{bracerightBigg}{007D}
-\pdfglyphtounicode{parenleftbig}{0028}
-\pdfglyphtounicode{parenleftBig}{0028}
-\pdfglyphtounicode{parenleftbigg}{0028}
-\pdfglyphtounicode{parenleftBigg}{0028}
-\pdfglyphtounicode{parenrightbig}{0029}
-\pdfglyphtounicode{parenrightBig}{0029}
-\pdfglyphtounicode{parenrightbigg}{0029}
-\pdfglyphtounicode{parenrightBigg}{0029}
-\pdfglyphtounicode{slashbig}{002F}
-\pdfglyphtounicode{slashBig}{002F}
-\pdfglyphtounicode{slashbigg}{002F}
-\pdfglyphtounicode{slashBigg}{002F}
-\pdfglyphtounicode{summationtext}{2211}
-\pdfglyphtounicode{summationdisplay}{2211}
 \pdfgentounicode=1
 \hsize=454pt \vsize=660pt \hoffset=7.88pt \voffset=-27pt
 \font\bodyface=rm-lmr10 at 10.95pt
@@ -148,9 +117,6 @@
 \font\tinyplot=rm-lmss10 at 8.3pt
 \font\figroman=rm-lmr10 at 9.4pt
 \font\footnumface=rm-lmr10 at 9.6pt
-\def\Pine{.137 .243 .247}\def\Clay{.784 .427 .294}\def\Sand{.980 .973 .957}
-\def\Ink{.125 .157 .153}\def\Slate{.263 .341 .337}\def\Mist{.839 .875 .863}
-\def\Lake{.21 .47 .45}\def\Rust{.61 .285 .174}\def\Paper{1 1 1}
 \def\paint#1{\pdfliteral{\csname #1\endcsname\space rg \csname #1\endcsname\space RG}}
 \def\href#1#2{\leavevmode\pdfstartlink attr{/Border [0 0 0]} user{/Subtype /Link /A << /S /URI /URI (#1) >>}\paint{Pine}#2\paint{Ink}\pdfendlink}
 \def\texttt#1{{\monoface #1}}\def\emph#1{{\italface #1}}
@@ -206,14 +172,83 @@
  \tabskip=0pt\csname cols#3\endcsname}
 \def\EndTable{\egroup\endgroup\par\vskip4pt}
 \def\FigureNote#1#2{\legend{Figure}{#1}{#2}}
-% column declarations
+% Plain alignments corresponding to the shared table specifications.
+\expandafter\def\csname colsllrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\strut ##\hfil&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
 \expandafter\def\csname colsllrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\strut ##\hfil&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
 \expandafter\def\csname colsllrrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\strut ##\hfil&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
 \expandafter\def\csname colsllrrrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\strut ##\hfil&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
 \expandafter\def\csname colslrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
+\expandafter\def\csname colslrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
 \expandafter\def\csname colslrrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
-\expandafter\def\csname colslrrrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
 \expandafter\def\csname colslrrrrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
+\expandafter\def\csname colslrrrrrrrrr\endcsname{\halign to\hsize\bgroup \strut ##\hfil\tabskip=0pt plus1fil &\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##&\hfil ##\tabskip=0pt\cr\toprule}
+\def\cite#1{\leavevmode\pdfstartlink attr{/Border [0 0 0]} goto name{cite#1}%
+ \paint{Pine}[\csname ref#1\endcsname]\paint{Ink}\pdfendlink}
+\expandafter\def\csname refsutton\endcsname{1}
+\expandafter\def\csname reffreehand\endcsname{2}
+\expandafter\def\csname refsweagent\endcsname{3}
+\expandafter\def\csname refopenhands\endcsname{4}
+\expandafter\def\csname refclock\endcsname{5}
+\expandafter\def\csname refremember\endcsname{6}
+\expandafter\def\csname refmemory\endcsname{7}
+\expandafter\def\csname refcook\endcsname{8}
+\expandafter\def\csname reftb\endcsname{9}
+\expandafter\def\csname refcrust\endcsname{10}
+\expandafter\def\csname refharbor\endcsname{11}
+\expandafter\def\csname refmcnemar\endcsname{12}
+\expandafter\def\csname refwilcoxon\endcsname{13}
+\expandafter\def\csname refresponses\endcsname{14}
+\expandafter\def\csname refpromptcache\endcsname{15}
+\expandafter\def\csname refthinking\endcsname{16}
+\expandafter\def\csname refcache\endcsname{17}
+\expandafter\def\csname refpi\endcsname{18}
+\expandafter\def\csname refhermes\endcsname{19}
+\expandafter\def\csname refclaw\endcsname{20}
+\expandafter\def\csname refopencode\endcsname{21}
+\expandafter\def\csname refmini\endcsname{22}
+\expandafter\def\csname refcompile\endcsname{23}
+\expandafter\def\csname refswe\endcsname{24}
+\expandafter\def\csname refpro\endcsname{25}
+\newcount\refindex
+\def\bibitem#1{\par\advance\refindex by1\hangindent=23pt\hangafter=1\noindent
+ \pdfdest name{cite#1} xyz\hbox to23pt{\meta\paint{Pine}[\the\refindex]\paint{Ink}\hfil}\ignorespaces}
+\def\em{\headital}\def\newblock{\unskip\space}
+\def\RefStart{\begingroup\section{References}\par\bibface\rightskip=0pt plus 3em\parskip=3.1pt\baselineskip=11.5pt\refindex=0
+ \def\begin##1##2{}\def\end##1{\par}}
+\def\RefEnd{\endgroup}
+\def\finishBook{\csname bye\endcsname}
+\fi
+
+% Shared Unicode mappings for symbols in extracted equations.
+\pdfglyphtounicode{braceleftbig}{007B}
+\pdfglyphtounicode{braceleftBig}{007B}
+\pdfglyphtounicode{braceleftbigg}{007B}
+\pdfglyphtounicode{braceleftBigg}{007B}
+\pdfglyphtounicode{bracerightbig}{007D}
+\pdfglyphtounicode{bracerightBig}{007D}
+\pdfglyphtounicode{bracerightbigg}{007D}
+\pdfglyphtounicode{bracerightBigg}{007D}
+\pdfglyphtounicode{parenleftbig}{0028}
+\pdfglyphtounicode{parenleftBig}{0028}
+\pdfglyphtounicode{parenleftbigg}{0028}
+\pdfglyphtounicode{parenleftBigg}{0028}
+\pdfglyphtounicode{parenrightbig}{0029}
+\pdfglyphtounicode{parenrightBig}{0029}
+\pdfglyphtounicode{parenrightbigg}{0029}
+\pdfglyphtounicode{parenrightBigg}{0029}
+\pdfglyphtounicode{slashbig}{002F}
+\pdfglyphtounicode{slashBig}{002F}
+\pdfglyphtounicode{slashbigg}{002F}
+\pdfglyphtounicode{slashBigg}{002F}
+\pdfglyphtounicode{summationtext}{2211}
+\pdfglyphtounicode{summationdisplay}{2211}
+\pdfglyphtounicode{producttext}{220F}
+\pdfglyphtounicode{productdisplay}{220F}
+
+% Common vector backend. Coordinates are TeX points, converted once for PDF.
+\def\Pine{.137 .243 .247}\def\Clay{.784 .427 .294}\def\Sand{.980 .973 .957}
+\def\Ink{.125 .157 .153}\def\Slate{.263 .341 .337}\def\Mist{.839 .875 .863}
+\def\Lake{.21 .47 .45}\def\Rust{.61 .285 .174}\def\Paper{1 1 1}
 \def\Canvas#1{\par\vskip6pt\nointerlineskip\hbox to\hsize\bgroup
  \vrule height#1pt width0pt depth0pt\ignorespaces}
 \def\EndCanvas{\hss\egroup\paint{Ink}\par}
@@ -228,913 +263,919 @@
  2.85 0 m 2.85 1.57 1.57 2.85 0 2.85 c -1.57 2.85 -2.85 1.57 -2.85 0 c
  -2.85 -1.57 -1.57 -2.85 0 -2.85 c 1.57 -2.85 2.85 -1.57 2.85 0 c f}}
 \def\Fsq#1#2#3{\graphic{#1}{#2}{\csname #3\endcsname\space RG 1 g .95 w -2.45 -2.45 4.9 4.9 re B}}
-\def\cite#1{\leavevmode\pdfstartlink attr{/Border [0 0 0]} goto name{cite#1}%
- \paint{Pine}[\csname ref#1\endcsname]\paint{Ink}\pdfendlink}
-\expandafter\def\csname refsutton\endcsname{1}
-\expandafter\def\csname reffreehand\endcsname{2}
-\expandafter\def\csname refsweagent\endcsname{3}
-\expandafter\def\csname refopenhands\endcsname{4}
-\expandafter\def\csname refclock\endcsname{5}
-\expandafter\def\csname refremember\endcsname{6}
-\expandafter\def\csname refmemory\endcsname{7}
-\expandafter\def\csname refcook\endcsname{8}
-\expandafter\def\csname refthinking\endcsname{9}
-\expandafter\def\csname refcache\endcsname{10}
-\expandafter\def\csname reftb\endcsname{11}
-\expandafter\def\csname refcrust\endcsname{12}
-\expandafter\def\csname refharbor\endcsname{13}
-\expandafter\def\csname refpi\endcsname{14}
-\expandafter\def\csname refhermes\endcsname{15}
-\expandafter\def\csname refclaw\endcsname{16}
-\expandafter\def\csname refopencode\endcsname{17}
-\expandafter\def\csname refmini\endcsname{18}
-\expandafter\def\csname refgoose\endcsname{19}
-\expandafter\def\csname refcompile\endcsname{20}
-\expandafter\def\csname refswe\endcsname{21}
-\expandafter\def\csname refpro\endcsname{22}
-\newcount\refindex
-\def\bibitem#1{\par\advance\refindex by1\hangindent=23pt\hangafter=1\noindent
- \pdfdest name{cite#1} xyz\hbox to23pt{\meta\paint{Pine}[\the\refindex]\paint{Ink}\hfil}\ignorespaces}
-\def\newblock{\unskip\space}
-\def\RefStart{\begingroup\section{References}\par\bibface\parskip=3.1pt\baselineskip=11.5pt\refindex=0
- \def\begin##1##2{}\def\end##1{\par}}
-\def\RefEnd{\endgroup}
-\def\finishBook{\csname bye\endcsname}
-\fi
+
 \ifdefined\documentclass
 \begin{document}
 \raggedbottom
 \setlength{\abovedisplayskip}{7pt}\setlength{\belowdisplayskip}{7pt}
 \fi
 \StartPage{1}{The Cost of Letting the Model Cook}
-\heading{The Cost of Letting the Model Cook:}{Deployment, Reasoning, and Verifier Outcomes in Coding Agents}
+\heading{The Cost of Letting the Model Cook}{Portability, Prefix Replay, and the Price of a Solved Task}
 
-\abstractbox{An agent can leave a correct program behind when its process times out. It can also return almost immediately because it never reached the model. We measure both events in a study of Cook, a Rust harness with two tools and a 120-word container prompt. Six harnesses attempted the same 16 Terminal-Bench 2.0 tasks and 18 tasks with a frozen CRUST-bench grader. Cook, Pi and Hermes each earned 29/34 verifier passes, at mean scheduled times of 134, 160 and 531 seconds. Four of nine execution timeouts earned credit. Freehand passed 27/34 and tied Cook at 27/32 where it connected. Runs used separate time blocks and requested \texttt{deepseek/deepseek-reasoner} through DeepSeek Direct. Cook consistently reported \texttt{deepseek-flash}. A trace audit puts an upper bound of 3.81\% on the agent time a late warning could save with earlier work fixed. Hidden reasoning accounted for 97.5\% of the output reduction after a prompt revision. A subsequent bundle moved feedback earlier and carried unused tool output allowance forward. It preserved all 15 CRUST passes while reducing agent time there by 12.5\%, yet lost three medium terminal tasks. Its 27/34 fell short of the 29-pass release rule.}
+\abstractbox{A coding agent can fail before the model sees the task. We study how much this matters for benchmark scores and how much work remains once a model responds. Our study covers seven harnesses and 707 reported assignments, with task records for 663. In 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra}, Cook v0.4.0 passed 73/89 and Freehand 0.1.3 passed 61/89 (exact McNemar $p=0.0118$). Freehand encountered 16 certificate failures. Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$). Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. We show how replaying a growing prefix can raise the hit rate while increasing both reads and misses. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images. Both history reductions preceded requests with zero cached tokens. Cook limits new shell output before appending it. Isolating this policy on 18 translation tasks preserved 15 passes and reduced output but increased uncached input. Comparisons on DeepSeek and Kimi show that the resource ordering can reverse. Reporting scheduled grades, connection failures and absolute usage together makes these differences visible.}
 
-\Canvas{267}
-\Fleft{0}{251}{Pine}{\plotbold A\quad Terminal-Bench 2.0}
-\Fright{452}{251}{Slate}{Verifier passes}
-\Fright{28}{158}{Slate}{11/16}
-\Fline{36}{161}{416}{0}{Mist}{0.5}
-\Fright{28}{181}{Slate}{12/16}
-\Fline{36}{184}{416}{0}{Mist}{0.5}
-\Fright{28}{204}{Slate}{13/16}
-\Fline{36}{207}{416}{0}{Mist}{0.5}
-\Fright{28}{227}{Slate}{14/16}
-\Fline{36}{230}{416}{0}{Mist}{0.5}
-\Fline{44}{155}{0}{81}{Mist}{0.28}
-\Fline{124}{155}{0}{81}{Mist}{0.28}
-\Fline{204}{155}{0}{81}{Mist}{0.28}
-\Fline{284}{155}{0}{81}{Mist}{0.28}
-\Fline{364}{155}{0}{81}{Mist}{0.28}
-\Fline{444}{155}{0}{81}{Mist}{0.28}
-\Frect{68.26}{225.2}{9.6}{9.6}{Sand}
-\ifx\documentclass\undefined
-\Fdot{73.06}{230}{Pine}
-\Fsq{100.9}{230}{Slate}
-\Fsq{365.18}{230}{Slate}
-\Fdot{75.355}{184}{Clay}
-\Fsq{130.075}{207}{Slate}
-\Fsq{238.905}{161}{Slate}
-\Fsq{171.79}{161}{Slate}
-\else
-\begin{axis}[at={(36pt,161pt)},anchor=south west,hide axis,scale only axis,clip=false,width=416pt,height=69pt,xmin=90,xmax=610,ymin=11,ymax=14]
-\addplot[only marks,mark size=2.85pt,mark=*,Pine] coordinates {(136.325,14)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(171.125,14)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(501.475,14)};
-\addplot[only marks,mark size=2.85pt,mark=*,Clay] coordinates {(139.194,12)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(207.594,13)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(343.631,11)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(259.738,11)};
-\end{axis}
-\fi
-\Frect{43.06}{225}{25}{11}{Paper}
-\Fright{66.06}{227}{Pine}{\plotbold Cook}
-\Frect{105.9}{225}{12}{11}{Paper}
-\Fleft{107.9}{227}{Ink}{Pi}
-\Frect{370.18}{225}{34}{11}{Paper}
-\Fleft{372.18}{227}{Ink}{Hermes}
-\Frect{80.355}{179}{40}{11}{Paper}
-\Fleft{82.355}{181}{Rust}{Freehand}
-\Frect{135.075}{202}{45}{11}{Paper}
-\Fleft{137.075}{204}{Ink}{OpenClaw}
-\Frect{243.905}{156}{44}{11}{Paper}
-\Fleft{245.905}{158}{Ink}{OpenCode}
-\Frect{101.79}{156}{65}{11}{Paper}
-\Fright{164.79}{158}{Ink}{Mini-SWE-Agent}
-\Fleft{0}{119}{Pine}{\plotbold B\quad Immutable CRUST-bench}
-\Fright{452}{119}{Slate}{Verifier passes}
-\Fright{28}{39}{Slate}{14/18}
-\Fline{36}{42}{416}{0}{Mist}{0.5}
-\Fright{28}{67}{Slate}{15/18}
-\Fline{36}{70}{416}{0}{Mist}{0.5}
-\Fright{28}{95}{Slate}{16/18}
-\Fline{36}{98}{4}{0}{Clay}{0.8}
-\Fline{43}{98}{4}{0}{Clay}{0.8}
-\Fline{50}{98}{4}{0}{Clay}{0.8}
-\Fline{57}{98}{4}{0}{Clay}{0.8}
-\Fline{64}{98}{4}{0}{Clay}{0.8}
-\Fline{71}{98}{4}{0}{Clay}{0.8}
-\Fline{78}{98}{4}{0}{Clay}{0.8}
-\Fline{85}{98}{4}{0}{Clay}{0.8}
-\Fline{92}{98}{4}{0}{Clay}{0.8}
-\Fline{99}{98}{4}{0}{Clay}{0.8}
-\Fline{106}{98}{4}{0}{Clay}{0.8}
-\Fline{113}{98}{4}{0}{Clay}{0.8}
-\Fline{120}{98}{4}{0}{Clay}{0.8}
-\Fline{127}{98}{4}{0}{Clay}{0.8}
-\Fline{134}{98}{4}{0}{Clay}{0.8}
-\Fline{141}{98}{4}{0}{Clay}{0.8}
-\Fline{148}{98}{4}{0}{Clay}{0.8}
-\Fline{155}{98}{4}{0}{Clay}{0.8}
-\Fline{162}{98}{4}{0}{Clay}{0.8}
-\Fline{169}{98}{4}{0}{Clay}{0.8}
-\Fline{176}{98}{4}{0}{Clay}{0.8}
-\Fline{183}{98}{4}{0}{Clay}{0.8}
-\Fline{190}{98}{4}{0}{Clay}{0.8}
-\Fline{197}{98}{4}{0}{Clay}{0.8}
-\Fline{204}{98}{4}{0}{Clay}{0.8}
-\Fline{211}{98}{4}{0}{Clay}{0.8}
-\Fline{218}{98}{4}{0}{Clay}{0.8}
-\Fline{225}{98}{4}{0}{Clay}{0.8}
-\Fline{232}{98}{4}{0}{Clay}{0.8}
-\Fline{239}{98}{4}{0}{Clay}{0.8}
-\Fline{246}{98}{4}{0}{Clay}{0.8}
-\Fline{253}{98}{4}{0}{Clay}{0.8}
-\Fline{260}{98}{4}{0}{Clay}{0.8}
-\Fline{267}{98}{4}{0}{Clay}{0.8}
-\Fline{274}{98}{4}{0}{Clay}{0.8}
-\Fline{281}{98}{4}{0}{Clay}{0.8}
-\Fline{288}{98}{4}{0}{Clay}{0.8}
-\Fline{295}{98}{4}{0}{Clay}{0.8}
-\Fline{302}{98}{4}{0}{Clay}{0.8}
-\Fline{309}{98}{4}{0}{Clay}{0.8}
-\Fline{316}{98}{4}{0}{Clay}{0.8}
-\Fline{323}{98}{4}{0}{Clay}{0.8}
-\Fline{330}{98}{4}{0}{Clay}{0.8}
-\Fline{337}{98}{4}{0}{Clay}{0.8}
-\Fline{344}{98}{4}{0}{Clay}{0.8}
-\Fline{351}{98}{4}{0}{Clay}{0.8}
-\Fline{358}{98}{4}{0}{Clay}{0.8}
-\Fline{365}{98}{4}{0}{Clay}{0.8}
-\Fline{372}{98}{4}{0}{Clay}{0.8}
-\Fline{379}{98}{4}{0}{Clay}{0.8}
-\Fline{386}{98}{4}{0}{Clay}{0.8}
-\Fline{393}{98}{4}{0}{Clay}{0.8}
-\Fline{400}{98}{4}{0}{Clay}{0.8}
-\Fline{407}{98}{4}{0}{Clay}{0.8}
-\Fline{414}{98}{4}{0}{Clay}{0.8}
-\Fline{421}{98}{4}{0}{Clay}{0.8}
-\Fline{428}{98}{4}{0}{Clay}{0.8}
-\Fline{435}{98}{4}{0}{Clay}{0.8}
-\Fline{442}{98}{4}{0}{Clay}{0.8}
-\Fright{451}{103}{Rust}{Frozen-test ceiling}
-\Fline{44}{36}{0}{68}{Mist}{0.28}
-\Fmid{44}{22}{Slate}{100}
-\Fline{124}{36}{0}{68}{Mist}{0.28}
-\Fmid{124}{22}{Slate}{200}
-\Fline{204}{36}{0}{68}{Mist}{0.28}
-\Fmid{204}{22}{Slate}{300}
-\Fline{284}{36}{0}{68}{Mist}{0.28}
-\Fmid{284}{22}{Slate}{400}
-\Fline{364}{36}{0}{68}{Mist}{0.28}
-\Fmid{364}{22}{Slate}{500}
-\Fline{444}{36}{0}{68}{Mist}{0.28}
-\Fmid{444}{22}{Slate}{600}
-\Frect{64.355}{65.2}{9.6}{9.6}{Sand}
-\ifx\documentclass\undefined
-\Fdot{69.155}{70}{Pine}
-\Fsq{83.586}{70}{Slate}
-\Fdot{121.094}{70}{Clay}
-\Fsq{410.454}{70}{Slate}
-\Fsq{143.102}{42}{Slate}
-\Fsq{198.125}{42}{Slate}
-\else
-\begin{axis}[at={(36pt,42pt)},anchor=south west,hide axis,scale only axis,clip=false,width=416pt,height=56pt,xmin=90,xmax=610,ymin=14,ymax=16]
-\addplot[only marks,mark size=2.85pt,mark=*,Pine] coordinates {(131.444,15)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(149.483,15)};
-\addplot[only marks,mark size=2.85pt,mark=*,Clay] coordinates {(196.367,15)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(558.067,15)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(223.878,14)};
-\addplot[only marks,mark size=2.85pt,mark=square*,Slate,mark size=2.45pt,mark options={fill=white,line width=.95pt}] coordinates {(292.656,14)};
-\end{axis}
-\fi
-\Frect{39.155}{65}{25}{11}{Paper}
-\Fright{62.155}{67}{Pine}{\plotbold Cook}
-\Fmid{83.586}{53}{Ink}{Pi}
-\Frect{126.094}{65}{40}{11}{Paper}
-\Fleft{128.094}{67}{Rust}{Freehand}
-\Frect{371.454}{65}{34}{11}{Paper}
-\Fright{403.454}{67}{Ink}{Hermes}
-\Frect{93.102}{37}{45}{11}{Paper}
-\Fright{136.102}{39}{Ink}{OpenClaw}
-\Frect{203.125}{37}{44}{11}{Paper}
-\Fleft{205.125}{39}{Ink}{OpenCode}
-\Fmid{245}{3}{Slate}{Mean seconds per scheduled Harbor invocation}
+\Canvas{258}
+\Fleft{0}{241}{Pine}{\plotbold A\quad Verifier passes}
+\Fright{454}{241}{Slate}{Terminal-Bench 2.0   /   gpt-6.3-astra}
+\Fline{0}{232}{454}{0}{Mist}{0.5}
+\Fleft{0}{214}{Pine}{\plotbold All 89 assignments}
+\Fleft{240}{214}{Pine}{\plotbold 70 connected pairs}
+\Fleft{0}{189}{Lake}{\plotbold Cook}
+\Frect{50}{188}{93}{9}{Mist}
+\Frect{50}{188}{76.281}{9}{Lake}
+\Fright{214}{189}{Ink}{73/89  82.0\%}
+\Fleft{240}{189}{Lake}{\plotbold Cook}
+\Frect{290}{188}{93}{9}{Mist}
+\Frect{290}{188}{77.057}{9}{Lake}
+\Fright{454}{189}{Ink}{58/70  82.9\%}
+\Fleft{0}{166}{Rust}{\plotbold Freehand}
+\Frect{50}{165}{93}{9}{Mist}
+\Frect{50}{165}{63.742}{9}{Rust}
+\Fright{214}{166}{Ink}{61/89  68.5\%}
+\Fleft{240}{166}{Rust}{\plotbold Freehand}
+\Frect{290}{165}{93}{9}{Mist}
+\Frect{290}{165}{79.714}{9}{Rust}
+\Fright{454}{166}{Ink}{60/70  85.7\%}
+\Fline{226}{155}{0}{69}{Mist}{0.5}
+\Fleft{0}{146}{Slate}{SSL failures (all 89)\quad Cook 0\quad Freehand 16}
+\Fleft{240}{146}{Slate}{Policy blocks (all 89)\quad Cook 3\quad Freehand 1}
+\Fleft{0}{116}{Pine}{\plotbold B\quad Resources on connected pairs}
+\Fright{454}{116}{Slate}{Cook relative to Freehand}
+\Fline{0}{107}{454}{0}{Mist}{0.5}
+\Fleft{0}{90}{Slate}{Resource}
+\Fleft{90}{90}{Slate}{Cook}
+\Fright{300}{90}{Slate}{Freehand baseline}
+\Fright{383}{90}{Slate}{Change}
+\Fright{454}{90}{Slate}{Cook lower}
+\Fleft{0}{69}{Ink}{Total input}
+\Frect{90}{68}{210}{8}{Mist}
+\Frect{90}{68}{130.147}{8}{Lake}
+\Fright{383}{69}{Pine}{\plotbold $-38.0\%$}
+\Fright{454}{69}{Ink}{61/70}
+\Fleft{0}{49}{Ink}{Uncached input}
+\Frect{90}{48}{210}{8}{Mist}
+\Frect{90}{48}{158.998}{8}{Lake}
+\Fright{383}{49}{Pine}{\plotbold $-24.3\%$}
+\Fright{454}{49}{Ink}{66/70}
+\Fleft{0}{29}{Ink}{Output}
+\Frect{90}{28}{210}{8}{Mist}
+\Frect{90}{28}{163.868}{8}{Lake}
+\Fright{383}{29}{Pine}{\plotbold $-22.0\%$}
+\Fright{454}{29}{Ink}{59/70}
+\Fleft{0}{9}{Ink}{API calls}
+\Frect{90}{8}{210}{8}{Mist}
+\Frect{90}{8}{138.473}{8}{Lake}
+\Fright{383}{9}{Pine}{\plotbold $-34.1\%$}
+\Fright{454}{9}{Ink}{54/70}
 \EndCanvas
-\FigureNote{1}{Observed Pareto frontiers. Higher and farther left is preferable. Cook is the sole nondominated point in each panel, including all scheduled attempts. Freehand obtained 12/16 on TB2 (12/14 connected) and 15/18 on CRUST (all connected). The dashed line marks the ceiling for a conforming implementation under two contradictory fixtures. Table 1 gives the underlying clocks.}
+\FigureNote{1}{Full Terminal-Bench 2.0 with \texttt{gpt-6.3-astra}. A compares verifier rewards before and after requiring input counters from both arms. B uses the same 70 matched tasks for every row. The shaded remainder is the reduction relative to Freehand. Agent time fell on 50/70 tasks but by only 1.1\% in aggregate.}
 \EndPage
 
-\StartPage{2}{Scope and prior work}
-\section{1\quad What does a harness decide?}
-On \texttt{gpt2-codegolf}, Pi exhausted its 450-second execution budget. The verifier accepted the files Pi had left on disk. On \texttt{write-compressor}, Freehand returned in less than a second of agent time. Its first request had failed certificate verification. An evaluation based on clean exits would discard a solution. An evaluation based on execution speed alone would reward a failure to start.
+\StartPage{2}{Study scope}
+\section{1\quad What does the benchmark measure?}
+On \texttt{write-compressor}, Freehand returned in under a second in the DeepSeek panel. Certificate verification had failed before the model could write a solution. On \texttt{gpt2-codegolf}, Pi exhausted its execution budget and the grader accepted the files it left behind. A stopwatch would favor the failed start. A clean-exit requirement would discard the solution.
 
-These examples complicate a useful question from Sutton's Bitter Lesson~\cite{sutton}. Which decisions should a system leave to a capable model? Zeng et al.~\cite{freehand} give Freehand a shell, an editable transcript and a meter. Their analysis separates behavioral guidance, the action interface and context management. Their appendix also discusses execution control and multi-agent orchestration as A4 and A5. We use a subscript C for two broader systems questions. What must run to deliver a turn? What state or behavior survives the process that produced it?
+Sutton's argument for general methods~\cite{sutton} poses a concrete design question for coding agents. Which decisions benefit from model judgment? Freehand~\cite{freehand} gives the model a shell, a cost meter and control over its own conversation. It can use that control to remove an obsolete build log or to supply an image. Those operations have different implications for reuse of an earlier request. We distinguish them by reading the edits and comparing the next requests.
 
-\Canvas{177}
-\Frect{284}{0}{170}{175}{Sand}
-\Frect{284}{0}{1}{175}{Clay}
-\Fleft{3}{163}{Pine}{\plotbold Harness}
-\Fleft{3}{150}{Slate}{}
-\Fleft{80}{163}{Pine}{\plotbold A1}
-\Fleft{80}{150}{Slate}{Policy}
-\Fleft{147}{163}{Pine}{\plotbold A2}
-\Fleft{147}{150}{Slate}{Actions}
-\Fleft{214}{163}{Pine}{\plotbold A3}
-\Fleft{214}{150}{Slate}{History}
-\Fleft{293}{163}{Pine}{\plotbold A4$_{\rm C}$}
-\Fleft{293}{150}{Slate}{Runtime}
-\Fleft{372}{163}{Pine}{\plotbold A5$_{\rm C}$}
-\Fleft{372}{150}{Slate}{Lifetime}
-\Fline{0}{143}{454}{0}{Mist}{0.5}
-\Fleft{3}{130}{Pine}{Cook}
-\Fleft{80}{130}{Ink}{\figroman 3 directives}
-\Fleft{147}{130}{Ink}{\figroman Shell, image}
-\Fleft{214}{130}{Ink}{\figroman Trim, archive}
-\Fleft{293}{130}{Ink}{\figroman Rust / musl}
-\Fleft{372}{130}{Ink}{\figroman Log, rollback}
-\Fline{0}{123}{454}{0}{Mist}{0.35}
-\Fleft{3}{110}{Pine}{Pi}
-\Fleft{80}{110}{Ink}{\figroman Tool rules}
-\Fleft{147}{110}{Ink}{\figroman 4 tools}
-\Fleft{214}{110}{Ink}{\figroman Compaction}
-\Fleft{293}{110}{Ink}{\figroman Node.js}
-\Fleft{372}{110}{Ink}{\figroman Session tree}
-\Fline{0}{103}{454}{0}{Mist}{0.35}
-\Fleft{3}{90}{Pine}{Hermes}
-\Fleft{80}{90}{Ink}{\figroman Skills}
-\Fleft{147}{90}{Ink}{\figroman 18 tools}
-\Fleft{214}{90}{Ink}{\figroman Compression}
-\Fleft{293}{90}{Ink}{\figroman Python, helpers}
-\Fleft{372}{90}{Ink}{\figroman Gateway}
-\Fline{0}{83}{454}{0}{Mist}{0.35}
-\Fleft{3}{70}{Pine}{Freehand}
-\Fleft{80}{70}{Ink}{\figroman Description}
-\Fleft{147}{70}{Ink}{\figroman Shell}
-\Fleft{214}{70}{Ink}{\figroman Self-edit}
-\Fleft{293}{70}{Ink}{\figroman Python, OS CA}
-\Fleft{372}{70}{Ink}{\figroman Journal}
-\Fline{0}{63}{454}{0}{Mist}{0.35}
-\Fleft{3}{50}{Pine}{OpenClaw}
-\Fleft{80}{50}{Ink}{\figroman Tool rules}
-\Fleft{147}{50}{Ink}{\figroman 16 tools}
-\Fleft{214}{50}{Ink}{\figroman Compaction}
-\Fleft{293}{50}{Ink}{\figroman Node.js}
-\Fleft{372}{50}{Ink}{\figroman Sessions}
-\Fline{0}{43}{454}{0}{Mist}{0.35}
-\Fleft{3}{30}{Pine}{OpenCode}
-\Fleft{80}{30}{Ink}{\figroman Tool rules}
-\Fleft{147}{30}{Ink}{\figroman 10 tools}
-\Fleft{214}{30}{Ink}{\figroman Summary}
-\Fleft{293}{30}{Ink}{\figroman Bun}
-\Fleft{372}{30}{Ink}{\figroman Sessions}
-\Fline{0}{23}{454}{0}{Mist}{0.35}
-\Fleft{3}{10}{Pine}{Mini-SWE}
-\Fleft{80}{10}{Ink}{\figroman Task template}
-\Fleft{147}{10}{Ink}{\figroman Shell}
-\Fleft{214}{10}{Ink}{\figroman Transcript}
-\Fleft{293}{10}{Ink}{\figroman Python}
-\Fleft{372}{10}{Ink}{\figroman Trajectory}
+\microhead{Where the harness intervenes}
+SWE-agent~\cite{sweagent} and OpenHands~\cite{openhands} study interfaces and environments for software work. Research on time budgets~\cite{clock}, replay~\cite{remember} and memory construction~\cite{memory} asks when the expense of an observation pays off. Cook~\cite{cook} makes a specific choice at that boundary. A long shell result can stay on disk while the model sees its ends and a path. The model can recover the middle, at the price of another action.
+
+\Table{1}{Study inventory. A trial assigns one harness build to one task. Repeated tasks across experiments count again. The last comparison has summary data only.}{llrrrr}
+Benchmark panel & Model route & Tasks & Arms & Trials & Section\\
+\midrule
+Terminal-Bench 2.0 & OpenAI & 89 & 2 & 178 & 4\\
+TB2 and CRUST & OpenAI & 34 & 3 & 102 & 6\\
+TB2 subset & Moonshot via Fireworks & 16 & 3 & 48 & 7\\
+CRUST mechanism test & DeepSeek & 18 & 2 & 36 & 9\\
+TB2 and CRUST candidate & DeepSeek & 34 & 1 & 34 & 10\\
+TB2 and CRUST baseline & DeepSeek & 34 & 6 & 204 & 11\\
+TB2 Mini-SWE-Agent & DeepSeek & 16 & 1 & 16 & 11\\
+CompileBench & DeepSeek & 15 & 3 & 45 & 12\\
+SWE-bench Pro sample & Summary only & 22 & 2 & 44 & 12\\
+\midrule
+Total & & & & 707 & \\
+\bottomrule
+\EndTable
+
+\microhead{Scope of the evidence}
+The inventory spans four benchmarks and seven harnesses. Its 707 assignments include 663 for which we can reconstruct the comparisons and 44 reported separately. The edit audit reuses 188 Freehand assignments from three benchmarks. The local runtime probe and an interrupted quota experiment add no trials to this total. We never pool rewards across model routes.
+
+The strongest comparison concerns the deployed system on a full benchmark. For mechanism claims we use a different design. Changing only the output allowance isolates a client decision that would otherwise vary along with the prompt, protocol, model interface and runtime. This distinction matters because a reduction in replay could result from any of those choices.
+
+\microhead{Four questions for comparing agents}
+How much of a pass gap survives a common connection requirement? When can a higher cache hit rate imply more work? How often does a model rewrite history, and what changes when the harness limits new observations instead? Finally, which conclusions survive changes of model, base image and process boundary?
+\EndPage
+
+\StartPage{3}{Design and estimands}
+\section{2\quad One assignment, several outcomes}
+\subsection{Tasks, scheduling and controls}
+We use all 89 tasks in Terminal-Bench 2.0 (TB2)~\cite{tb}. A smaller panel pairs 16 TB2 tasks with 18 C-to-Rust translations from CRUST-Bench~\cite{crust}. Harbor~\cite{harbor} launches separate containers and collects a verifier reward after execution. The CRUST grader builds an offline crate from frozen references and copies eligible implementation files across the boundary. Editing workspace tests cannot change the grader. We retain two problematic fixtures discussed in Section 11.
+
+In the full TB2 run we scheduled Cook v0.4.0 and Freehand 0.1.3 once each per task. We shuffled arm order within task, shuffled the tasks and ran the arms of a task consecutively. Different tasks could overlap. Cook went first on 46 tasks and Freehand on 43. There were no retries of an assignment. The same design underlies the three-way OpenAI, Kimi and CompileBench panels and the isolated spool experiment. The older six-arm runs occupied separate time blocks. They cannot control for provider drift in the same way.
+
+\subsection{Populations}
+For task $i$ and harness $h$, let $Y_{ih}$ indicate verifier reward one, $C_{ih}$ a recorded input count, and $M_{ih}$ a complete usage record. The scheduled score counts every assignment, including a missing grade, in the denominator. A recorded timeout or broken pipe leaves an observed reward intact. For comparator $h$ and Cook $c$, define
+\equationline{1}{S_h=\{i:C_{ic}C_{ih}=1\},\qquad
+ P_h(A)=\frac{\sum_{i\in A}Y_{ih}}{|A|},\qquad
+ D_X(A)=\frac{\sum_{i\in A} X_{ic}}{\sum_{i\in A} X_{ih}}-1.}
+We report $P$ on the full set and on $S_h$, the connected pairs. This operational definition excludes policy blocks without recorded input even if an endpoint responded. It includes partial counters after a timeout. Requiring $M$ in both arms gives a stricter sensitivity analysis. A comparison on $S_h$ conditions on a consequence of the harness and image. It cannot estimate what a repaired client would have done on excluded tasks.
+
+For a sensitivity check, we also compare costs on joint successes. Both agents left acceptable artifacts on these tasks. The restriction drops all disagreements.
+
+\subsection{Tests and clocks}
+For $b$ Cook-only and $c'$ comparator-only passes, the exact two-sided McNemar test~\cite{mcnemar} doubles the lower tail of a fair binomial with $b+c'$ trials at $\min(b,c')$, capped at one. With no discordances we report one. For continuous outcomes we use the two-sided Wilcoxon signed-rank test~\cite{wilcoxon} on within-task differences, dropping zeros and giving ties midranks. We reproduce the study's continuity-corrected normal approximation and also compute exact sign permutations for the main comparisons. Section 14 gives the calculation.
+
+Agent seconds exclude setup and grading. Totals add execution times across tasks, including concurrent jobs. The reduction $D_X$ weights long jobs heavily. Signed ranks test location under symmetric differences and give extreme values limited influence. We treat tasks as independent pairs for these calculations. Shared images, correlated workloads and multiple unadjusted endpoints limit the interpretation of small $p$-values.
+\EndPage
+
+\StartPage{4}{Architecture}
+\section{3\quad Keeping a prefix reusable}
+Cook v0.4.0 stages a static musl executable of about 3.1\,MiB. Its five direct Rust dependencies are \texttt{libc}, \texttt{serde}, \texttt{serde\_json}, \texttt{signal-hook} and \texttt{ureq}. The executable carries trust roots. Its two model-facing operations are \texttt{bash} and \texttt{view\_image}. The prompt asks for terse responses, compound edits and verification of the deliverable. A compound write can save calls but also postpone the first compiler diagnostic.
+
+\subsection{Stateless requests}
+The \texttt{ApiProtocol::OpenAiResponses} path posts to \texttt{/v1/responses} with \texttt{store: false}. Cook requests \texttt{reasoning.encrypted\_content} and replays opaque reasoning items on tool continuations~\cite{responses}. It removes response-scoped item \texttt{id} fields before replay. The separate \texttt{call\_id} still pairs each function result with its call. A session-specific \texttt{prompt\_cache\_key} supplies a routing hint~\cite{promptcache}. Neither the hint nor encrypted replay certifies a cache read. The chat path separately handles active-turn reasoning on DeepSeek~\cite{thinking}.
+
+Let $P_t$ denote the serialized token sequence for request $t$. With exact prefix matching, the fraction of the next request that can match this particular predecessor is
+\equationline{2}{q_t=\frac{|\mathrm{lcp}(P_t,P_{t+1})|}{|P_{t+1}|}.}
+Here $\mathrm{lcp}$ denotes the longest common prefix. A change at an early token limits this match even if the remaining text is identical. Server retention, cache granularity and reuse from other requests can all separate the reported hit count from this bound~\cite{cache}.
+
+\subsection{An append-only spool for new tool output}
+The byte allowance starts at zero each turn. For each successful text result $j$ in request order, Cook credits 8\,KiB, capped at 64\,KiB. Let $B_j$ be the available bytes after credit and $s_j$ the size of the text finally sent, including any pointer. The balance after charging the result is $A_j$.
+\equationline{3}{A_0=0,\qquad B_j=\min(65{,}536,A_{j-1}+8{,}192),\qquad
+ A_j=\max(0,B_j-s_j).}
+If a result exceeds $B_j$, Cook writes the result to a new mode-0600 file in the session directory. It keeps the first 45\% and last 55\% of the excerpt budget, respecting UTF-8 boundaries, and adds the file path. The pointer can take the inline text above the allowance. If writing fails, the original text survives. Errors and images bypass the bucket.
+
+\microhead{Why carry bytes forward?}
+Consider a batch that first checks a directory and then prints a long build log. A fixed per-result limit would waste most of the first command's allowance. Under Equation (3), the short listing leaves credit for the log. A succession of verbose results instead exhausts the credit and each begins again with the minimum allowance. Concurrent commands commit their observations in request order, so a slow process cannot increase its allowance by finishing last.
+
+\microhead{What the mechanism guarantees}
+The spooler runs before the new result joins the transcript. For a fixed history $P$, only the new suffix $x$ changes, from $P\Vert x$ to $P\Vert f(x)$, where $\Vert$ denotes concatenation. It never rewrites an earlier item. This preserves the opportunity to reuse prior tokens, conditional on the same serialization. It cannot prevent eviction at the provider or a separate history trim. A missing diagnostic may force the model to reread the file. The relevant outcome is the cost of the entire continuation, including that reread.
+\EndPage
+
+\StartPage{5}{Full Terminal-Bench 2.0}
+\section{4\quad Where the twelve extra passes came from}
+Across 178 one-shot trials on \texttt{gpt-6.3-astra} at high reasoning effort, Cook earned 73/89 passes (82.0\%) and Freehand 61/89 (68.5\%). The difference was 13.5 percentage points. Of 20 discordant tasks, 16 favored Cook and four favored Freehand (exact McNemar $p=0.011818$). Neither harness timed out. Cook passed 25/30 hard tasks (83.3\%).
+
+\Table{2}{Full suite by difficulty. SSL counts Freehand certificate errors. The final rows show two restrictions of the full set. Only the last uses different denominators for the two arms.}{lrrrr}
+Population & Tasks & Cook & Freehand & SSL\\
+\midrule
+Easy & 4 & 4/4 & 3/4 & 1\\
+Medium & 55 & 44/55 & 38/55 & 8\\
+Hard & 30 & 25/30 & 20/30 & 7\\
+All assignments & 89 & 73/89 & 61/89 & 16\\
+\midrule
+Both connected & 70 & 58/70 & 60/70 & 0\\
+Own connection & -- & 73/86 & 61/72 & 0\\
+\bottomrule
+\EndTable
+
+\microhead{Where the margin arises}
+Cook passed 15 of the 16 tasks on which Freehand's certificate check failed. Cook had no SSL failures, but OpenAI returned \texttt{cyber\_policy} blocks on three tasks for Cook and one for Freehand. One block was shared. Freehand passed one of the two remaining tasks. Thus the net difference outside the connected set was $15-1$. Within it, one Cook-only success and three Freehand-only successes gave $1-3$. The net gain was 12 tasks.
+
+On the common 70/89 tasks Cook scored 82.9\% and Freehand 85.7\% ($p=0.625$). The four disagreements give little power to establish equivalence. Using each harness's own connected set instead gives 84.9\% and 84.7\%. The latter percentages refer to different task mixes.
+
+\microhead{A bound for a repaired client}
+Hold all other assignments fixed and let $k$ be the number of new passes after correcting only the 16 certificate failures. Freehand would have $61+k$ passes, with $0\leq k\leq16$. It would tie Cook at $k=12$ and lead at $k\geq13$. The observed data allow both rankings. Cook's performance on those images does not identify $k$.
+
+\Table{3}{Connected pairs only. Change is Cook relative to Freehand. Lower counts strict Cook wins on each resource. The last columns give two-sided signed-rank probabilities by normal approximation and exact sign enumeration, respectively.}{lrrrrrr}
+Resource & Cook & Freehand & Change & Lower & $p_{\rm N}$ & $p_{\rm E}$\\
+\midrule
+Input & 6,689,608 & 10,794,072 & $-38.0\%$ & 61/70 & $2.219\times 10^{-9}$ & $4.023\times 10^{-11}$\\
+Uncached & 982,329 & 1,297,436 & $-24.3\%$ & 66/70 & $4.101\times 10^{-10}$ & $2.372\times 10^{-12}$\\
+Output & 217,667 & 278,944 & $-22.0\%$ & 59/70 & $5.989\times 10^{-8}$ & $5.482\times 10^{-9}$\\
+Calls & 544 & 825 & $-34.1\%$ & 54/70 & $2.781\times 10^{-9}$ & $1.063\times 10^{-11}$\\
+Agent s & 7,562.6 & 7,649.4 & $-1.1\%$ & 50/70 & $1.674\times 10^{-3}$ & $1.387\times 10^{-3}$\\
+\bottomrule
+\EndTable
+
+\microhead{The cost of a failed start}
+Across all assignments, Cook accumulated 9,397.0 agent seconds and Freehand 7,729.1. Requiring both connections reverses the ordering. On those pairs, Cook requested 7.77 calls per task against Freehand's 11.79. The reduction in calls was much larger than the reduction in time. Section 14 examines the slow tasks that offset the gains.
+\EndPage
+
+\StartPage{6}{Prefix replay}
+\section{5\quad The prefix-replay cache-hit paradox}
+Reusing cached attention keys and values (KV) saves work on a fixed request. Comparing hit percentages across different requests changes the question. An agent can improve its hit percentage by resubmitting unchanged input.
+
+Let $L_t$ be input length on call $t$, $H_t$ the provider's cached count and $\Delta_t=L_t-H_t$ the uncached input. With $I=\sum_t L_t$ and $U=\sum_t\Delta_t$, the token-weighted cache hit rate is
+\equationline{4}{\mathrm{CHR}=\frac{\sum_{t=1}^{T}H_t}{\sum_{t=1}^{T}L_t}
+ =1-\frac{\sum_{t=1}^{T}\Delta_t}{\sum_{t=1}^{T} L_t}=1-\frac{U}{I}.}
+This identity needs no cache model. With a cold start and perfect reuse, $H_1=0$ and $H_t=L_{t-1}$ thereafter. Misses equal new input, so $L_t=L_0+\sum_{j=2}^{t}\Delta_j$, where $L_0$ is the initial prompt length. With $d>0$ new tokens per step, $L_t=L_0+(t-1)d$. Summing gives
+\equationline{5}{I=T L_0+\frac{dT(T-1)}{2},\qquad U=L_0+(T-1)d.}
+The hit fraction tends to one as $T$ grows even though both totals grow without bound. More generally, adding a request of length $L$ with $u$ misses raises the fraction exactly when $(U+u)/(I+L)<U/I$, or $u/L<U/I$. A redundant request can satisfy this inequality while adding positive cost. Optimizing the fraction rewards extra turns precisely when their marginal miss rate falls below the running average.
+
+\Canvas{222}
+\Fleft{0}{209}{Slate}{Harness}
+\Fright{106}{209}{Slate}{Hit rate}
+\Fleft{125}{209}{Ink}{\plotbold Total input tokens}
+\Fleft{307}{209}{Ink}{\plotbold Uncached tokens}
+\Fline{0}{201}{454}{0}{Mist}{0.5}
+\Fleft{0}{182}{Pine}{\plotbold A\quad Terminal-Bench 2.0}
+\Fright{454}{182}{Slate}{70 matched tasks}
+\Fleft{0}{106}{Pine}{\plotbold B\quad TB2 and CRUST}
+\Fright{454}{106}{Slate}{34 scheduled tasks}
+\Fleft{0}{159}{Lake}{\plotbold Cook}
+\Fright{106}{159}{Ink}{85.3\%}
+\Frect{125}{158}{103}{8}{Mist}
+\Frect{125}{158}{62.639}{8}{Lake}
+\Fright{287}{159}{Ink}{6,689,608}
+\Frect{307}{158}{87}{8}{Mist}
+\Frect{307}{158}{65.74}{8}{Lake}
+\Fright{454}{159}{Ink}{982,329}
+\Fleft{0}{136}{Rust}{\plotbold Freehand}
+\Fright{106}{136}{Ink}{88.0\%}
+\Frect{125}{135}{103}{8}{Mist}
+\Frect{125}{135}{101.072}{8}{Rust}
+\Fright{287}{136}{Ink}{10,794,072}
+\Frect{307}{135}{87}{8}{Mist}
+\Frect{307}{135}{86.828}{8}{Rust}
+\Fright{454}{136}{Ink}{1,297,436}
+\Fleft{0}{83}{Lake}{\plotbold Cook}
+\Fright{106}{83}{Ink}{82.9\%}
+\Frect{125}{82}{103}{8}{Mist}
+\Frect{125}{82}{35.177}{8}{Lake}
+\Fright{287}{83}{Ink}{3,756,755}
+\Frect{307}{82}{87}{8}{Mist}
+\Frect{307}{82}{42.917}{8}{Lake}
+\Fright{454}{83}{Ink}{641,293}
+\Fleft{0}{60}{Rust}{\plotbold Freehand}
+\Fright{106}{60}{Ink}{87.9\%}
+\Frect{125}{59}{103}{8}{Mist}
+\Frect{125}{59}{62.603}{8}{Rust}
+\Fright{287}{60}{Ink}{6,685,771}
+\Frect{307}{59}{87}{8}{Mist}
+\Frect{307}{59}{54.227}{8}{Rust}
+\Fright{454}{60}{Ink}{810,290}
+\Fleft{0}{37}{Slate}{\plotbold Pi}
+\Fright{106}{37}{Ink}{91.7\%}
+\Frect{125}{36}{103}{8}{Mist}
+\Frect{125}{36}{88.473}{8}{Slate}
+\Fright{287}{37}{Ink}{9,448,577}
+\Frect{307}{36}{87}{8}{Mist}
+\Frect{307}{36}{52.228}{8}{Slate}
+\Fright{454}{37}{Ink}{780,420}
+\Fline{0}{24}{454}{0}{Mist}{0.5}
+\Fleft{0}{7}{Slate}{Input includes reads.}
+\Fleft{125}{7}{Slate}{0 to 11 million}
+\Fleft{307}{7}{Slate}{0 to 1.3 million}
 \EndCanvas
-\FigureNote{2}{Where decisions reside. The shaded axes cover deployment and runtime ($\mathrm{A4}_{\mathrm C}$) and lifetime and evolution ($\mathrm{A5}_{\mathrm C}$). Entries are examples of mechanisms, including service capabilities. Tool counts refer to the local probe. Harbor tested single jobs and did not exercise Cook's service rollback.}
+\FigureNote{2}{A higher read share can accompany more misses. A shows the 70 connected TB2 pairs. B shows recorded totals in the OpenAI panel, with Freehand missing two connections. Bars start at zero and use separate common scales for total and uncached tokens. Each percentage is computed from token sums.}
 
-\microhead{Interfaces and time}
-SWE-agent~\cite{sweagent} studies how the agent--computer interface shapes action. OpenHands~\cite{openhands} exposes a platform for executing agent workflows. Wang et al.~\cite{clock} distinguish adherence to a deadline from productive use of the time it allows. Here we ask how much work still lies ahead when the model first receives a signal. A precise warning may arrive too late to change an expensive decision.
-
-\microhead{History and cost}
-Wisznia et al.~\cite{remember} separate the mechanical expense of replay from behavioral changes induced by keeping history. Peng~\cite{memory} examines the cost of building memory before knowing what will be needed. We connect those questions to per-response reasoning counts, prefix reuse and access to the original tool output. We then test the release decision suggested by that analysis on the same tasks. This design can expose a regression even when it cannot identify its cause.
-\microhead{Unit of analysis}
-We follow an assignment from launch through grading. The same record can carry a process error, incomplete token accounting and a passing reward. Keeping all three fields lets us ask which comparisons change when we condition on a successful connection, a joint solution or a complete usage record.
-
+\microhead{Reversing the denominator}
+Relative to Cook on the 70 pairs, Freehand used 61.4\% more input, 32.1\% more uncached input, 28.2\% more output and 51.7\% more calls. Its read share was 88.0\% against Cook's 85.3\%. The signed-rank tests in Table 3 concern paired quantities. They do not test a causal effect of hit rate.
 \EndPage
 
-\StartPage{3}{Architecture}
-\section{2\quad From a request to a surviving artifact}
-Cook v0.3.0~\cite{cook} has two entry points. Harbor stages a static binary and calls \texttt{cook turn openai}. The service starts a replaceable kernel under \texttt{cook boot}. The two can share an engine. Only the second owns a continuing stream of events.
+\StartPage{7}{Three-way OpenAI crossover}
+\section{6\quad The same score at different request volumes}
+The 102-trial OpenAI panel adds Pi~\cite{pi} to Cook and Freehand. All three used the Responses interface with high effort. The 16 TB2 tasks here are fresh attempts on a subset of Section 4. They share task identities with the full run and have a different time allowance. The other 18 tasks test translation against the frozen CRUST grader.
 
-\subsection{Policy and observations}
-The TB2 system message contains 838 bytes and 120 whitespace-delimited fields, including list marks. Substituting \texttt{/workspace} for \texttt{/app} on CRUST gives 844 bytes. The prompt asks for terse responses, compound edits followed by small repairs, and verification of the actual deliverable. One compound write can reduce turns while postponing the first compiler diagnostic. A short prompt can therefore impose a consequential strategy.
-
-The two tools are \texttt{bash} and \texttt{view\_image}. A shell has a 60-second default timeout that the model can change within the remaining budget. Up to eight threads take calls from a batch and return results in request order. For $m>0$ independent calls with durations $d_i$, the ideal elapsed time $W$ satisfies
-\equationline{1}{W\ \geq\ \max\left\{\max_i d_i,\ \frac{\sum_i d_i}{\min(8,m)}\right\}.}
-A dominant build limits the value of concurrency. Concurrent edits can race even with deterministic result order. On cancellation Cook signals the process group, allows 250\,ms after \texttt{SIGTERM} and sends \texttt{SIGKILL} to survivors.
-
-\subsection{What the next request repeats}
-Cook replays active-turn reasoning on compatible tool continuations~\cite{thinking}. It appends budget signals to the newest tool result. If $P_j$ is the token sequence of request $j$, the maximum fraction of its nonempty successor reusable from this predecessor under exact prefix matching is
-\equationline{2}{q_j=\frac{|\mathrm{lcp}(P_j,P_{j+1})|}{|P_{j+1}|}.}
-An edit shortens the longest common prefix at the first differing token. The provider may evict a match or reuse a different prefix~\cite{cache}. Cook separately trims over-budget history toward 70\% of its character allowance. It archives affected messages before committing a trim. A failed archive write preserves the old history.
-
-For stdout and stderr separately, Cook keeps a 28\,KiB head and a rolling 32\,KiB tail when shell output exceeds the 64\,KiB inline limit. A private spool holds up to 32\,MiB per stream. A final error thus survives after the file fills. A diagnostic in the middle may require a reread.
-
-\subsection{Deployment and recovery}
-At \texttt{ba5bfce}, the Rust core spans 21,489 physical lines in 24 source files and uses five direct crates, \texttt{libc}, \texttt{serde}, \texttt{serde\_json}, \texttt{signal-hook} and \texttt{ureq}. Blocking I/O and scoped threads suffice. The musl build bundles trust roots. Its client drains the response after the stream terminator to permit connection reuse and rejects a premature end without a finish signal.
-
-The service publishes private files by rename and records events for later search. A supervisor checks the candidate, preserves the previous target and replaces the current link atomically. Missing PID-matched readiness within 15 seconds or an early unsuccessful exit within three seconds of readiness can trigger rollback. Restoring the executable leaves earlier external effects intact.
-\EndPage
-
-\StartPage{4}{Evaluation protocol}
-\section{3\quad The scheduled attempt}
-The locked replication panel combines 16 Terminal-Bench 2.0 tasks~\cite{tb} (eight hard, eight medium) and 18 CRUST-bench translations~\cite{crust} (four hard, eight medium, six easy). Harbor~\cite{harbor} ran each assignment in Docker with 450 or 360 seconds of agent time, respectively. The CRUST overlay builds an offline crate from frozen references and copies eligible implementation files. This prevents workspace changes to tests from altering the grade.
-
-Cook, Pi~\cite{pi}, Hermes~\cite{hermes}, Freehand, OpenClaw~\cite{claw} and OpenCode~\cite{opencode} contribute 204 trials. Mini-SWE-Agent~\cite{mini} contributes 16 terminal trials. A second Cook build contributes 34, for 254 in total. Each configuration has one scheduled attempt per listed task. A pass requires verifier reward one. Missing grades stay in the denominator. Earlier prompt runs and diagnostics remain separate.
-
-\Table{1}{Scheduled outcomes by task set. Setup and agent are median phase seconds. Outer is mean elapsed seconds per invocation, including setup, execution, grading and collection. Seconds/pass divides summed outer time by passes. Metered counts complete usage records.}{llrrrrrr}
-Panel & Harness & Pass & Setup & Agent & Outer & s/pass & Metered\\
+\Table{4}{All scheduled attempts on \texttt{gpt-6.3-astra}. Token sums include partial records. TO counts timeouts. Freehand lost two TB2 connections to SSL failures. Seconds cover the agent phase.}{llrrrrrrr}
+Set & Arm & Pass & TO & Seconds & Input & Uncached & Output & Calls\\
 \midrule
-TB2 & Cook & 14/16 & 0.30 & 41.34 & 136.3 & 155.8 & 16\\
- & Pi & 14/16 & 22.68 & 55.75 & 171.1 & 195.6 & 15\\
- & Hermes & 14/16 & 275.84 & 154.03 & 501.5 & 573.1 & 15\\
- & Freehand & 12/16 & 0.51 & 29.40 & 139.2 & 185.6 & 14\\
- & OpenClaw & 13/16 & 56.36 & 92.44 & 207.6 & 255.5 & 16\\
- & OpenCode & 11/16 & 149.30 & 103.17 & 343.6 & 499.8 & 14\\
- & Mini-SWE-Agent & 11/16 & 51.34 & 72.27 & 259.7 & 377.8 & 13\\
+TB2 & Cook & 13/16 & 0 & 715.9 & 576,203 & 124,234 & 29,332 & 82\\
+ & Freehand & 12/16 & 0 & 852.3 & 960,898 & 162,957 & 35,991 & 112\\
+ & Pi & 14/16 & 0 & 1,145.1 & 1,310,437 & 156,365 & 46,396 & 156\\
 \midrule
-CRUST & Cook & 15/18 & 0.26 & 77.91 & 131.4 & 157.7 & 18\\
- & Pi & 15/18 & 20.13 & 90.41 & 149.5 & 179.4 & 18\\
- & Hermes & 15/18 & 256.40 & 196.97 & 558.1 & 669.7 & 16\\
- & Freehand & 15/18 & 0.43 & 115.73 & 196.4 & 235.6 & 17\\
- & OpenClaw & 14/18 & 47.99 & 119.61 & 223.9 & 287.8 & 17\\
- & OpenCode & 14/18 & 98.12 & 131.41 & 292.7 & 376.3 & 15\\
+CRUST & Cook & 16/18 & 0 & 2,466.1 & 3,180,552 & 517,059 & 151,947 & 175\\
+ & Freehand & 16/18 & 2 & 3,347.9 & 5,724,873 & 647,333 & 206,657 & 243\\
+ & Pi & 15/18 & 3 & 3,832.5 & 8,138,140 & 624,055 & 244,722 & 328\\
 \midrule
-Both & Cook & 29/34 & 0.28 & 68.98 & 133.7 & 156.8 & 34\\
- & Pi & 29/34 & 20.93 & 81.39 & 159.7 & 187.2 & 33\\
- & Hermes & 29/34 & 274.70 & 161.95 & 531.4 & 623.1 & 31\\
- & Freehand & 27/34 & 0.47 & 70.07 & 169.5 & 213.4 & 31\\
- & OpenClaw & 27/34 & 51.98 & 116.28 & 216.2 & 272.3 & 33\\
- & OpenCode & 25/34 & 110.20 & 119.19 & 316.6 & 430.6 & 29\\
-\bottomrule
-\EndTable
-\smallnote{Freehand connected on 14 terminal tasks (12 passes) and all 18 CRUST tasks (15 passes), giving 27/32 connected. OpenCode and Mini each lost one agent phase and grade to a setup timeout. Overlapping jobs make the sum of outer times larger than batch elapsed time.}
-
-\microhead{Version and route audit}
-Harbor reports Cook 0.3.0, Pi 1.10.0, Hermes 1.0.6, Freehand 0.1.3, OpenClaw 2026.12.14, OpenCode 1.19.6 and Mini 2.4.6 where recorded. The local probe used Pi 0.73.1. The request was \texttt{deepseek/deepseek-reasoner} via DeepSeek Direct. All 34 release and 34 candidate records give \texttt{served\_model = deepseek-flash}. The arms ran in separate time blocks. Only the earlier v2 and OpenCode comparison used a randomized crossover. A shared alias cannot establish an immutable serving revision.
-\EndPage
-
-\StartPage{5}{Verifier and process evidence}
-\section{4\quad Where the harnesses disagree}
-Six harnesses accepted the same 23 tasks and missed the same four. Those four account for 24 of 38 failures. An oracle choosing among their observed artifacts could earn 30/34, one more than Cook. Only \texttt{gpt2-codegolf} adds a solution to Cook's set. Table 2 adds disagreements involving Mini and the release candidate.
-
-\Table{2}{Verifier outcomes. A dash denotes an unassigned task, an asterisk a missing grade. Mini ran only on TB2. RC denotes the later Cook candidate. Every omitted task passed in every assigned arm. The CRUST task prefix and the genetic network name are abbreviated.}{lrrrrrrrr}
-Task & Cook & Pi & Hermes & Freehand & Claw & Code & Mini & RC\\
-\midrule
-configure-git-webserver & 0&0&0&0&0&0&0&1\\
-gpt2-codegolf & 0&1&1&1&1&0&0&0\\
-model-extraction-relu-logits & 1&1&1&1&1&1&0&1\\
-polyglot-rust-c & 1&1&1&0&1&0&1&1\\
-write-compressor & 1&1&1&0&1&0$^*$&0$^*$&1\\
-db-wal-recovery & 1&0&1&1&0&1&0&0\\
-extract-elf & 1&1&0&0&0&0&1&0\\
-nginx-request-logging & 1&1&1&1&1&1&1&0\\
-\midrule
-genetic-neural-network & 0&0&0&0&0&0&--&0\\
-holdem-odds & 0&0&0&0&0&0&--&0\\
-megalania & 1&1&1&1&1&0&--&1\\
-ltre & 1&1&1&1&0&1&--&1\\
-utf8 & 0&0&0&0&0&0&--&0\\
+Both & Cook & 29/34 & 0 & 3,182.0 & 3,756,755 & 641,293 & 181,279 & 257\\
+ & Freehand & 28/34 & 2 & 4,200.2 & 6,685,771 & 810,290 & 242,648 & 355\\
+ & Pi & 29/34 & 3 & 4,977.7 & 9,448,577 & 780,420 & 291,118 & 484\\
 \bottomrule
 \EndTable
 
-\microhead{A dependency can account for the entire margin}
-Freehand's first requests on \texttt{polyglot-rust-c} and \texttt{write-compressor} failed certificate verification after 0.99 and 0.93 agent seconds. Its Python client relies on the environment's trust configuration. Cook passed both. Across all tasks Freehand scored 27/34. On the connected subset both scored 27/32, trading one unique success each. The TB2 counts were 12/16 versus 14/16, then 12/14 for both. Repairing trust could change the outcomes in either image. No missing response was imputed.
+\noindent Cook and Pi each passed 85.3\%, trading one unique pass. Against Freehand, Cook led two to one on discordances and trailed zero to one on the 32/34 connected pairs (27/32 versus 28/32). All three exact McNemar probabilities equal one. On the 14 connected TB2 pairs Cook passed 11 and Freehand 12 ($p=1$).
 
-\microhead{The verifier reads the disk}
-Four of nine execution timeouts earned passes across the six complete arms. Pi and Hermes passed GPT-2, Freehand passed \texttt{remimu}, and OpenCode passed \texttt{ltre}. Scoring interrupted processes as failures would break the three-way tie. Cook had no Harbor exception. Pi had one execution timeout, Hermes three, Freehand one, OpenClaw one and OpenCode three. Mini added two execution timeouts on TB2, neither accepted.
-
-\microhead{OpenCode 1.19.6}
-The headless Bun broken-pipe diagnostic (\texttt{EPIPE}) appears in 28/34 logs. Of these, 25 record a final stop and exit 1, with 21 passes. The other three time out during execution, with one pass. Four ordinary completions contribute three passes. One setup timeout and one exit 137 consistent with \texttt{SIGKILL} contribute none. This yields four timeouts in all and 25/34 accepted artifacts. Merged log order alone cannot locate the failed write.
-
-\microhead{Two inconsistent fixtures}
-In \texttt{utf8}, line 223 of the frozen test slices at byte one inside a two-byte Cyrillic character before the next implementation call. In \texttt{holdem-odds}, lines 37 and 136 require a straight flush and a straight for the same five spades. A conforming deterministic solution faces a 16/18 ceiling. We retain both tasks. Corrected tests would require a new evaluation across all arms.
-\EndPage
-
-\StartPage{6}{Paired inference}
-\section{5\quad What a paired comparison can establish}
-We compare acceptance on every assigned pair. For a positive resource $X$, we condition on joint acceptance and require two complete usage records for token outcomes. Let $J$ denote the resulting set. Define
-\equationline{3}{d_i=\log(X_{i,\mathrm{Cook}}/X_{i,h}),\qquad G_h=\exp\left(\frac{1}{|J|}\sum_{i\in J}d_i\right).}
-A value below one favors Cook. Estimating $G_h$ compares proportional changes on matched solutions. Summing across assignments answers the question of how much capacity to provision. Even the direction of the comparison can depend on that choice.
-
-\Table{3}{Cook relative to each comparator. Pass rows give Cook-only/comparator-only counts. Resource rows show $G_h$ and pointwise 95\% bootstrap intervals. Time is agent execution. Input excludes cache reads. Output includes reasoning. Mini uses TB2 alone.}{llrrrrr}
-Comparator & Endpoint & Pairs & Count or $G_h$ & Interval & Raw $p$ & Holm $p$\\
+\Table{5}{Paired changes from each comparator to Cook, strict lower counts and two-sided Wilcoxon probabilities on 32 pairs with Freehand and 34 with Pi.}{lrrrrrrrr}
+Measure & vs Freehand & Lower & $p_{\rm N}$ & $p_{\rm E}$ & vs Pi & Lower & $p_{\rm N}$ & $p_{\rm E}$\\
 \midrule
-Pi & Pass & 34 & 1/1 & -- & 1 & 1\\
- & Time & 28 & 0.972 & 0.815--1.082 & .797 & 1\\
- & Input & 28 & 0.887 & 0.777--1.113 & .0426 & .554\\
- & Output & 28 & 0.910 & 0.757--1.039 & .479 & 1\\
-\midrule
-Hermes & Pass & 34 & 1/1 & -- & 1 & 1\\
- & Time & 28 & 0.283 & 0.205--0.396 & $<.000001$ & .0000034\\
- & Input & 28 & 0.539 & 0.443--0.655 & .000004 & .0000919\\
- & Output & 28 & 0.868 & 0.735--1.037 & .109 & 1\\
-\midrule
-Freehand & Pass & 34 & 3/1 & -- & .625 & 1\\
- & Time & 26 & 0.710 & 0.600--0.839 & .00104 & .0195\\
- & Input & 25 & 0.834 & 0.752--0.928 & .0046 & .0737\\
- & Output & 25 & 0.757 & 0.622--0.933 & .0318 & .445\\
-\midrule
-OpenClaw & Pass & 34 & 3/1 & -- & .625 & 1\\
- & Time & 26 & 0.554 & 0.443--0.696 & .0000516 & .00108\\
- & Input & 26 & 0.712 & 0.583--0.860 & .0236 & .354\\
- & Output & 26 & 0.917 & 0.802--1.074 & .303 & 1\\
-\midrule
-OpenCode & Pass & 34 & 4/0 & -- & .125 & 1\\
- & Time & 25 & 0.333 & 0.241--0.472 & .0000082 & .00018\\
- & Input & 24 & 0.846 & 0.732--0.968 & .0787 & .945\\
- & Output & 24 & 1.055 & 0.901--1.222 & .375 & 1\\
-\midrule
-Mini-SWE-Agent & Pass & 16 & 3/0 & -- & .25 & 1\\
- & Time & 11 & 0.419 & 0.319--0.545 & .000977 & .0195\\
- & Input & 11 & 0.379 & 0.337--0.462 & .000977 & .0195\\
- & Output & 11 & 0.335 & 0.241--0.470 & .000977 & .0195\\
+Time & $-25.9\%$ & 31 & $1.11\times 10^{-6}$ & $2.33\times 10^{-9}$ & $-36.1\%$ & 33 & $5.97\times 10^{-7}$ & $1.16\times 10^{-9}$\\
+Input & $-44.0\%$ & 29 & $2.57\times 10^{-6}$ & $3.26\times 10^{-8}$ & $-60.2\%$ & 34 & $3.82\times 10^{-7}$ & $1.16\times 10^{-10}$\\
+Uncached & $-21.9\%$ & 31 & $1.01\times 10^{-6}$ & $1.40\times 10^{-9}$ & $-17.8\%$ & 31 & $1.31\times 10^{-6}$ & $1.28\times 10^{-8}$\\
+Output & $-26.8\%$ & 31 & $1.11\times 10^{-6}$ & $2.33\times 10^{-9}$ & $-37.7\%$ & 33 & $9.26\times 10^{-7}$ & $5.01\times 10^{-9}$\\
+Calls & $-30.1\%$ & 27 & $5.86\times 10^{-6}$ & $5.22\times 10^{-8}$ & $-46.9\%$ & 33 & $5.64\times 10^{-7}$ & $2.33\times 10^{-10}$\\
 \bottomrule
 \EndTable
 
-\smallnote{We use two-sided exact McNemar tests on discordances and exact Wilcoxon signed-rank tests on log ratios, dropping zeros and assigning midranks to ties. Holm adjustment covers all 24 comparisons. Bias-corrected and accelerated intervals use 20,000 paired task resamples within suites (seed 20261217) with within-suite centered influences. The intervals target mean log ratios. Signed ranks test location under sign symmetry. We assume independent task pairs. No pass contrast clears 5\%, even before adjustment. The small number of discordances limits power to detect acceptance differences.}
+\microhead{Consistency within CRUST}
+Cook used less time, input, uncached input and output on 18/18 tasks against each comparator ($p_{\rm N}=2.14\times10^{-4}$ per contrast). Calls were lower on 18/18 versus Freehand and 17/18 versus Pi. The corresponding call-count probabilities are $2.14\times10^{-4}$ and $3.21\times10^{-4}$. Timeout records in both comparators contain partial usage. Recorded sums can therefore understate their work.
+
+\microhead{A second instance of the paradox}
+Pi's read share reached 91.7\% versus 82.9\% for Cook. Pi consumed $2.515$ times the input, $1.22$ times the uncached input, $1.61$ times the output, $1.88$ times the calls and $1.56$ times the agent time. Reasoning contributed 66,940 of Pi's output tokens, 62,420 of Freehand's and 44,435 of Cook's.
 \EndPage
 
-\StartPage{7}{Isolated runtime}
-\section{6\quad How much work precedes a model call?}
-Each harness ran in a separate \texttt{ubuntu:22.04} container on one host. An in-container HTTP/1.1 server returned OpenAI-compatible streams or JSON on loopback with zero injected delay. It answered a ping or requested five shell echoes and a final reply. All 18 loops reached six chat requests. These trials exclude inference and grading.
+\StartPage{8}{Transfer across model families}
+\section{7\quad Which comparisons survive a change of model?}
+Figure 3 puts the scheduled scores on one scale. The largest Cook--Freehand difference comes from the only full TB2 run. On both smaller terminal comparisons with Kimi and DeepSeek, requiring both harnesses to connect eliminates the difference in counts. Equal scores can still hide different solutions.
 
-\Canvas{213}
-\Frect{0}{146}{454}{22}{Sand}
-\Fleft{3}{154}{Ink}{Cook}
-\Fleft{3}{130}{Ink}{Freehand}
-\Frect{0}{98}{454}{22}{Sand}
-\Fleft{3}{106}{Ink}{Pi}
-\Fleft{3}{82}{Ink}{Hermes}
-\Frect{0}{50}{454}{22}{Sand}
-\Fleft{3}{58}{Ink}{OpenCode}
-\Fleft{3}{34}{Ink}{OpenClaw}
-\Fleft{60}{196}{Pine}{\plotbold Loop RSS}
-\Fleft{60}{181}{Slate}{Process / tree}
-\Fline{60}{26}{0}{145}{Mist}{0.4}
-\Fmid{60}{15}{Slate}{1}
-\Fline{84.286}{26}{0}{145}{Mist}{0.4}
-\Fmid{84.286}{15}{Slate}{10}
-\Fline{108.571}{26}{0}{145}{Mist}{0.4}
-\Fmid{108.571}{15}{Slate}{100}
-\Fline{132.857}{26}{0}{145}{Mist}{0.4}
-\Fmid{132.857}{15}{Slate}{1k}
-\Fmid{102.5}{1}{Slate}{MiB}
-\Fline{60}{157}{85}{0}{Mist}{0.5}
-\Fline{72.656}{160}{8.749}{-6}{Slate}{0.8}
-\Fsq{72.656}{160}{Pine}
-\Fdot{81.405}{154}{Clay}
-\Fline{60}{133}{85}{0}{Mist}{0.5}
-\Fline{94.092}{136}{1.84}{-6}{Slate}{0.8}
-\Fsq{94.092}{136}{Pine}
-\Fdot{95.933}{130}{Clay}
-\Fline{60}{109}{85}{0}{Mist}{0.5}
-\Fline{114.472}{112}{0.244}{-6}{Slate}{0.8}
-\Fsq{114.472}{112}{Pine}
-\Fdot{114.716}{106}{Clay}
-\Fline{60}{85}{85}{0}{Mist}{0.5}
-\Fline{111.946}{88}{13.62}{-6}{Slate}{0.8}
-\Fsq{111.946}{88}{Pine}
-\Fdot{125.566}{82}{Clay}
-\Fline{60}{61}{85}{0}{Mist}{0.5}
-\Fline{128.123}{64}{0.103}{-6}{Slate}{0.8}
-\Fsq{128.123}{64}{Pine}
-\Fdot{128.226}{58}{Clay}
-\Fline{60}{37}{85}{0}{Mist}{0.5}
-\Fline{136.881}{40}{1.606}{-6}{Slate}{0.8}
-\Fsq{136.881}{40}{Pine}
-\Fdot{138.487}{34}{Clay}
-\Fleft{160}{196}{Pine}{\plotbold Ping}
-\Fleft{160}{181}{Slate}{First / finish}
-\Fline{160}{26}{0}{145}{Mist}{0.4}
-\Fmid{160}{15}{Slate}{1}
-\Fline{180.238}{26}{0}{145}{Mist}{0.4}
-\Fmid{180.238}{15}{Slate}{10}
-\Fline{200.476}{26}{0}{145}{Mist}{0.4}
-\Fmid{200.476}{15}{Slate}{100}
-\Fline{220.714}{26}{0}{145}{Mist}{0.4}
-\Fmid{220.714}{15}{Slate}{1k}
-\Fline{240.952}{26}{0}{145}{Mist}{0.4}
-\Fmid{240.952}{15}{Slate}{10k}
-\Fmid{202.5}{1}{Slate}{ms}
-\Fline{160}{157}{85}{0}{Mist}{0.5}
-\Fline{179.852}{160}{4.957}{-6}{Slate}{0.8}
-\Fsq{179.852}{160}{Pine}
-\Fdot{184.808}{154}{Clay}
-\Fline{160}{133}{85}{0}{Mist}{0.5}
-\Fline{197.445}{136}{1.552}{-6}{Slate}{0.8}
-\Fsq{197.445}{136}{Pine}
-\Fdot{198.997}{130}{Clay}
-\Fline{160}{109}{85}{0}{Mist}{0.5}
-\Fline{217.543}{112}{0.355}{-6}{Slate}{0.8}
-\Fsq{217.543}{112}{Pine}
-\Fdot{217.898}{106}{Clay}
-\Fline{160}{85}{85}{0}{Mist}{0.5}
-\Fline{240.837}{88}{0.724}{-6}{Slate}{0.8}
-\Fsq{240.837}{88}{Pine}
-\Fdot{241.561}{82}{Clay}
-\Fline{160}{61}{85}{0}{Mist}{0.5}
-\Fline{224.919}{64}{0.587}{-6}{Slate}{0.8}
-\Fsq{224.919}{64}{Pine}
-\Fdot{225.506}{58}{Clay}
-\Fline{160}{37}{85}{0}{Mist}{0.5}
-\Fline{239.812}{40}{0.423}{-6}{Slate}{0.8}
-\Fsq{239.812}{40}{Pine}
-\Fdot{240.234}{34}{Clay}
-\Fleft{260}{196}{Pine}{\plotbold Disk}
-\Fleft{260}{181}{Slate}{Package / total}
-\Fline{260}{26}{0}{145}{Mist}{0.4}
-\Fmid{260}{15}{Slate}{1}
-\Fline{283.288}{26}{0}{145}{Mist}{0.4}
-\Fmid{283.288}{15}{Slate}{10}
-\Fline{306.575}{26}{0}{145}{Mist}{0.4}
-\Fmid{306.575}{15}{Slate}{100}
-\Fline{329.863}{26}{0}{145}{Mist}{0.4}
-\Fmid{329.863}{15}{Slate}{1k}
-\Fmid{302.5}{1}{Slate}{MiB}
-\Fline{260}{157}{85}{0}{Mist}{0.5}
-\Fline{271.178}{160}{0}{-6}{Slate}{0.8}
-\Fsq{271.178}{160}{Pine}
-\Fdot{271.178}{154}{Clay}
-\Fline{260}{133}{85}{0}{Mist}{0.5}
-\Fline{260.081}{136}{31.618}{-6}{Slate}{0.8}
-\Fsq{260.081}{136}{Pine}
-\Fdot{291.698}{130}{Clay}
-\Fline{260}{109}{85}{0}{Mist}{0.5}
-\Fline{313.787}{112}{7.783}{-6}{Slate}{0.8}
-\Fsq{313.787}{112}{Pine}
-\Fdot{321.57}{106}{Clay}
-\Fline{260}{85}{85}{0}{Mist}{0.5}
-\Fline{331.87}{88}{10.155}{-6}{Slate}{0.8}
-\Fsq{331.87}{88}{Pine}
-\Fdot{342.025}{82}{Clay}
-\Fline{260}{61}{85}{0}{Mist}{0.5}
-\Fline{320.889}{64}{4.589}{-6}{Slate}{0.8}
-\Fsq{320.889}{64}{Pine}
-\Fdot{325.478}{58}{Clay}
-\Fline{260}{37}{85}{0}{Mist}{0.5}
-\Fline{326.686}{40}{2.903}{-6}{Slate}{0.8}
-\Fsq{326.686}{40}{Pine}
-\Fdot{329.589}{34}{Clay}
-\Fleft{360}{196}{Pine}{\plotbold First request}
-\Fleft{360}{181}{Slate}{Body only}
-\Fline{360}{26}{0}{145}{Mist}{0.4}
-\Fmid{360}{15}{Slate}{1k}
-\Fline{408.571}{26}{0}{145}{Mist}{0.4}
-\Fmid{408.571}{15}{Slate}{10k}
-\Fmid{402.5}{1}{Slate}{bytes}
-\Fline{360}{157}{85}{0}{Mist}{0.5}
-\Fline{360}{157}{11.769}{0}{Lake}{1.7}
-\Fdot{371.769}{157}{Pine}
-\Fline{360}{133}{85}{0}{Mist}{0.5}
-\Fline{360}{133}{23.301}{0}{Lake}{1.7}
-\Fdot{383.301}{133}{Pine}
-\Fline{360}{109}{85}{0}{Mist}{0.5}
-\Fline{360}{109}{36.431}{0}{Lake}{1.7}
-\Fdot{396.431}{109}{Pine}
-\Fline{360}{85}{85}{0}{Mist}{0.5}
-\Fline{360}{85}{78.946}{0}{Lake}{1.7}
-\Fdot{438.946}{85}{Pine}
-\Fline{360}{61}{85}{0}{Mist}{0.5}
-\Fline{360}{61}{72.234}{0}{Lake}{1.7}
-\Fdot{432.234}{61}{Pine}
-\Fline{360}{37}{85}{0}{Mist}{0.5}
-\Fline{360}{37}{74.467}{0}{Lake}{1.7}
-\Fdot{434.467}{37}{Pine}
+\Canvas{178}
+\Fleft{0}{163}{Pine}{\plotbold Task set}
+\Fleft{95}{163}{Pine}{\plotbold Route}
+\Fleft{177}{163}{Pine}{\plotbold Cook}
+\Fleft{273}{163}{Pine}{\plotbold Freehand}
+\Fleft{370}{163}{Pine}{\plotbold Pi}
+\Fline{0}{155}{454}{0}{Mist}{0.5}
+\Fleft{0}{134}{Ink}{\plotbold TB2 full}
+\Fleft{95}{134}{Slate}{OpenAI}
+\Frect{177}{133}{49}{8}{Mist}
+\Frect{177}{133}{40.191}{8}{Lake}
+\Fright{260}{134}{Ink}{73/89}
+\Frect{273}{133}{49}{8}{Mist}
+\Frect{273}{133}{33.584}{8}{Rust}
+\Fright{356}{134}{Ink}{61/89}
+\Fmid{412}{134}{Slate}{--}
+\Fleft{0}{110}{Ink}{\plotbold TB2 subset}
+\Fleft{95}{110}{Slate}{OpenAI}
+\Frect{177}{109}{49}{8}{Mist}
+\Frect{177}{109}{39.812}{8}{Lake}
+\Fright{260}{110}{Ink}{13/16}
+\Frect{273}{109}{49}{8}{Mist}
+\Frect{273}{109}{36.75}{8}{Rust}
+\Fright{356}{110}{Ink}{12/16}
+\Frect{370}{109}{49}{8}{Mist}
+\Frect{370}{109}{42.875}{8}{Slate}
+\Fright{453}{110}{Ink}{14/16}
+\Fleft{0}{86}{Ink}{\plotbold CRUST}
+\Fleft{95}{86}{Slate}{OpenAI}
+\Frect{177}{85}{49}{8}{Mist}
+\Frect{177}{85}{43.556}{8}{Lake}
+\Fright{260}{86}{Ink}{16/18}
+\Frect{273}{85}{49}{8}{Mist}
+\Frect{273}{85}{43.556}{8}{Rust}
+\Fright{356}{86}{Ink}{16/18}
+\Frect{370}{85}{49}{8}{Mist}
+\Frect{370}{85}{40.833}{8}{Slate}
+\Fright{453}{86}{Ink}{15/18}
+\Fline{0}{77}{454}{0}{Mist}{0.5}
+\Fleft{0}{62}{Ink}{\plotbold CompileBench}
+\Fleft{95}{62}{Slate}{DeepSeek}
+\Frect{177}{61}{49}{8}{Mist}
+\Frect{177}{61}{49}{8}{Lake}
+\Fright{260}{62}{Ink}{15/15}
+\Frect{273}{61}{49}{8}{Mist}
+\Frect{273}{61}{49}{8}{Rust}
+\Fright{356}{62}{Ink}{15/15}
+\Frect{370}{61}{49}{8}{Mist}
+\Frect{370}{61}{42.467}{8}{Slate}
+\Fright{453}{62}{Ink}{13/15}
+\Fleft{0}{38}{Ink}{\plotbold TB2 subset}
+\Fleft{95}{38}{Slate}{Kimi}
+\Frect{177}{37}{49}{8}{Mist}
+\Frect{177}{37}{42.875}{8}{Lake}
+\Fright{260}{38}{Ink}{14/16}
+\Frect{273}{37}{49}{8}{Mist}
+\Frect{273}{37}{36.75}{8}{Rust}
+\Fright{356}{38}{Ink}{12/16}
+\Frect{370}{37}{49}{8}{Mist}
+\Frect{370}{37}{42.875}{8}{Slate}
+\Fright{453}{38}{Ink}{14/16}
+\Fleft{0}{14}{Ink}{\plotbold TB2 + CRUST}
+\Fleft{95}{14}{Slate}{DeepSeek}
+\Frect{177}{13}{49}{8}{Mist}
+\Frect{177}{13}{41.794}{8}{Lake}
+\Fright{260}{14}{Ink}{29/34}
+\Frect{273}{13}{49}{8}{Mist}
+\Frect{273}{13}{38.912}{8}{Rust}
+\Fright{356}{14}{Ink}{27/34}
+\Frect{370}{13}{49}{8}{Mist}
+\Frect{370}{13}{41.794}{8}{Slate}
+\Fright{453}{14}{Ink}{29/34}
+\Fline{0}{4}{454}{0}{Mist}{0.5}
 \EndCanvas
-\FigureNote{3}{Logarithmic scales. Squares and clay dots denote the first and second measures in each heading. The last panel shows the first chat body. Including concurrent processes raises Hermes' loop peak from 138 to 501\,MiB. OpenClaw reaches 1,705\,MiB.}
+\FigureNote{3}{Verifier pass fractions by experiment. Bar lengths encode the fraction of assignments accepted, including interrupted runs that left valid artifacts. A dash marks an unscheduled arm. The 34-task DeepSeek comparison also includes three other harnesses (Table 10). The two OpenAI TB2 rows share task identities.}
 
-\Table{4}{Installed disk paths in MiB, process launch and one-turn timings in ms, and median peak resident set sizes (RSS) in MiB. First measures launch to the first primary POST. Loop memory covers five shell steps.}{lrrrrrrrr}
-Harness & Package & Total & Boot & Boot RSS & First & Ping & Loop RSS & Tree\\
+\subsection{A reversal on Moonshot}
+The Fireworks route \texttt{kimi-k3p1-pro-ultrafast} ran 48 interleaved assignments. Cook and Pi each earned 14/16 (87.5\%), with one unique pass each ($p=1$). Freehand earned 12/16 and had two SSL failures. Cook led Freehand three discordances to one overall ($p=0.625$). On 14 connected pairs both passed 12/14, trading one pass each ($p=1$).
+
+\Table{6}{Kimi comparisons. Each entry uses the stated common set. Changes and strict lower counts refer to Cook. Probabilities are two-sided Wilcoxon normal approximations.}{llrrrrr}
+Comparator & Measure & Cook & Other & Change & Lower & $p_{\rm N}$\\
 \midrule
-Cook & 3.02 & 3.02 & 3.98 & 3.24 & 9.57 & 16.82 & 3.32 & 7.61\\
-Freehand & 1.008 & 22.97 & 61.35 & 19.50 & 70.83 & 84.51 & 25.34 & 30.17\\
-Pi & 204.02 & 440.42 & 664.55 & 148.33 & 697.14 & 725.88 & 174.97 & 179.07\\
-Hermes & 1219.48 & 3328.36 & 748.59 & 36.75 & 9869.50 & 10716.89 & 137.70 & 500.91\\
-OpenCode & 411.75 & 648.18 & 398.32 & 129.31 & 1613.46 & 1724.83 & 638.34 & 644.60\\
-OpenClaw & 730.40 & 973.23 & 69.81 & 54.68 & 8782.68 & 9215.48 & 1464.53 & 1705.33\\
+Freehand & Seconds & 619.4 & 491.2 & $+26.1\%$ & 11/14 & 0.1166\\
+ & Input & 2,745,107 & 1,328,272 & $+106.7\%$ & 9/14 & 0.2859\\
+ & Uncached & 297,286 & 253,945 & $+17.1\%$ & 10/14 & 0.3464\\
+ & Output & 87,482 & 90,550 & $-3.4\%$ & 11/14 & 0.0687\\
+ & Calls & 144 & 116 & $+24.1\%$ & 8/14 & 0.5761\\
+\midrule
+Pi & Seconds & 689.5 & 617.4 & $+11.7\%$ & 11/16 & 0.4229\\
+ & Input & 2,846,250 & 2,778,058 & $+2.5\%$ & 13/16 & 0.0140\\
+ & Uncached & 321,397 & 315,133 & $+2.0\%$ & 10/16 & 0.3133\\
+ & Output & 103,418 & 111,041 & $-6.9\%$ & 11/16 & 0.3133\\
+ & Calls & 161 & 197 & $-18.3\%$ & 13/16 & 0.0171\\
 \bottomrule
 \EndTable
 
-\microhead{A cold process with a warm installation}
-Boot is the median of five version checks or Freehand imports. Pings and loops use three runs each. We used Node directly, enabled OpenCode tool calling and kept Hermes' initialized package manager in \texttt{/root/.hermes}. Package measures the application path. Totals include selected runtime and cache trees. Base files and symbolic links limit comparisons to these layouts.
-
-\microhead{Counting concurrent work}
-The tree estimate takes the larger of GNU time's single-process maximum and the peak sum of container RSS sampled via \texttt{/proc} every 15\,ms, excluding PID 1, the sampler and its parent. It includes wrappers, may miss brief peaks and can count shared pages twice.
+\noindent Cook used fewer input tokens than Pi on 13 tasks yet more in total. A scheduler serving this exact batch would provision for the sum. A user drawing a task uniformly from the panel would more often see the opposite ordering.
 \EndPage
 
-\StartPage{8}{Requests and tool execution}
-\section{7\quad From the first request to the fifth shell command}
-The first request captures policy, tool schemas and serialization. Freehand offers one tool but sends a larger body than Cook's two-tool configuration. A long schema can carry much of the policy. Conversely, an entry such as \texttt{tool\_search} can expose further operations only after the model requests them.
+% Figure 4 uses first differences of the Freehand harness.log cumulative counters.
+% Caffe turns 15--22: 26719, 28265, 30850, 31118, 0, 11857, 12773, 13839.
+% Doom turn 35 = 1,297,820 minus 1,234,912. Turn 36 = 1,297,820 minus 1,297,820.
+\StartPage{9}{Transcript forensics}
+\section{8\quad What changed in the editable transcript?}
+Freehand exposes \texttt{transcript.json} as a writable conversation. Its authors~\cite{freehand} describe image insertion as an intended use and report more editing on longer tasks. Our audit asks a narrower question. How often did the mechanism actually shorten history in these containers?
 
-% Exact order of tool names from each first ping body.
-% Cook v0.3.0 | bash, view_image
-% Freehand 0.1.3 | bash
-% Pi | read, bash, edit, write
-% OpenCode | bash, edit, glob, grep, read, skill, task, todowrite, webfetch, write
-% OpenClaw | apply_patch, dispatch_action, edit, exec, github_read, github_search, ls, openclaw, process, progress_card, read, session_project, sessions_yield, tool_describe, tool_search, write
-% Hermes | browser_exec, delegate_task, execute_code, manage_connections, patch, read_file, search_files, skill_manage, skill_view, skills_list, terminal, vision_analyze, web_extract, web_search, write_file, tool_search, tool_describe, tool_call
-\Table{5}{First non-auxiliary ping body in bytes, system and developer characters, advertised tools, auxiliary ping POSTs, unique primary client ports across the loop, five-step wall time and incremental step time in ms. Probe versions are shown where identified.}{lrrrrrrr}
-Local configuration & Bytes & Chars & Tools & Aux & Ports & Loop & Step\\
-\midrule
-Cook 0.3.0 & 1,747 & 838 & 2 & 0 & 1 & 93.87 & 15.37\\
-Freehand 0.1.3 & 3,018 & 1,173 & 1 & 0 & 6 & 141.63 & 11.38\\
-Pi 0.73.1 & 5,624 & 2,371 & 4 & 0 & 1 & 839.59 & 15.30\\
-Hermes & 42,204 & 11,934 & 18 & 4 & 6 & 9737.88 & 153.81\\
-OpenCode 1.19.6 & 30,702 & 9,549 & 10 & 1 & 1 & 1886.75 & 39.90\\
-OpenClaw 2026.12.14 & 34,130 & 12,920 & 16 & 0 & 1 & 10719.41 & 295.42\\
-\bottomrule
-\EndTable
-\smallnote{The Hermes probe saved only the last version line, \emph{Up to date}. Harbor separately identifies version 1.0.6. The mock classifies tool-free title or summary messages heuristically. The auxiliary count excludes GETs. One port is consistent with HTTP keep-alive. Six indicate fresh connections on this endpoint.}
-
-\microhead{Action inventory}
-Pi offered read, bash, edit and write. OpenCode added glob, grep, skill, task, todowrite and webfetch to those four. OpenClaw exposed exec and process alongside file, session and GitHub tools. Hermes paired terminal with skills, delegation, vision and discovery. Advertised tools need never be called.
-
-\subsection{Subtract startup within each run}
-Let $T$ be process time and $F$ time to first request. For each mode take the median of the paired differences $T-F$ before subtracting the ping tail from the loop tail. The estimate is
-\equationline{4}{s=\frac{\mathrm{median}_{\mathrm{loop}}(T-F)-\mathrm{median}_{\mathrm{ping}}(T-F)}{5}.}
-Hermes illustrates why the order matters. Its median loop finished before its median ping. Subtracting those two numbers would yield a negative step cost. The two tail medians are 1,610.88 and 841.82\,ms, yielding 153.81\,ms per step. This estimate includes tool dispatch, extra requests and differing teardown work. Freehand has the smallest estimate. Cook finishes the complete five-step loop first.
-
-\microhead{A process tree can change the ranking}
-Hermes' loop process used less peak RSS than Pi's, while its tree used 2.8 times as much. The \texttt{default\_plugins}, gateway and package-manager workers can overlap. On a ping the Hermes process and tree measured 160.23 and 572.75\,MiB. The corresponding OpenClaw figures were 875.43 and 1,070.59\,MiB. OpenClaw's short version command reveals little about time to first request.
-
-\microhead{An earlier local probe}
-A four-tool, 191-word Cook predecessor in \texttt{bench\_local.py} took 30.2\,ms and 4.33\,MiB for ten shell steps against warm Freehand's 139.8\,ms and 35.5\,MiB. Four 200\,ms commands with simulated streaming took 412.9 versus 1,076.5\,ms. A five-step continuation after 150 seeded turns took 37.0 versus 117.1\,ms. Ten control operations took 18.8 versus 140.7\,ms with in-process versus subprocess dispatch. These warm paths and process-only peaks belong to the earlier probe.
-\EndPage
-
-\StartPage{9}{Reasoning and feedback}
-\section{8\quad How much work can feedback still reach?}
-A warning can only affect work that has yet to happen. A token saved early can also disappear from many later requests. Figure 4 pairs these observations with a check of what the Hermes execution clock includes.
-
-\Canvas{175}
-\Fleft{0}{161}{Pine}{\plotbold A\quad Cook\quad / \quad Intervention timing}
-\Fleft{250}{161}{Pine}{\plotbold B\quad Hermes\quad / \quad Startup and cache}
-\Fline{232}{4}{0}{168}{Mist}{0.7}
-\Fleft{1}{133}{Ink}{Time left after a warning}
-\Fright{216}{133}{Rust}{\plotbold 3.81\%}
-\Frect{1}{118}{215}{7}{Mist}
-\Frect{1}{118}{8.191}{7}{Clay}
-\Fleft{1}{87}{Ink}{Median share in peak reasoning call}
-\Fright{216}{87}{Rust}{\plotbold 76.1\%}
-\Frect{1}{72}{215}{7}{Mist}
-\Frect{1}{72}{163.615}{7}{Lake}
-\Fleft{1}{41}{Ink}{Reasoning share of output saved}
-\Fright{216}{41}{Rust}{\plotbold 97.5\%}
-\Frect{1}{26}{215}{7}{Mist}
-\Frect{1}{26}{209.625}{7}{Lake}
-\Fleft{1}{5}{Slate}{Each bar spans 0 to 100\% of its own denominator.}
-\Fleft{250}{133}{Ink}{Time before first user message}
-\Fright{453}{133}{Rust}{\plotbold 88.8\%}
-\Frect{250}{118}{203}{7}{Mist}
-\Frect{250}{118}{180.264}{7}{Clay}
-\Fleft{250}{101}{Slate}{2,512 of 2,829 excess agent seconds}
-\Fleft{250}{72}{Ink}{Misses below one local prefix}
-\Fright{453}{72}{Pine}{\plotbold 12 / 15}
-\Frect{250}{50}{10}{12}{Lake}
-\Frect{263.7}{50}{10}{12}{Lake}
-\Frect{277.4}{50}{10}{12}{Lake}
-\Frect{291.1}{50}{10}{12}{Lake}
-\Frect{304.8}{50}{10}{12}{Lake}
-\Frect{318.5}{50}{10}{12}{Lake}
-\Frect{332.2}{50}{10}{12}{Lake}
-\Frect{345.9}{50}{10}{12}{Lake}
-\Frect{359.6}{50}{10}{12}{Lake}
-\Frect{373.3}{50}{10}{12}{Lake}
-\Frect{387}{50}{10}{12}{Lake}
-\Frect{400.7}{50}{10}{12}{Lake}
-\Frect{414.4}{50}{10}{12}{Mist}
-\Frect{428.1}{50}{10}{12}{Mist}
-\Frect{441.8}{50}{10}{12}{Mist}
-\Fleft{250}{31}{Slate}{One block per metered TB2 trial}
-\Fleft{250}{5}{Slate}{31 timed pairs above, 15 sessions below}
+\Canvas{220}
+\Fleft{0}{205}{Pine}{\plotbold A\quad Freehand attempts}
+\Fleft{210}{205}{Pine}{\plotbold B\quad Cached tokens per request}
+\Fleft{0}{188}{Slate}{188 trials across three model families}
+\Fleft{210}{188}{Slate}{caffe-cifar-10}
+\Fright{454}{188}{Slate}{Freehand 0.1.3}
+\Frect{0}{163}{176.186}{11}{Slate}
+\Frect{176.186}{163}{4.867}{11}{Lake}
+\Frect{181.053}{163}{1.947}{11}{Clay}
+\Frect{0}{140}{7}{7}{Slate}
+\Fleft{14}{140}{Ink}{No recorded edit}
+\Fright{182}{140}{Ink}{\plotbold 181}
+\Frect{0}{119}{7}{7}{Lake}
+\Fleft{14}{119}{Ink}{Image insertion}
+\Fright{182}{119}{Ink}{\plotbold 5}
+\Frect{0}{98}{7}{7}{Clay}
+\Fleft{14}{98}{Ink}{History reduction}
+\Fright{182}{98}{Ink}{\plotbold 2}
+\Fline{197}{69}{0}{112}{Mist}{0.5}
+\Fleft{0}{72}{Pine}{\plotbold 14 edits on seven tasks}
+\Fright{230}{82}{Slate}{0}
+\Fline{237}{85}{213}{0}{Mist}{0.5}
+\Fright{230}{105.8}{Slate}{10k}
+\Fline{237}{108.8}{213}{0}{Mist}{0.5}
+\Fright{230}{129.6}{Slate}{20k}
+\Fline{237}{132.6}{213}{0}{Mist}{0.5}
+\Fright{230}{153.4}{Slate}{30k}
+\Fline{237}{156.4}{213}{0}{Mist}{0.5}
+\Fdot{240}{148.591}{Rust}
+\Fmid{240}{70}{Ink}{15}
+\Fline{240}{148.591}{29}{3.679}{Rust}{1.35}
+\Fdot{269}{152.271}{Rust}
+\Fmid{269}{70}{Ink}{16}
+\Fline{269}{152.271}{29}{6.152}{Rust}{1.35}
+\Fdot{298}{158.423}{Rust}
+\Fmid{298}{70}{Ink}{17}
+\Fline{298}{158.423}{29}{0.638}{Rust}{1.35}
+\Fdot{327}{159.061}{Rust}
+\Fmid{327}{70}{Ink}{18}
+\Fmid{327}{170}{Rust}{\plotbold 31,118}
+\Fline{327}{159.061}{29}{-74.061}{Rust}{1.35}
+\Fdot{356}{85}{Rust}
+\Fmid{356}{70}{Ink}{19}
+\Fmid{356}{99}{Rust}{\plotbold 0}
+\Fline{356}{85}{29}{28.22}{Rust}{1.35}
+\Fdot{385}{113.22}{Rust}
+\Fmid{385}{70}{Ink}{20}
+\Fline{385}{113.22}{29}{2.18}{Rust}{1.35}
+\Fdot{414}{115.4}{Rust}
+\Fmid{414}{70}{Ink}{21}
+\Fline{414}{115.4}{29}{2.537}{Rust}{1.35}
+\Fdot{443}{117.937}{Rust}
+\Fmid{443}{70}{Ink}{22}
+\Fline{0}{58}{454}{0}{Mist}{0.5}
+\Fleft{0}{39}{Pine}{\plotbold Cook append rule}
+\Fleft{0}{16}{Slate}{Schematic}
+\Frect{114}{33}{172}{15}{Pine}
+\Fmid{200}{37}{Paper}{Previous input}
+\Frect{114}{10}{172}{15}{Pine}
+\Fmid{200}{14}{Paper}{Previous input}
+\Frect{288}{10}{99}{15}{Lake}
+\Fmid{337}{14}{Paper}{Excerpt + path}
+\Fright{454}{38}{Slate}{Before}
+\Fright{454}{15}{Slate}{After}
 \EndCanvas
-\FigureNote{4}{Panel A measures three distinct fractions of time, reasoning and savings. Panel B compares startup with the paired time gap and counts sessions with fewer misses than a local estimate of one static prefix. Sections 9 and 10 give the denominators.}
+\FigureNote{4}{A counts attempts by observed edit purpose. B reconstructs Freehand's cached input for each call on \texttt{caffe-cifar-10} by differencing successive cumulative counters in \texttt{harness.log}. The horizontal axis gives the turn number. The lower strip illustrates Cook's append rule. Cook recorded a session total, so the strip represents prefix eligibility only.}
 
-\subsection{A bound on the late warning}
-Cook shows a meter after a tool batch once it reaches step four, 30 seconds or 70\% of context. A separate directive asks the model to finish and verify at most 106 seconds before the TB2 deadline or 90 on CRUST. A long call can consume much of that interval before the next tool result.
+\microhead{An edit count mixes two operations}
+Across 188 Freehand trials, seven (3.72\%) recorded 14 edits, all on the full OpenAI TB2 run. No edits were recorded on either smaller OpenAI panel, the Kimi run or the three DeepSeek panels. We count scheduled trials, including attempts that never reached a model. Failure to start limits the opportunity to edit.
 
-Let $D_i$ be inner-turn duration, $t_i$ the floored elapsed seconds printed at the first directive, $A_i$ agent execution time and $H$ the warned tasks. Holding the preceding trajectory and outside-turn work fixed, even deleting all subsequent work could save at most
-\equationline{5}{\frac{\sum_{i\in H}(D_i-t_i)}{\sum_i A_i}
- =\frac{128.361}{3{,}366.51}\simeq 3.81\%.}
-Only five runs received the directive. Three passed. The genetic network run issued one more tool batch after the warning arrived with 51 seconds left. GPT-2 issued nine and left 8,130 bytes against a strict limit below 5,000. Timing alone cannot explain the genetic network failure. All six graders reported missing paths. A directory created in the workspace did not transfer to the grader. A PID test opens a file before calling its initializer, making test order a possible factor.
+Five tasks account for 12/14 edits (85.7\%). Python code supplied base64 \texttt{input\_image} blocks on \texttt{chess-best-move}, \texttt{code-from-image}, \texttt{install-windows-3.11}, \texttt{sam-cell-seg} and \texttt{video-processing}. On the first two, the model appended content to \texttt{items[0]}, changing the first input item. An earlier shared instruction prefix could still match. Freehand's shell provided vision without a dedicated image tool. On video processing, Freehand passed and Cook failed.
 
-\subsection{Reasoning concentrates in one response}
-Local tokenization of the reasoning field in 434 responses gives 514,109 tokens versus 514,122 reported. Counts agree on 32 tasks and differ by one and twelve on the others. Within each task we divide the largest response's reasoning by the task total. The median is 76.1\%. All four largest absolute peaks preceded successful outcomes. On \texttt{ltre} the peak was 43,671 tokens followed by 50,701 characters of arguments. Two other peaks preceded just 340 and 271 characters. Argument length alone would miss them.
+\microhead{Two reductions in history}
+Only 2/188 trials (1.06\%) pruned context. On Caffe, cached input fell from 31,118 of 33,205 tokens on turn 18 to zero of 12,194 on turn 19. The displayed incremental cost rose from \$0.07 to \$0.14. Cache reads resumed on turn 20. On \texttt{make-doom-for-mips}, context fell from 64,010 to 15,413 tokens between turns 35 and 36. The cached count fell from 62,908 to zero and the new turn added \$0.16. Both harnesses passed Caffe and failed Doom. On Caffe, Cook recorded 21 calls and 546,245 input tokens against 36 and 708,568 for Freehand. On Doom the corresponding totals were 39 and 1,905,966 against 59 and 2,071,488.
+
+\microhead{What zero reads mean}
+Both requests lost all observed cache reads immediately after pruning. The logs cannot show whether a server physically discarded the old keys or whether the new prefix simply missed. A shorter history could still repay this cost over later calls. Establishing that would require a matched continuation without the edit.
 \EndPage
 
-\StartPage{10}{Caching and token prices}
-\section{9\quad Reasoning, replay and the price of a pass}
-A replay with two Cook prompts used the same executable (\texttt{64b7ec7} and \texttt{ba5bfce} adapters). The earlier four-bullet prompt had 118 words. The release's three bullets had 120. Both requested batched writes. The new version made terseness explicit and emphasized checking the final deliverable. Across 34 assignments, total calls rose from 430 to 434 and output fell by 101,781 tokens.
+% Count of allowance markers in the seven active sessions: 5+3+7+3+3+4+1 = 26.
+\StartPage{10}{Single-factor experiment}
+\section{9\quad Limiting new output before it enters the history}
+To isolate the spooler, we interleaved Cook v0.3.0 with \texttt{v0.4-spool-only} on all 18 CRUST tasks via DeepSeek Direct, for 36 trials. The builds share the prompt, feedback schedule and deadlines. Only the second uses Equation (3). Assignment to a build is controlled. Whether a particular run produces enough output to trigger the mechanism depends on its actions.
 
-\Table{6}{Prompt replay with an identical binary. Visible output is the remainder after subtracting reasoning once. The final row removes the two contradictory tests from both runs as a sensitivity check.}{lrrrr}
-Prompt and sample & Passes & Reasoning & Visible & Output\\
+\Table{7}{Carry-forward allowance experiment. Off and on identify builds. Active and inactive partition the pairs according to observed use in the on arm. The 26 recorded spools occurred on seven tasks. Read share is token-weighted.}{llrrrrrrr}
+Pairs & Build & Pass & Agent s & Input & Uncached & Output & Reasoning & Hit\\
 \midrule
-Earlier (v2) & 28/34 & 613,352 & 237,517 & 850,869\\
-Release (v3) & 29/34 & 514,122 & 234,966 & 749,088\\
-Change & $+1$ & $-99{,}230$ & $-2{,}551$ & $-101{,}781$\\
-Change without faulty tests & $+1$ & $-60{,}686$ & $+1{,}687$ & $-58{,}999$\\
+All & Off & 15/18 & 1,835.7 & 9,647,045 & 444,869 & 482,291 & 312,946 & 95.39\%\\
+ & On & 15/18 & 1,750.5 & 10,108,005 & 474,341 & 455,823 & 290,881 & 95.31\%\\
+\midrule
+Active & Off & 4/7 & 1,222.9 & 7,500,761 & 309,209 & 317,959 & 214,152 & 95.88\%\\
+ & On & 4/7 & 1,137.2 & 7,595,404 & 296,972 & 297,952 & 200,028 & 96.09\%\\
+\midrule
+Inactive & Off & 11/11 & 612.9 & 2,146,284 & 135,660 & 164,332 & 98,794 & 93.68\%\\
+ & On & 11/11 & 613.3 & 2,512,601 & 177,369 & 157,871 & 90,853 & 92.94\%\\
 \bottomrule
 \EndTable
 
-\noindent Hidden reasoning accounts for 97.5\% of the net output reduction. Output grew on 12 tasks. Cook gained WAL recovery and model extraction but lost GPT-2 and the genetic network. The third gain, \texttt{ltre}, followed a missing v2 grade after a verifier timeout. Both prompts achieved 28/33 on observed grade pairs. TB2 median agent time fell from 48.40 to 41.34 seconds. The CRUST median fell from 97.14 to 77.91. Mean TB2 outer time nonetheless rose from 134.38 to 136.33 seconds. Neither the net gain nor the smaller output identifies the effect of one instruction.
+\subsection{The effect of enabling the policy}
+The accepted set was identical (exact McNemar $p=1$). With spooling enabled, total time fell 4.6\% and output fell 5.5\%. Input rose 4.8\% and uncached input rose 6.6\%. The on arm made 262 calls against 230. In this experiment a smaller amount of generated text coexisted with greater input exposure.
 
-\subsection{Replay exposure}
-Let $r_{ij}$ count local reasoning tokens in call $j$ of $n_i$ for task $i$. Retaining all active reasoning gives the following potential appearances in later requests.
-\equationline{6}{R=\sum_i\sum_{j=1}^{n_i}r_{ij}(n_i-j)=6{,}273{,}043,\qquad
- R\big/\sum_{ij}r_{ij}\simeq 12.2.}
-The largest reasoning block per task contributes 69.9\% of $R$. This counterfactual ignores trims, provider-side reuse and billing. The release meter preceded only 15 of 34 peaks. Moving it to the first tool result would precede 33 on fixed traces and reduce the share of reasoning spent before feedback from 33.9\% to 2.3\%. Yet 18 of the 19 tasks peaking before the original meter passed. The potential saving and the risk concern many of the same tasks.
-
-\subsection{A price boundary against Pi}
-On 33 complete pairs Cook used 63,155 fewer output tokens. On 28 joint passes it used 16,092 more, even though the geometric ratio in Table 3 is below one. Normalize the price of uncached input to one and let $a$ and $b$ be relative cache-read and output prices. For these joint successes the total Cook cost less Pi cost, in uncached-token equivalents, is
-\equationline{7}{\Delta C=-36{,}785+3{,}623{,}552a+16{,}092b.}
-With free reads the sign changes at $b=2.29$ after rounding. Even at zero output price, a read price above 1.02\% of uncached input makes Cook costlier on this subset. A claim of savings must specify both the price vector and the population.
-\EndPage
-
-\StartPage{11}{Startup and missing observations}
-\section{10\quad What aggregate counters conceal}
-\subsection{Startup inside the execution clock}
-A low setup time need not indicate little work before inference. Cook probes the environment during setup and transfers its binary during execution. On 31 Hermes attempts with usable message timestamps, the time from execution start to the first logged user message totals 2,512.21 seconds. The aggregate agent-time difference from Cook on those same tasks is 2,829.39 seconds. That interval amounts to 88.8\% of that difference and 46.9\% of Hermes' own 5,361.37 seconds.
-
-Among 13 joint TB2 passes with complete timestamps, the Hermes median falls from 154.82 to 36.74 seconds after subtracting each run's pre-message interval. Cook's unadjusted median is 30.36 seconds. This asymmetric calculation locates a cost. Subtracting this client-side delay cannot identify model throughput.
-
-\subsection{When a large prefix produces few misses}
-On those same 13 tasks, the ratio of median prompt tokens for Hermes to Cook is 7.68, while the ratio of median uncached tokens is 2.03. A static estimate sums the system text and compact tool array in each capture. The TB2 medians are 41,852 bytes for Hermes and 1,549 for Cook. These exclude request wrappers and differ from the full ping bodies in Table 5.
-
-For 12 of 15 metered Hermes TB2 sessions, all uncached input over the entire session was smaller than one locally tokenized static prefix. This is consistent with reuse across requests outside the measured session. It does not establish the scope of a global cache. Local tokenization, serialization and counter semantics could also explain part of the difference. A discriminating experiment would randomize fresh versus primed prefixes with the same task text and record first-call hit and miss counters.
-
-\Table{7}{All recorded usage, including partial counters. Known means positive recorded output. Complete is the stricter adapter flag used for token pairs. Read share divides summed cache reads by summed prompt tokens on measured runs. Mini covers TB2 only.}{lrrrrrr}
-Harness & Known & Complete & Uncached & Cache reads & Read share & Output\\
+\Table{8}{Paired signed ranks for the policy change. Each cell gives the count lower with the policy enabled and the exact two-sided probability. Only the first row retains the full assigned population.}{lrrrrr}
+Pairs & Agent time & Input & Uncached & Output & Calls\\
 \midrule
-Cook & 34 & 34 & 607,985 & 14,889,216 & 96.1\% & 749,088\\
-Pi & 34 & 33 & 700,172 & 13,414,016 & 95.0\% & 804,544\\
-Hermes & 31 & 31 & 710,487 & 11,587,200 & 94.2\% & 570,185\\
-Freehand & 32 & 31 & 624,139 & 15,454,848 & 96.1\% & 793,623\\
-OpenClaw & 33 & 33 & 565,940 & 13,108,224 & 95.9\% & 666,683\\
-OpenCode & 33 & 29 & 563,701 & 11,714,816 & 95.4\% & 580,009\\
-Mini-SWE-Agent & 15 & 13 & 314,143 & 14,620,800 & 97.9\% & 451,556\\
+All 18 & 9 / 0.8650 & 5 / 0.0814 & 7 / 1.0000 & 12 / 0.3465 & 4 / 0.1025\\
+Active 7 & 4 / 0.6875 & 3 / 0.5781 & 3 / 0.8125 & 5 / 0.4688 & 2 / 0.3750\\
+Inactive 11 & 5 / 0.8311 & 2 / 0.1475 & 4 / 0.8311 & 7 / 0.5771 & 2 / 0.2461\\
 \bottomrule
 \EndTable
 
-\microhead{Accounting rule}
-Cook and Freehand completion totals include reasoning. OpenCode reports disjoint components. For example, on \texttt{cancel-async-tasks}, OpenCode's 5,441 visible and 15,251 reasoning tokens sum to 20,692. Cook's 9,703 already include 6,928 reasoning tokens. An interrupted request may leave no usage record. Comparisons of incomplete totals can reward missing telemetry.
-\microhead{Predicting a missing arm}
-Before inspecting OpenClaw CRUST rewards, we recorded the other five arms' majority vote. It predicted 17/18 outcomes versus 14/18 for always accepting. All three predicted failure signatures appeared. The surprise was \texttt{ltre}, which reached an unimplemented function. Six result files already existed. This checks a new harness on familiar tasks.
+\microhead{Where the totals move}
+On the seven active tasks, elapsed time fell 7.0\%, uncached input 4.0\% and output 6.3\%. Read share rose from 95.88\% to 96.09\%. The 11 inactive pairs differed by only 0.4 seconds in aggregate, yet uncached input rose from 135,660 to 177,369. That increase outweighs the saving on active tasks. Similar elapsed times do not establish invariant behavior.
 
+\microhead{Sensitivity within the active group}
+On \texttt{ltre}, enabling the policy reduced uncached input from 125,134 to 97,957. On \texttt{remimu}, it increased from 31,191 to 51,855. Removing \texttt{ltre} alone would reverse the aggregate saving on the active tasks. The seven-task split selects on behavior after assignment and gives a fragile estimate of the effect on future verbose tasks.
+
+\microhead{Exposure on OpenAI}
+The mechanism fired 51 times on 22/89 full TB2 tasks, seven times on 3/16 smaller TB2 tasks and 59 times on 17/18 CRUST tasks. These are counts of recorded excerpts. They do not measure how often the model needed a missing line or the benefit of any single intervention.
 \EndPage
 
-\StartPage{12}{A release decision}
-\section{11\quad A candidate that missed its release rule}
-The internally preregistered promotion rule, as reported by the project, required at least 29 verifier passes on the locked panel. The archive contains no external registration. We treat the threshold as a release rule. The confirmation reused tasks that informed development. A separate factorial experiment would be needed to assign effects to the components.
+\StartPage{11}{Release decision}
+\section{10\quad Why the four-change candidate failed}
+Before testing the allowance alone, we evaluated a bundle, \texttt{v0.4.0-rc1}, against the locked DeepSeek panel. The project's promotion rule required at least 29 verifier passes on the 34 tasks. The candidate earned 27. It failed the rule even though its total elapsed time, uncached input and output all fell. Only spooling advanced to v0.4.0.
 
-\Canvas{200}
-\Fleft{0}{185}{Pine}{\plotbold A\quad Release vs. candidate\quad / \quad Accepted}
-\Fleft{251}{185}{Pine}{\plotbold B\quad Earlier R2 study\quad / \quad Mean seconds}
-\Fline{234}{2}{0}{192}{Mist}{0.7}
-\Fleft{0}{144}{Ink}{CRUST}
-\Frect{60}{148}{94}{6}{Mist}
-\Frect{60}{148}{78.333}{6}{Pine}
-\Frect{60}{139}{94}{6}{Mist}
-\Frect{60}{139}{78.333}{6}{Clay}
-\Fright{224}{144}{Ink}{15/18 $\to$ 15/18}
-\Fleft{0}{110}{Ink}{TB2 hard}
-\Frect{60}{114}{94}{6}{Mist}
-\Frect{60}{114}{70.5}{6}{Pine}
-\Frect{60}{105}{94}{6}{Mist}
-\Frect{60}{105}{82.25}{6}{Clay}
-\Fright{224}{110}{Ink}{6/8 $\to$ 7/8}
-\Fleft{0}{76}{Ink}{TB2 medium}
-\Frect{60}{80}{94}{6}{Mist}
-\Frect{60}{80}{94}{6}{Pine}
-\Frect{60}{71}{94}{6}{Mist}
-\Frect{60}{71}{58.75}{6}{Clay}
-\Fright{224}{76}{Ink}{8/8 $\to$ 5/8}
-\Frect{0}{4}{225}{50}{Sand}
-\Fleft{6}{40}{Pine}{CRUST change at 15/18}
-\Fleft{6}{25}{Slate}{Agent time}
-\Fleft{6}{10}{Rust}{$-12.5$\%}
-\Fleft{84}{25}{Slate}{Output}
-\Fleft{84}{10}{Rust}{$-14.9$\%}
-\Fleft{150}{25}{Slate}{Reasoning}
-\Fleft{150}{10}{Rust}{$-18.4$\%}
-\Frect{60}{165}{9}{5}{Pine}
-\Fleft{73}{164}{Slate}{v0.3.0}
-\Frect{122}{165}{9}{5}{Clay}
-\Fleft{135}{164}{Slate}{v0.4.0-rc1}
-\Fleft{251}{161}{Pine}{DeepSeek}
-\Fright{453}{161}{Slate}{Passes}
-\Fleft{251}{143}{Ink}{Baseline}
-\Frect{297}{143}{57.154}{6}{Mist}
-\Fright{410}{143}{Ink}{17.01}
-\Fright{453}{143}{Slate}{12/12}
-\Fleft{251}{126}{Ink}{Default}
-\Frect{297}{126}{57.859}{6}{Pine}
-\Fright{410}{126}{Ink}{17.22}
-\Fright{453}{126}{Slate}{11/12}
-\Fleft{251}{109}{Ink}{Minimal}
-\Frect{297}{109}{51.341}{6}{Clay}
-\Fright{410}{109}{Ink}{15.28}
-\Fright{453}{109}{Slate}{12/12}
-\Fleft{251}{77}{Pine}{Grok 4.7}
-\Fright{453}{77}{Slate}{Passes}
-\Fleft{251}{59}{Ink}{Baseline}
-\Frect{297}{59}{83.563}{6}{Mist}
-\Fright{410}{59}{Ink}{24.87}
-\Fright{453}{59}{Slate}{12/12}
-\Fleft{251}{42}{Ink}{Default}
-\Frect{297}{42}{70.829}{6}{Pine}
-\Fright{410}{42}{Ink}{21.08}
-\Fright{453}{42}{Slate}{12/12}
-\Fleft{251}{25}{Ink}{Minimal}
-\Frect{297}{25}{69.35}{6}{Clay}
-\Fright{410}{25}{Ink}{20.64}
-\Fright{453}{25}{Slate}{12/12}
+\subsection{What was bundled}
+The candidate moved resource feedback to the first tool batch and repeated it after each batch. It removed a late directive to finish and verify. It relaxed a requirement to use a single compound write. Finally, it added the carry-forward output allowance. The adapter also changed the time reserved before the outer deadline. Inner limits increased from 425 to 440 seconds on TB2 and from 335 to 350 on CRUST. This additional difference further limits attribution.
+
+\Table{9}{Candidate versus the v0.3.0 baseline. These baseline attempts belong to the six-harness study. The independent off arm of Table 7 has different trajectories. Output includes reasoning.}{llrrrrrrr}
+Set & Build & Pass & Agent s & Median s & Uncached & Output & Reasoning & Spools\\
+\midrule
+TB2 & Base & 14/16 & 1,513.6 & 41.34 & 179,924 & 261,428 & 197,606 & 0\\
+ & RC & 12/16 & 1,586.3 & 71.88 & 176,563 & 238,249 & 187,580 & 1\\
+\midrule
+CRUST & Base & 15/18 & 1,852.9 & 77.91 & 428,061 & 487,660 & 316,516 & 0\\
+ & RC & 15/18 & 1,621.4 & 73.47 & 421,870 & 415,005 & 258,254 & 15\\
+\midrule
+Both & Base & 29/34 & 3,366.5 & 68.97 & 607,985 & 749,088 & 514,122 & 0\\
+ & RC & 27/34 & 3,207.7 & 72.93 & 598,433 & 653,254 & 445,834 & 16\\
+\bottomrule
+\EndTable
+
+\microhead{Discordant terminal tasks}
+The candidate gained \texttt{configure-git-webserver} on the hard half of TB2. It lost \texttt{db-wal-recovery}, \texttt{extract-elf} and \texttt{nginx-request-logging} on the medium half. None of the four used the new spooler. The only TB2 spool occurred on \texttt{write-compressor}, which both builds passed. These observations motivate separating the changes. They do not identify which instruction, deadline or stochastic choice produced a regression.
+
+\microhead{The apparent gain in translation}
+The same 15 CRUST tasks passed with both builds. Total agent time fell 12.5\% and output fell 14.9\% (exact signed-rank $p=0.1964$ and $0.1674$). On the combined panel the corresponding probabilities were 0.6243 and 0.3880. The paired acceptance comparison gave $p=0.625$ for one gain and three losses. A release rule can reject an observed count even when there is little evidence of a population difference.
+
+\microhead{One job changes the time comparison}
+Both builds passed \texttt{model-extraction-relu-logits}. Its agent time fell from 323.79 to 98.53 seconds. This reduction exceeds the net saving on the full panel. Removing the task leaves 3,042.72 baseline seconds and 3,109.19 candidate seconds. The median task also took longer under the candidate. A queue with fewer model-extraction jobs might see little of the observed saving.
+
+\microhead{What was learned}
+The bundle changed the timing and content of feedback together. Only Table 7 holds those choices fixed while varying the allowance. Neither experiment tests how the Responses transport itself affects reward. The v0.4.0 OpenAI results compare complete systems.
+\EndPage
+
+\StartPage{12}{Six harnesses on DeepSeek}
+\section{11\quad Process health and artifact correctness}
+The DeepSeek comparison covers Cook v0.3.0, Pi, Hermes~\cite{hermes}, Freehand, OpenClaw~\cite{claw} and OpenCode~\cite{opencode}. Mini-SWE-Agent~\cite{mini} ran only on the terminal subset. These 220 assignments include the baseline for Table 9. Cook, Pi and Hermes each earned 29/34 (85.3\%). Cook's median setup was 0.28 seconds against 20.93 for Pi and 274.70 for Hermes.
+
+\Table{10}{Verifier reward by suite, timeouts including setup, median phase seconds, and complete usage records. Unique gives Cook-only/other-only passes and $p$ is exact two-sided McNemar against Cook on the scheduled set. Mini uses TB2 alone.}{lrrrrrrrrr}
+Arm & TB2 & CRUST & Pass & TO & Setup & Agent & Complete & Unique & $p$\\
+\midrule
+Cook & 14/16 & 15/18 & 29/34 & 0 & 0.28 & 68.97 & 34 & -- & --\\
+Pi & 14/16 & 15/18 & 29/34 & 1 & 20.93 & 81.39 & 33 & 1/1 & 1\\
+Hermes & 14/16 & 15/18 & 29/34 & 3 & 274.70 & 161.95 & 31 & 1/1 & 1\\
+Freehand & 12/16 & 15/18 & 27/34 & 1 & 0.46 & 70.06 & 31 & 3/1 & 0.625\\
+OpenClaw & 13/16 & 14/18 & 27/34 & 1 & 51.97 & 116.28 & 33 & 3/1 & 0.625\\
+OpenCode & 11/16 & 14/18 & 25/34 & 4 & 110.20 & 119.19 & 29 & 4/0 & 0.125\\
+Mini & 11/16 & -- & 11/16 & 3 & 51.34 & 72.27 & 13 & 3/0 & 0.250\\
+\bottomrule
+\EndTable
+
+\microhead{Connection and coverage}
+Cook led Freehand by two on the full panel. Both earned 12/14 on connected TB2 tasks and 27/32 across both suites. Requiring complete usage drops \texttt{remimu}, where Freehand timed out with a valid solution. On these 31/34 complete pairs, both scored 26/31. On both the 32- and 31-task comparisons each arm has one unique pass ($p=1$).
+
+\Table{11}{Cook versus Freehand on the 31 complete pairs. Lower counts exclude ties. Exact two-sided signed ranks use absolute differences in the original units.}{lrrrr}
+Measure & Cook & Freehand & Lower & $p_{\rm E}$\\
+\midrule
+Agent seconds & 3,063.77 & 3,736.19 & 22/31 & 0.0187\\
+Uncached input & 575,694 & 587,073 & 23/31 & 0.0664\\
+Output & 667,448 & 735,696 & 21/31 & 0.0903\\
+Calls & 402 & 433 & 19/31 & 0.2601\\
+\bottomrule
+\EndTable
+
+\microhead{When the process fails}
+Four of nine execution timeouts earned passes across the six arms. OpenCode's Bun client logged \texttt{EPIPE} on 28/34 tasks. Among those, 21 passes followed a recorded final stop and one followed a timeout. Three other passes had clean exits. Thus 3/34 describes clean successes, while the verifier accepted 25/34. The log cannot locate the broken write. An agent setup timeout left no grade on one OpenCode and one Mini assignment.
+
+\microhead{What the agents solved in common}
+All six full arms passed the same 23 tasks and missed the same four. Selecting the best observed artifact for each task would yield 30/34. Only \texttt{gpt2-codegolf} adds a pass to Cook's set. This upper bound for an oracle choosing among the saved artifacts says little about the benefit of generating another trajectory.
+
+\microhead{When the grader fails}
+The frozen \texttt{utf8} test cuts inside a two-byte character before calling the implementation. Two \texttt{holdem-odds} assertions demand different classifications of the same five spades. All six arms missed both. Correcting the fixtures would require regrading every arm.
+\EndPage
+
+\StartPage{13}{Deployment and transfer}
+\section{12\quad Three ways to lose a model turn}
+\subsection{Trust roots in the task image}
+Freehand's Python client used the environment's certificate configuration. In the full OpenAI run, certificate checks stopped 16/89 assignments (18.0\%). The smaller TB2 comparisons lost two Freehand connections each on OpenAI, DeepSeek and Kimi. Cook with bundled trust roots encountered none of these failures. A direct test of the mechanism would supply the same trusted root bundle to each client and repeat the failed image pairs with verification enabled. The current score gap includes the cost of shipping the clients as tested.
+
+\subsection{Runtime compatibility on CompileBench}
+All 15 CompileBench tasks~\cite{compile} ran with three arms in a 45-trial DeepSeek crossover. Cook v0.3.0 and Freehand each passed 15/15 ($p=1$). Pi passed 13/15 ($p=0.5$ against Cook). Its Node runtime exited with status 127 on both Alpine images, \texttt{coreutils-static-alpine} after 0.19 seconds and \texttt{coreutils-old-version-alpine} after 0.22 seconds. The failures are consistent with a glibc runtime in a musl image. All three harnesses passed 13/13 on the remaining tasks ($p=1$).
+
+\Table{12}{DeepSeek compilation. Rows for 15 tasks include Alpine. Rows for 13 omit both Alpine tasks. Two-sided Wilcoxon probabilities compare each client with Cook on the same set.}{llrrrrrr}
+Tasks & Arm & Seconds & $p_{\rm N}$ & Uncached & $p_{\rm N}$ & Output & $p_{\rm N}$\\
+\midrule
+15 & Cook & 1,943.5 & -- & 109,586 & -- & 68,342 & --\\
+ & Freehand & 1,705.7 & 0.5895 & 168,297 & 0.0332 & 77,138 & 0.4432\\
+\midrule
+13 & Cook & 1,551.1 & -- & 81,848 & -- & 49,458 & --\\
+ & Freehand & 1,278.7 & 0.5761 & 105,606 & 0.0692 & 56,515 & 0.6247\\
+ & Pi & 1,109.4 & 0.0211 & 125,770 & 0.1080 & 41,422 & 0.3636\\
+\bottomrule
+\EndTable
+
+\noindent Cook used 34.9\% less uncached input than Freehand across all 15 tasks. On the common 13 the reduction was 22.5\% against Freehand and 34.9\% against Pi. Pi was faster in aggregate on that set. Excluding the images changes both the population and the comparison.
+
+\subsection{Backoff under a shared quota}
+A separate TB2 probe on \texttt{zai-coding} with GLM-5.4 encountered HTTP 429 and exhausted a five-hour quota (code 1308). Freehand logged \texttt{model call failed after retrying for 0s} and passed 0/16. Pi passed 3/16. Cook used jittered exponential backoff and passed 5/16. Order and remaining quota can affect all arms. We exclude the probe from Table 1 and draw no conclusion about model accuracy or optimal retry intervals.
+
+A controlled replay would assign each client the same sequence of transient rejections followed by a successful response. A second replay would keep the quota exhausted. The useful measurements are time to recovery in the first case and time to stop in the second. A retry policy can improve one while worsening the other.
+
+\subsection{Repository repair}
+For the SWE-bench family~\cite{swe}, the project summary reports 8/22 for Cook and 7/22 for Pi on SWE-bench Pro~\cite{pro}, with 49.0\% less time and 57.9\% less output for Cook. The available summary lacks paired outcomes, usage coverage and route metadata for this comparison. We count these 44 assignments in the inventory and omit them from paired tests.
+\EndPage
+
+\StartPage{14}{Runtime footprint}
+\section{13\quad Measuring the whole process tree}
+A local probe on a single host separates client overhead from inference. Each harness ran in a clean \texttt{ubuntu:22.04} container against an HTTP/1.1 server on loopback with zero injected delay. The server returned a one-turn reply or requested five shell echoes and a final reply over a compatible stream or JSON response. All six clients completed the loop.
+
+\Canvas{190}
+\Fleft{0}{174}{Pine}{\plotbold Client}
+\Fleft{68}{174}{Pine}{\plotbold Disk (MiB)}
+\Fleft{201}{174}{Pine}{\plotbold Loop RSS (MiB)}
+\Fleft{337}{174}{Pine}{\plotbold Loop (ms)}
+\Fline{68}{23}{0}{137}{Mist}{0.5}
+\Fmid{68}{9}{Slate}{1}
+\Fline{95}{23}{0}{137}{Mist}{0.5}
+\Fmid{95}{9}{Slate}{10}
+\Fline{122}{23}{0}{137}{Mist}{0.5}
+\Fmid{122}{9}{Slate}{100}
+\Fline{149}{23}{0}{137}{Mist}{0.5}
+\Fmid{149}{9}{Slate}{1k}
+\Fline{176}{23}{0}{137}{Mist}{0.5}
+\Fmid{176}{9}{Slate}{10k}
+\Fline{201}{23}{0}{137}{Mist}{0.5}
+\Fmid{201}{9}{Slate}{1}
+\Fline{228}{23}{0}{137}{Mist}{0.5}
+\Fmid{228}{9}{Slate}{10}
+\Fline{255}{23}{0}{137}{Mist}{0.5}
+\Fmid{255}{9}{Slate}{100}
+\Fline{282}{23}{0}{137}{Mist}{0.5}
+\Fmid{282}{9}{Slate}{1k}
+\Fline{309}{23}{0}{137}{Mist}{0.5}
+\Fmid{309}{9}{Slate}{10k}
+\Fline{337}{23}{0}{137}{Mist}{0.5}
+\Fmid{337}{9}{Slate}{10}
+\Fline{364}{23}{0}{137}{Mist}{0.5}
+\Fmid{364}{9}{Slate}{100}
+\Fline{391}{23}{0}{137}{Mist}{0.5}
+\Fmid{391}{9}{Slate}{1k}
+\Fline{418}{23}{0}{137}{Mist}{0.5}
+\Fmid{418}{9}{Slate}{10k}
+\Fline{445}{23}{0}{137}{Mist}{0.5}
+\Fmid{445}{9}{Slate}{100k}
+\Fleft{0}{146}{Pine}{\plotbold Cook}
+\Fline{68}{149}{108}{0}{Mist}{0.4}
+\Fline{68}{149}{12.96}{0}{Lake}{1.3}
+\Fdot{80.96}{149}{Pine}
+\Fline{201}{149}{108}{0}{Mist}{0.4}
+\Fline{215.071}{152.5}{9.727}{-7}{Slate}{0.9}
+\Fsq{215.071}{152.5}{Slate}
+\Fdot{224.797}{145.5}{Rust}
+\Fline{337}{149}{108}{0}{Mist}{0.4}
+\Fline{337}{149}{26.258}{0}{Lake}{1.3}
+\Fdot{363.258}{149}{Pine}
+\Fleft{0}{123}{Ink}{Freehand}
+\Fline{68}{126}{108}{0}{Mist}{0.4}
+\Fline{68}{126}{36.751}{0}{Lake}{1.3}
+\Fdot{104.751}{126}{Pine}
+\Fline{201}{126}{108}{0}{Mist}{0.4}
+\Fline{238.903}{129.5}{2.046}{-7}{Slate}{0.9}
+\Fsq{238.903}{129.5}{Slate}
+\Fdot{240.949}{122.5}{Rust}
+\Fline{337}{126}{108}{0}{Mist}{0.4}
+\Fline{337}{126}{31.081}{0}{Lake}{1.3}
+\Fdot{368.081}{126}{Pine}
+\Fleft{0}{100}{Ink}{Pi}
+\Fline{68}{103}{108}{0}{Mist}{0.4}
+\Fline{68}{103}{71.384}{0}{Lake}{1.3}
+\Fdot{139.384}{103}{Pine}
+\Fline{201}{103}{108}{0}{Mist}{0.4}
+\Fline{261.56}{106.5}{0.272}{-7}{Slate}{0.9}
+\Fsq{261.56}{106.5}{Slate}
+\Fdot{261.832}{99.5}{Rust}
+\Fline{337}{103}{108}{0}{Mist}{0.4}
+\Fline{337}{103}{51.95}{0}{Lake}{1.3}
+\Fdot{388.95}{103}{Pine}
+\Fleft{0}{77}{Ink}{OpenCode}
+\Fline{68}{80}{108}{0}{Mist}{0.4}
+\Fline{68}{80}{75.916}{0}{Lake}{1.3}
+\Fdot{143.916}{80}{Pine}
+\Fline{201}{80}{108}{0}{Mist}{0.4}
+\Fline{276.736}{83.5}{0.114}{-7}{Slate}{0.9}
+\Fsq{276.736}{83.5}{Slate}
+\Fdot{276.851}{76.5}{Rust}
+\Fline{337}{80}{108}{0}{Mist}{0.4}
+\Fline{337}{80}{61.444}{0}{Lake}{1.3}
+\Fdot{398.444}{80}{Pine}
+\Fleft{0}{54}{Ink}{Hermes}
+\Fline{68}{57}{108}{0}{Mist}{0.4}
+\Fline{68}{57}{95.1}{0}{Lake}{1.3}
+\Fdot{163.1}{57}{Pine}
+\Fline{201}{57}{108}{0}{Mist}{0.4}
+\Fline{258.751}{60.5}{15.142}{-7}{Slate}{0.9}
+\Fsq{258.751}{60.5}{Slate}
+\Fdot{273.894}{53.5}{Rust}
+\Fline{337}{57}{108}{0}{Mist}{0.4}
+\Fline{337}{57}{80.689}{0}{Lake}{1.3}
+\Fdot{417.689}{57}{Pine}
+\Fleft{0}{31}{Ink}{OpenClaw}
+\Fline{68}{34}{108}{0}{Mist}{0.4}
+\Fline{68}{34}{80.682}{0}{Lake}{1.3}
+\Fdot{148.682}{34}{Pine}
+\Fline{201}{34}{108}{0}{Mist}{0.4}
+\Fline{286.474}{37.5}{1.785}{-7}{Slate}{0.9}
+\Fsq{286.474}{37.5}{Slate}
+\Fdot{288.259}{30.5}{Rust}
+\Fline{337}{34}{108}{0}{Mist}{0.4}
+\Fline{337}{34}{81.815}{0}{Lake}{1.3}
+\Fdot{418.815}{34}{Pine}
 \EndCanvas
-\FigureNote{5}{Two tests of guidance. A shows the 34-task confirmation, with bars scaled to each stratum's size. B shows a distinct counterbalanced study on six cases repeated twice per model and arm. Baseline is \texttt{5baeeff}. Default and minimal refer to the earlier R2 builds. Clay bars identify the candidate or subtraction arm.}
+\FigureNote{5}{Local measurements on logarithmic scales. Installed size includes selected runtimes. Squares show single-process MaxRSS and dots the sampled tree peak. A switch from process to tree reverses the memory ordering of Pi and Hermes. The right panel includes startup and teardown.}
 
-\subsection{What changed in Cook v0.4.0-rc1}
-The patch adds 94 lines and deletes 54, a net 40 including tests. The three implementation files contribute $+47$ and the test file $-7$. Harbor still records 0.3.0. We distinguish the candidate by binary digest and adapter changes.
-
-\microhead{Feedback}
-After the first batch and every subsequent batch, the newest tool result reports step count, remaining seconds, API and tool elapsed seconds, positive reasoning counts when available and context use at or above 70\%. API time includes transport. The prescriptive late warning disappears. The prompt permits batching when practical in place of requiring a single compound heredoc.
-
-\smallnote{\texttt{[budget: step N/M | rem Rs | api As | tool Ts | r K | ctx P\%]}}
-
-\microhead{Carry-forward allowance}
-Starting at zero per turn, each successful text shell result credits 8\,KiB up to 64\,KiB. Cook charges the inline bytes in call order with a floor at zero. Overflow goes to a private mode-0600 file. The result shows a 45/55 head--tail excerpt and a path. The pointer adds bytes beyond the excerpt allowance. A failed write preserves the original result. Errors and images bypass this rule. Earlier messages remain untouched by spooling, preserving the existing prefix as a reuse opportunity.
-
-\microhead{Deadlines}
-The adapter fallback deducts ten seconds from the task budget instead of 30. Harbor supplied explicit limits. For TB2 and CRUST the actual inner limits rose from 425 and 335 to 440 and 350 seconds. This simultaneous change is a further confound.
-\EndPage
-
-\StartPage{13}{Confirmation and sensitivity}
-\section{12\quad Savings concentrated in one suite}
-The candidate earned 27/34 against the release's 29/34. The only gain came on a hard terminal task. Three losses came on medium terminal tasks. CRUST retained exactly the same 15 accepted artifacts with no agent timeouts. We therefore reject the bundle as the default and retain Cook v0.3.0 at \texttt{ba5bfce}.
-
-\Table{8}{One attempt per task and build, all usage complete. Seconds refer to agent execution. Output includes the reasoning column. Spools counts outputs sent to disk by the new allowance.}{llrrrrrrr}
-Panel & Build & Pass & Total s & Median s & Uncached & Output & Reasoning & Spools\\
+\Table{13}{Bare-metal host probe with container isolation. Package and disk are installed MiB. Boot, first primary request, ping and five-step loop are in ms. RSS columns give MiB for boot and the loop. Boot is a version check or Freehand import.}{lrrrrrrrrr}
+Client & Package & Disk & Boot & Boot RSS & First & Ping & Loop & Proc & Tree\\
 \midrule
-TB2 & v3 & 14/16 & 1513.6 & 41.34 & 179,924 & 261,428 & 197,606 & --\\
- & RC & 12/16 & 1586.3 & 71.88 & 176,563 & 238,249 & 187,580 & 1\\
-\midrule
-CRUST & v3 & 15/18 & 1852.9 & 77.91 & 428,061 & 487,660 & 316,516 & --\\
- & RC & 15/18 & 1621.4 & 73.47 & 421,870 & 415,005 & 258,254 & 15\\
-\midrule
-Both & v3 & 29/34 & 3366.5 & 68.98 & 607,985 & 749,088 & 514,122 & --\\
- & RC & 27/34 & 3207.7 & 72.93 & 598,433 & 653,254 & 445,834 & 16\\
+Cook & 3.02 & 3.02 & 3.98 & 3.24 & 9.57 & 16.82 & 93.87 & 3.32 & 7.61\\
+Freehand & 1.008 & 22.97 & 61.35 & 19.50 & 70.83 & 84.51 & 141.63 & 25.34 & 30.17\\
+Pi & 204.02 & 440.42 & 664.55 & 148.33 & 697.14 & 725.88 & 839.59 & 174.97 & 179.07\\
+OpenCode & 411.75 & 648.18 & 398.32 & 129.31 & 1613.46 & 1724.83 & 1886.75 & 638.34 & 644.60\\
+Hermes & 1219.48 & 3328.36 & 748.59 & 36.75 & 9869.50 & 10716.89 & 9737.88 & 137.70 & 500.91\\
+OpenClaw & 730.40 & 973.23 & 69.81 & 54.68 & 8782.68 & 9215.48 & 10719.41 & 1464.53 & 1705.33\\
 \bottomrule
 \EndTable
 
-\microhead{Where time fell}
-CRUST used 12.5\% less agent time, 14.9\% less output, 18.4\% less reasoning and 1.4\% less uncached input. Six of 18 tasks triggered spooling. Those six account for 224.97 of the 231.50 seconds saved, or 97.2\%. They also accounted for 61.0\% of baseline time. Their output fell from 291,209 to 230,252 tokens. This split selects on behavior after treatment. Long, variable runs have more opportunity both to spool and to shrink.
+\microhead{What the sampler sees}
+We took medians of five boot checks and three runs per workload. The tree estimate takes the larger of GNU time's process maximum and peak concurrent RSS sampled every 15\,ms via \texttt{/proc}, excluding PID 1, the sampler and its parent. Shared pages can count twice and short peaks can escape sampling. Package size excludes selected runtime paths included in disk. Neither column measures the whole container image.
 
-\microhead{Where acceptance fell}
-Hard TB2 rose from 6/8 to 7/8. All seven baseline systems encountered HTTP 404 on \texttt{configure-git-webserver}. Only the candidate passed. It passed twice, once in a prior diagnostic and once in confirmation. Only the latter counts. The release checked as root while the verifier used the git account. This suggests a test of login identity without identifying the failed stage. Model extraction fell from 323.79 to 98.53 seconds. The sole TB2 spool occurred on \texttt{write-compressor}, which rose from 66.84 to 248.23 seconds.
-
-Medium TB2 fell from 8/8 to 5/8, losing \texttt{db-wal-recovery}, \texttt{nginx-request-logging} and \texttt{extract-elf}. None triggered spooling. Median TB2 time rose 73.9\% even as total output fell 8.9\%. Across both suites, agent time fell 4.7\%, output 12.8\% and uncached input 1.6\%. Reasoning accounted for 71.3\% of saved output. The outer seconds per acceptance barely changed, from 156.80 to 156.58.
-
-\microhead{Uncertainty}
-The paired pass difference was $-5.9$ percentage points (exact McNemar $p=.625$). In 20,000 paired bootstrap resamples stratified by suite (seed 20261218), the central 95\% intervals were $[-17.6,5.9]$ points for acceptance, $[-22.3,16.4]\%$ for total agent time and $[-30.3,14.1]\%$ for output. One task alone can reverse the aggregate timing result. Excluding model extraction leaves 3,042.72 release seconds versus 3,109.19 candidate seconds. The gate is a count rule. Failing it does not establish population inferiority.
-
-\microhead{Next test}
-Keep the release meter, prompt, warning and deadlines fixed. Randomize the carry-forward allowance alone within tasks, then cross it with early feedback. Count rereads and failures alongside total cost. The losses are compatible with distracting early feedback on short tasks. They are equally compatible with changes to batching or run-to-run variation. The gate supports retaining the old configuration while testing that hypothesis.
+\microhead{Version boundaries}
+This probe used Cook v0.3.0 and Pi 0.73.1. Harbor reported Pi 1.10.0 in the six-arm study. The smaller Cook disk value here belongs to the earlier binary. Freehand 0.1.3 sent a 3,018-byte first body for one tool versus Cook's 1,747 bytes for two. Over six primary requests Freehand used six client ports and Cook one. Hermes made four auxiliary ping requests. These observations concern the local endpoint.
 \EndPage
 
-\StartPage{14}{Transfer and limitations}
-\section{13\quad Which findings travel?}
-\subsection{Earlier subtraction across two model families}
-In the R2 experiment (Figure 5B), arm order rotated by task and round across 72 attempts. The cases stressed compaction, parallel tool errors, atomic writes, process cancellation, constraints across turns and long-context retrieval. DeepSeek lost one of two atomic pipeline trials under the default. The minimal-guidance variant recovered it. Every Grok 4.7 attempt passed.
+\StartPage{15}{Sensitivity and inference}
+\section{14\quad Why task counts and totals can disagree}
+The full TB2 comparison illustrates two forms of sensitivity. A few long tasks can outweigh a majority of small time savings. Selection on successful completion can also change the tasks that dominate the total. We examine both on the same traces.
 
-Compared with the earlier baseline, minimal reduced mean wall time by 10.2\% on DeepSeek and 17.0\% on Grok. Against the corresponding R2 defaults, mean output fell from 3,988 to 3,465 and 1,499 to 1,380 tokens, but uncached input per success rose from 16,600 to 18,292 and 19,811 to 21,151. The minimal variant stayed experimental. Counting a task as solved if either attempt passed would hide the only observed failure.
+\Canvas{182}
+\Fleft{0}{171}{Pine}{\plotbold Agent seconds, Cook minus Freehand}
+\Fright{454}{171}{Slate}{70 paired tasks}
+\Fright{31}{30.4}{Slate}{$-100$}
+\Fline{38}{33.4}{416}{0}{Mist}{0.45}
+\Fright{31}{61}{Slate}{0}
+\Fline{38}{64}{416}{0}{Slate}{0.75}
+\Fright{31}{91.6}{Slate}{$+100$}
+\Fline{38}{94.6}{416}{0}{Mist}{0.45}
+\Fright{31}{122.2}{Slate}{$+200$}
+\Fline{38}{125.2}{416}{0}{Mist}{0.45}
+\Fright{31}{152.8}{Slate}{$+300$}
+\Fline{38}{155.8}{416}{0}{Mist}{0.45}
+\Frect{39.12}{64}{3.76}{-40.159}{Lake}
+\Fleft{68}{21.841}{Lake}{reshard-c4-data   $-131.24$}
+\Fline{44}{23.841}{20}{0}{Lake}{0.6}
+\Frect{45.05}{64}{3.76}{-19.749}{Lake}
+\Frect{50.98}{64}{3.76}{-18.183}{Lake}
+\Frect{56.91}{64}{3.76}{-16.787}{Lake}
+\Frect{62.84}{64}{3.76}{-15.97}{Lake}
+\Frect{68.77}{64}{3.76}{-12.818}{Lake}
+\Frect{74.7}{64}{3.76}{-12.681}{Lake}
+\Frect{80.63}{64}{3.76}{-12.629}{Lake}
+\Frect{86.56}{64}{3.76}{-12.583}{Lake}
+\Frect{92.49}{64}{3.76}{-11.992}{Lake}
+\Frect{98.42}{64}{3.76}{-10.533}{Lake}
+\Frect{104.35}{64}{3.76}{-10.334}{Lake}
+\Frect{110.28}{64}{3.76}{-9.722}{Lake}
+\Frect{116.21}{64}{3.76}{-7.653}{Lake}
+\Frect{122.14}{64}{3.76}{-7.641}{Lake}
+\Frect{128.07}{64}{3.76}{-6.952}{Lake}
+\Frect{134}{64}{3.76}{-6.9}{Lake}
+\Frect{139.93}{64}{3.76}{-6.227}{Lake}
+\Frect{145.86}{64}{3.76}{-6.043}{Lake}
+\Frect{151.79}{64}{3.76}{-5.884}{Lake}
+\Frect{157.72}{64}{3.76}{-5.685}{Lake}
+\Frect{163.65}{64}{3.76}{-5.569}{Lake}
+\Frect{169.58}{64}{3.76}{-5.291}{Lake}
+\Frect{175.51}{64}{3.76}{-5.171}{Lake}
+\Frect{181.44}{64}{3.76}{-4.247}{Lake}
+\Frect{187.37}{64}{3.76}{-3.92}{Lake}
+\Frect{193.3}{64}{3.76}{-3.418}{Lake}
+\Frect{199.23}{64}{3.76}{-2.996}{Lake}
+\Frect{205.16}{64}{3.76}{-2.996}{Lake}
+\Frect{211.09}{64}{3.76}{-2.782}{Lake}
+\Frect{217.02}{64}{3.76}{-2.534}{Lake}
+\Frect{222.95}{64}{3.76}{-2.518}{Lake}
+\Frect{228.88}{64}{3.76}{-2.219}{Lake}
+\Frect{234.81}{64}{3.76}{-2.166}{Lake}
+\Frect{240.74}{64}{3.76}{-2.078}{Lake}
+\Frect{246.67}{64}{3.76}{-1.9}{Lake}
+\Frect{252.6}{64}{3.76}{-1.775}{Lake}
+\Frect{258.53}{64}{3.76}{-1.692}{Lake}
+\Frect{264.46}{64}{3.76}{-1.518}{Lake}
+\Frect{270.39}{64}{3.76}{-1.423}{Lake}
+\Frect{276.32}{64}{3.76}{-1.267}{Lake}
+\Frect{282.25}{64}{3.76}{-1.233}{Lake}
+\Frect{288.18}{64}{3.76}{-1.043}{Lake}
+\Frect{294.11}{64}{3.76}{-0.97}{Lake}
+\Frect{300.04}{64}{3.76}{-0.967}{Lake}
+\Frect{305.97}{64}{3.76}{-0.689}{Lake}
+\Frect{311.9}{64}{3.76}{-0.612}{Lake}
+\Frect{317.83}{64}{3.76}{-0.474}{Lake}
+\Frect{323.76}{64}{3.76}{-0.288}{Lake}
+\Frect{329.69}{64}{3.76}{-0.19}{Lake}
+\Frect{335.62}{64}{3.76}{0.009}{Clay}
+\Frect{341.55}{64}{3.76}{0.086}{Clay}
+\Frect{347.48}{64}{3.76}{0.251}{Clay}
+\Frect{353.41}{64}{3.76}{0.474}{Clay}
+\Frect{359.34}{64}{3.76}{0.48}{Clay}
+\Frect{365.27}{64}{3.76}{0.768}{Clay}
+\Frect{371.2}{64}{3.76}{1.08}{Clay}
+\Frect{377.13}{64}{3.76}{1.209}{Clay}
+\Frect{383.06}{64}{3.76}{1.499}{Clay}
+\Frect{388.99}{64}{3.76}{4.792}{Clay}
+\Frect{394.92}{64}{3.76}{7.616}{Clay}
+\Frect{400.85}{64}{3.76}{9.406}{Clay}
+\Frect{406.78}{64}{3.76}{9.826}{Clay}
+\Frect{412.71}{64}{3.76}{9.826}{Clay}
+\Frect{418.64}{64}{3.76}{10.367}{Clay}
+\Frect{424.57}{64}{3.76}{16.952}{Clay}
+\Frect{430.5}{64}{3.76}{18.17}{Clay}
+\Frect{436.43}{64}{3.76}{39.887}{Clay}
+\Frect{442.36}{64}{3.76}{69.086}{Clay}
+\Frect{274.24}{129.086}{135}{11}{Paper}
+\Fright{406.24}{131.086}{Rust}{qemu-startup   $+225.77$}
+\Fline{411.24}{133.086}{29}{0}{Rust}{0.6}
+\Frect{448.29}{64}{3.76}{92.733}{Clay}
+\Frect{280.17}{152.733}{135}{11}{Paper}
+\Fright{412.17}{154.733}{Rust}{train-fasttext   $+303.05$}
+\Fline{417.17}{156.733}{29}{0}{Rust}{0.6}
+\Fmid{181}{4}{Pine}{\plotbold Cook faster on 50}
+\Fmid{393}{4}{Rust}{\plotbold Freehand faster on 20}
+\Fline{334}{0}{0}{14}{Mist}{0.5}
+\EndCanvas
+\FigureNote{6}{All 70 connected TB2 pairs, ordered by the difference in agent seconds. Each vertical line is one task. Negative values favor Cook. Gains on 50 tasks summed to 1,049.25 seconds. The other 20 cost an additional 962.48 seconds, leaving the totals close.}
 
-\subsection{Coverage, retries and transfer}
-The earlier TB2 project manifest contains 71 tasks, including all 16 in this paper. First attempts yielded 41/71 for Cook's predecessor and 40/71 for Freehand. Revisions, selected retries and longer budgets took cumulative coverage to 61/71 in 137 attempts and 42/71 in 112. On 56 tasks labeled connected in the historical audit, first-attempt counts were 36/56 and 40/56, rising to 49/56 and 42/56 cumulatively. Keeping only the last attempt gives 61/71 and 40/71 (49/56 and 40/56 connected). Unequal retries preclude a single-attempt comparison of the final totals.
+\microhead{Task order}
+Cook was faster on 26/32 connected pairs when it ran first and 24/38 when it ran second. Its aggregate time was 11.8\% lower in the first group and 10.0\% higher in the second. Both \texttt{train-fasttext} and \texttt{qemu-startup} landed in the latter group. The groups contain different tasks. This split cannot distinguish an order effect from differences in workload.
 
-In a five-task block that changed vision support and timeouts together, chess and model extraction switched to passes. On \texttt{code-from-image} elapsed time fell from 61.9 to 10.1 seconds and input from 378,422 to 10,209 tokens. DNA assembly and video extraction still failed.
+\Table{14}{Sensitivity to requiring two passes. These 57 tasks are a subset of the 70 pairs in Table 3. The probability column uses exact two-sided signed ranks.}{lrrrrr}
+Resource & Cook & Freehand & Change & Lower & $p_{\rm E}$\\
+\midrule
+Agent seconds & 5,233.01 & 5,453.66 & $-4.05\%$ & 42/57 & 0.000342\\
+Input & 3,815,259 & 6,334,190 & $-39.77\%$ & 48/57 & $4.603\times 10^{-8}$\\
+Uncached & 694,882 & 893,663 & $-22.24\%$ & 54/57 & $3.485\times 10^{-10}$\\
+Output & 149,420 & 193,682 & $-22.85\%$ & 49/57 & $2.204\times 10^{-8}$\\
+Calls & 406 & 582 & $-30.24\%$ & 41/57 & $1.916\times 10^{-7}$\\
+\bottomrule
+\EndTable
 
-In a separate 15-task TB2 BYOC evaluation, Cook passed 14, Goose~\cite{goose} 13 (12 clean), Hermes 12 and OpenClaw 12. One Goose timeout earned a pass. On nine common passes their respective median times were 51.6, 73.8, 121.0 and 122.0 seconds. On the local Sealed-14 set Cook, Freehand and OpenClaw passed 13, 12 and nine. In six Live Frustration cases drawn from production and repeated twice, Cook went from 9/12 to 12/12 and retained 12/12 in the lean replay (mean 16.98 seconds versus Freehand's 18.09). Freehand went from 11/12 to 12/12 and retained 12/12. OpenClaw passed 5/6 in a single round.
+\microhead{Reconstructing the tests}
+After removing zero differences, let $r_i$ be the midrank of the absolute difference and $W$ the smaller sign sum among $m$ pairs. The reported approximation uses mean $m(m+1)/4$, variance $m(m+1)(2m+1)/24$ without a tie correction and a half-unit continuity correction. The exact version ranks time differences in integer hundredths of a second to preserve ties. Double the ranks and expand
+\equationline{6}{\prod_{i=1}^{m}(1+z^{2r_i})=\sum_k a_k z^k,\qquad
+ p_{\rm E}=\min\left(1,2^{1-m}\sum_{k\leq 2W}a_k\right).}
+Each coefficient counts sign assignments. Exactness assumes independent, equiprobable signs conditional on magnitudes. Selection on reward still limits generalization.
+\EndPage
 
-Earlier Cook revisions earned 14/15 on CompileBench~\cite{compile} and 18/22 on a sample from the SWE-bench family~\cite{swe}, specifically SWE-bench Pro~\cite{pro} (two tasks per repository, 11 repositories, seed 42). Complete usage covered 15 and 20 tasks. Weighted cache-read shares were 95.7\% and 97.0\%. Median peak reasoning shares fell to 21.1\% and 21.7\%, yet replay factors rose to 14.5 and 22.8. A longer sequence can generate more replay even with smaller peaks.
+\StartPage{16}{Interpretation and reproducibility}
+\section{15\quad What to optimize}
+\subsection{Price the work that remains after a cache hit}
+Let $a$, $b$ and $c$ be prices per uncached input, cached input and output token. With $O$ inclusive of billed reasoning, an additive token bill is
+\equationline{7}{K=aU+b(I-U)+cO.}
+For a fixed panel, divide $K$ by verifier passes to include the cost of failed attempts. On the 70 connected TB2 tasks, Cook used less of all three components, both in total and per pass. Its token bill is therefore lower for any common nonnegative price vector with at least one positive entry. On the 34 OpenAI tasks the same conclusion holds against Pi, even with free reads.
+
+This ordering need not survive a change of workload. On the 13 common CompileBench tasks, Cook used less uncached input than Pi but more output and more total input. The sign of the cost difference depends on the price vector. Similarly, a service paying for container occupancy must include setup and time spent waiting. A local boot time alone cannot price a remote solution.
+
+\subsection{Reproduction notes}
+The interleaved scheduler used seed 20261218. The full TB2 comparison applied a 0.5 multiplier to the task's agent limit. Cook reserved 30 seconds inside that scaled limit, with a 90-second floor. The smaller OpenAI TB2 run used 0.67 and a 570-second inner limit. Kimi and CompileBench used 0.5 and 425 seconds. The interleaved CRUST runs used the unscaled limit and 335 seconds. Full coverage refers to task identities. These budgets distinguish the runs from a default leaderboard submission.
+
+The OpenAI route requested \texttt{gpt-6.3-astra} with \texttt{reasoning\_effort=high} and Pi's corresponding high thinking setting. DeepSeek Direct requested \texttt{deepseek-reasoner}. Cook's recorded served label was \texttt{deepseek-flash}. Serving revisions may vary. Join records by experiment, task and arm. Subtract cache reads once. Use Cook API calls, Freehand model calls and Pi trajectory steps as the recorded round-trip measures. The last is a proxy.
+
+\smallnote{\medium SHA-256 digests of the Cook executables used in the experiments}
+\smallnote{OpenAI and Kimi\hfill\texttt{00e8f49c7d505d143bb5230cac4327735fc164897a99edb423500dc8ffd0b35f}}
+\smallnote{v0.3.0\hfill\texttt{75fe443414855cbcfc236ef5a279322094e31b257f46526f07958b98877f8e25}}
+\smallnote{Spool only\hfill\texttt{8dda40b8f1d5abd903cb1f21ad39b9116e1bd8f7e8cb21a151fa53d53c08ecf4}}
+\smallnote{Bundled candidate\hfill\texttt{ed20a19f5be3a8fc092f11007f6a4e70eaec82461c73a8402520e293ff2920cc}}
 
 \subsection{Limitations and conclusion}
-One realization per task in separate time blocks cannot separate model routing, transient load and harness effects. The task bootstrap estimates sensitivity to composition. It cannot recover within-task variability or remove selection from development on these tasks. The isolated probe measures a small local workload and the service mechanisms remain untested by Harbor.
+One trajectory per task and arm cannot estimate within-task variation. Development reused the small panel. Long interactive workloads may offer many more opportunities to edit history. A stronger mechanism test would randomize edit access and spooling independently, hold image support fixed and meter every suffix after the first intervention.
 
-A deployment decision needs three observations together. Did the model get a turn, did its artifact pass, and how much work had already happened when the harness intervened? Here those questions explain a two-pass gap, preserve four valid timeout solutions and rule out a late warning as a large source of time savings. They also give a concrete reason to keep the current release.
+The full TB2 advantage came from tasks outside the common connection set. Within that set Cook saved substantially more input than time. A useful report therefore pairs the scheduled grade with a connection audit and absolute resource counts. Together they show whether to repair the runtime, shorten the conversation or revisit the solution strategy.
 \EndPage
 
-\StartPage{15}{Reproduction notes and references}
-\section{Reproduction notes}
-\smallnote{SHA-256 digests identify the musl builds and manifests. The release uses \texttt{ba5bfce} and the candidate patches \texttt{2336e8a}. The 254 trials exclude eight prior diagnostics, including the first Git success.}
-\smallnote{Release\hfill\texttt{75fe443414855cbcfc236ef5a279322094e31b257f46526f07958b98877f8e25}}
-\smallnote{Candidate\hfill\texttt{ed20a19f5be3a8fc092f11007f6a4e70eaec82461c73a8402520e293ff2920cc}}
-\smallnote{TB2 manifest\hfill\texttt{41d365978e371a3defae80d5815b873d3338fa236d40a582993aa1f01dfc572b}}
-\smallnote{CRUST manifest\hfill\texttt{65de059d7e34b6ada883a56768ce741d82f6433b76af2d93caa53e94da38f2eb}}
-\par\vskip8pt
+\StartPage{17}{References}
 \RefStart
 \ifdefined\UseBibTeX
 \bibliographystyle{unsrt}
@@ -1154,43 +1195,98 @@ Zezi Zeng, Yuke Zhao, Muzhao Tian, Yifan Yang, Qi~Dai, Bei Liu, Kai Qiu,
   Zhaoxin Luo, Ji~Li, Rao Fu, Carlos Castro, Shengyu Fu, Bohan Zhuang, Jihua
   Zhu, and Chong Luo.
 \newblock {Freehand: The Bitter Lesson Comes to Agent Harnesses}.
-\newblock \href{https://arxiv.org/abs/2612.02442v2}{arXiv:2612.02442v2}, 2026.
+\newblock
+  \href{https://arxiv.org/abs/2612.02442v2}{Preprint~arXiv:2612.02442v2}, 2026.
 
 \bibitem{sweagent}
 John Yang, Carlos~E. Jimenez, Alexander Wettig, Kilian Lieret, Shunyu Yao,
   Karthik Narasimhan, and Ofir Press.
 \newblock {SWE-agent: Agent-Computer Interfaces Enable Automated Software
   Engineering}.
-\newblock \href{https://arxiv.org/abs/2405.15793}{arXiv:2405.15793}, 2024.
+\newblock \href{https://arxiv.org/abs/2405.15793}{Preprint~arXiv:2405.15793},
+  2024.
 
 \bibitem{openhands}
 Xingyao Wang, Boxuan Li, Yufan Song, et~al.
 \newblock {OpenHands: An Open Platform for AI Software Developers as Generalist
   Agents}.
-\newblock \href{https://arxiv.org/abs/2407.16741}{arXiv:2407.16741}, 2024.
+\newblock \href{https://arxiv.org/abs/2407.16741}{Preprint~arXiv:2407.16741},
+  2024.
 
 \bibitem{clock}
 Aaron Wang, Neelabh Madan, Vlad Sobal, Matthew Trager, Michael Kleinman, Elman
   Mansimov, Wei Xia, and Stefano Soatto.
 \newblock {On the Clock: Towards Punctual and Productive Time-Budgeted AI
   Agents}.
-\newblock \href{https://arxiv.org/abs/2610.10833}{arXiv:2610.10833}, 2026.
+\newblock \href{https://arxiv.org/abs/2610.10833}{Preprint~arXiv:2610.10833},
+  2026.
 
 \bibitem{remember}
 Juan Wisznia, Santiago Luis~Groba Alonso, Mat{\'\i}as~G{\'o}mez Taddeo, Gonzalo
   Zabaleta, Joaqu{\'\i}n Cullen, and Luciano {Del Corro}.
 \newblock {Think or Remember: The Exchange Rate of Agentic Inference}.
-\newblock \href{https://arxiv.org/abs/2611.10982}{arXiv:2611.10982}, 2026.
+\newblock \href{https://arxiv.org/abs/2611.10982}{Preprint~arXiv:2611.10982},
+  2026.
 
 \bibitem{memory}
 Zedong Peng.
 \newblock {MemoryTax: The Bitter Lesson of Agent Memory}.
-\newblock \href{https://arxiv.org/abs/2610.29823}{arXiv:2610.29823}, 2026.
+\newblock \href{https://arxiv.org/abs/2610.29823}{Preprint~arXiv:2610.29823},
+  2026.
 
 \bibitem{cook}
 {Miombo AI}.
-\newblock {Cook, version 0.3.0}.
+\newblock {Cook, versions 0.3.0 and 0.4.0}.
 \newblock \href{https://github.com/MiomboAI/cook}{github.com/MiomboAI/cook}.
+
+\bibitem{tb}
+Mike~A. Merrill, Alexander~G. Shaw, Nicholas Carlini, et~al.
+\newblock {Terminal-Bench: Benchmarking Agents on Hard, Realistic Tasks in
+  Command Line Interfaces}.
+\newblock \href{https://arxiv.org/abs/2601.11868}{Preprint~arXiv:2601.11868},
+  2026.
+\newblock {Terminal-Bench~2.0}.
+
+\bibitem{crust}
+Anirudh Khatry, Robert Zhang, Jia Pan, Ziteng Wang, Qiaochu Chen, Greg Durrett,
+  and Isil Dillig.
+\newblock {CRUST-Bench: A Comprehensive Benchmark for C-to-safe-Rust
+  Transpilation}.
+\newblock \href{https://arxiv.org/abs/2504.15254}{Preprint~arXiv:2504.15254},
+  2025.
+
+\bibitem{harbor}
+{Harbor contributors}.
+\newblock {Harbor evaluation framework}.
+\newblock
+  \href{https://github.com/harbor-framework/harbor}{github.com/harbor-framework/harbor}.
+
+\bibitem{mcnemar}
+Quinn McNemar.
+\newblock {Note on the Sampling Error of the Difference Between Correlated
+  Proportions or Percentages}.
+\newblock {\em \href{https://doi.org/10.1007/BF02295996}{Psychometrika}},
+  12(2):153--157, 1947.
+
+\bibitem{wilcoxon}
+Frank Wilcoxon.
+\newblock {Individual Comparisons by Ranking Methods}.
+\newblock {\em \href{https://doi.org/10.2307/3001968}{Biometrics Bulletin}},
+  1(6):80--83, 1945.
+
+\bibitem{responses}
+{OpenAI}.
+\newblock {Reasoning models}.
+\newblock
+  \href{https://developers.openai.com/api/docs/guides/reasoning}{Responses API
+  guide}.
+
+\bibitem{promptcache}
+{OpenAI}.
+\newblock {Prompt caching}.
+\newblock
+  \href{https://developers.openai.com/api/docs/guides/prompt-caching}{API
+  guide}.
 
 \bibitem{thinking}
 {DeepSeek}.
@@ -1203,26 +1299,6 @@ Zedong Peng.
 \newblock {Context Caching}.
 \newblock \href{https://api-docs.deepseek.com/guides/kv_cache/}{API
   documentation, guides/kv\_cache}.
-
-\bibitem{tb}
-Mike~A. Merrill, Alexander~G. Shaw, Nicholas Carlini, et~al.
-\newblock {Terminal-Bench: Benchmarking Agents on Hard, Realistic Tasks in
-  Command Line Interfaces}.
-\newblock \href{https://arxiv.org/abs/2601.11868}{arXiv:2601.11868}, 2026.
-\newblock {Terminal-Bench 2.0}.
-
-\bibitem{crust}
-Anirudh Khatry, Robert Zhang, Jia Pan, Ziteng Wang, Qiaochu Chen, Greg Durrett,
-  and Isil Dillig.
-\newblock {CRUST-Bench: A Comprehensive Benchmark for C-to-safe-Rust
-  Transpilation}.
-\newblock \href{https://arxiv.org/abs/2504.15254}{arXiv:2504.15254}, 2025.
-
-\bibitem{harbor}
-{Harbor contributors}.
-\newblock {Harbor evaluation framework}.
-\newblock
-  \href{https://github.com/harbor-framework/harbor}{github.com/harbor-framework/harbor}.
 
 \bibitem{pi}
 {Pi contributors}.
@@ -1254,12 +1330,6 @@ Anirudh Khatry, Robert Zhang, Jia Pan, Ziteng Wang, Qiaochu Chen, Greg Durrett,
 \newblock
   \href{https://github.com/SWE-agent/mini-swe-agent}{github.com/SWE-agent/mini-swe-agent}.
 
-\bibitem{goose}
-{Goose contributors}.
-\newblock {Goose}.
-\newblock
-  \href{https://github.com/aaif-goose/goose}{github.com/aaif-goose/goose}.
-
 \bibitem{compile}
 {Quesma}.
 \newblock {CompileBench}.
@@ -1270,13 +1340,15 @@ Anirudh Khatry, Robert Zhang, Jia Pan, Ziteng Wang, Qiaochu Chen, Greg Durrett,
 Carlos~E. Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir
   Press, and Karthik Narasimhan.
 \newblock {SWE-bench: Can Language Models Resolve Real-World GitHub Issues?}
-\newblock \href{https://arxiv.org/abs/2310.06770}{arXiv:2310.06770}, 2023.
+\newblock \href{https://arxiv.org/abs/2310.06770}{Preprint~arXiv:2310.06770},
+  2023.
 
 \bibitem{pro}
 Xiang Deng, Jeff Da, Edwin Pan, et~al.
 \newblock {SWE-Bench Pro: Can AI Agents Solve Long-Horizon Software Engineering
   Tasks?}
-\newblock \href{https://arxiv.org/abs/2509.16941}{arXiv:2509.16941}, 2025.
+\newblock \href{https://arxiv.org/abs/2509.16941}{Preprint~arXiv:2509.16941},
+  2025.
 
 \end{thebibliography}
 \fi

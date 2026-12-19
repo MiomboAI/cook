@@ -123,6 +123,17 @@ pub(super) struct ToolCall {
     pub(super) input: Value,
     /// Present when the model emitted malformed JSON arguments (prevents executing broken fragments).
     pub(super) parse_error: Option<String>,
+    /// Optional provider extension metadata on OpenAI-compatible tool calls
+    /// (e.g. Google Gemini `extra_content.google.thought_signature`), preserved verbatim on replay.
+    pub(super) extra_content: Option<Value>,
+}
+
+#[derive(Default)]
+struct OpenAiToolCallAcc {
+    id: String,
+    name: String,
+    raw_args: String,
+    extra_content: Option<Value>,
 }
 
 /// Token & prompt-cache telemetry extracted from one LLM API step.
@@ -1199,14 +1210,20 @@ fn build_openai_assistant_message(text: &str, reasoning: &str, tool_calls: &[Too
                 } else {
                     c.raw_arguments.as_str()
                 };
-                json!({
-                    "id": c.id,
-                    "type": "function",
-                    "function": {
+                let mut tc_obj = serde_json::Map::new();
+                tc_obj.insert("id".into(), json!(c.id));
+                tc_obj.insert("type".into(), json!("function"));
+                tc_obj.insert(
+                    "function".into(),
+                    json!({
                         "name": c.name,
                         "arguments": safe_args,
-                    }
-                })
+                    }),
+                );
+                if let Some(ec) = &c.extra_content {
+                    tc_obj.insert("extra_content".into(), ec.clone());
+                }
+                Value::Object(tc_obj)
             })
             .collect();
         obj.insert("tool_calls".into(), Value::Array(raw_tool_calls));
@@ -1389,8 +1406,8 @@ fn read_openai_response(
     let mut finish_reason: Option<String> = None;
     let mut saw_done = false;
     let mut refused = false;
-    // Map tool call stream index -> (id, name, arguments_buf)
-    let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    // Map tool call stream index -> accumulated id, name, arguments, and provider extra_content.
+    let mut tc_acc: BTreeMap<usize, OpenAiToolCallAcc> = BTreeMap::new();
     let mut last_tc_idx: Option<usize> = None;
     let mut content_bytes: usize = 0;
 
@@ -1493,22 +1510,25 @@ fn read_openai_response(
                             charge_content(&mut content_bytes, id.len(), "OpenAI")?;
                         }
                     }
-                    let entry = tc_acc
-                        .entry(idx)
-                        .or_insert_with(|| (String::new(), String::new(), String::new()));
+                    let entry = tc_acc.entry(idx).or_default();
                     if let Some(id) = tc.get("id").and_then(Value::as_str) {
                         if !id.is_empty() {
-                            entry.0 = id.to_string();
+                            entry.id = id.to_string();
                         }
+                    }
+                    if let Some(ec) = tc.get("extra_content").filter(|v| !v.is_null()) {
+                        let ec_bytes = serde_json::to_string(ec).map_or(0, |s| s.len());
+                        charge_content(&mut content_bytes, ec_bytes, "OpenAI")?;
+                        entry.extra_content = Some(ec.clone());
                     }
                     if let Some(func) = tc.get("function") {
                         if let Some(name) = func.get("name").and_then(Value::as_str) {
                             charge_content(&mut content_bytes, name.len(), "OpenAI")?;
-                            entry.1.push_str(name);
+                            entry.name.push_str(name);
                         }
                         if let Some(args) = func.get("arguments").and_then(Value::as_str) {
                             charge_content(&mut content_bytes, args.len(), "OpenAI")?;
-                            entry.2.push_str(args);
+                            entry.raw_args.push_str(args);
                         }
                     }
                 }
@@ -1533,19 +1553,20 @@ fn read_openai_response(
 
     let tool_calls: Vec<ToolCall> = tc_acc
         .into_iter()
-        .filter(|(_, (_, name, _))| !name.is_empty())
-        .map(|(idx, (id, name, raw_args))| {
-            let (input, parse_error) = parse_tool_json_args(&raw_args);
+        .filter(|(_, acc)| !acc.name.is_empty())
+        .map(|(idx, acc)| {
+            let (input, parse_error) = parse_tool_json_args(&acc.raw_args);
             ToolCall {
-                id: if id.is_empty() {
+                id: if acc.id.is_empty() {
                     format!("call_{}_{idx}", crate::store::next_seq())
                 } else {
-                    id
+                    acc.id
                 },
-                name,
-                raw_arguments: raw_args,
+                name: acc.name,
+                raw_arguments: acc.raw_args,
                 input,
                 parse_error,
+                extra_content: acc.extra_content,
             }
         })
         .collect();
@@ -2031,6 +2052,7 @@ fn finalize_openai_responses_object(
                     raw_arguments,
                     input,
                     parse_error,
+                    extra_content: None,
                 });
             }
             _ => {}
@@ -2410,6 +2432,7 @@ fn read_anthropic_response(
                     raw_arguments: json_buf,
                     input,
                     parse_error,
+                    extra_content: None,
                 });
             }
             BlockAcc::Ignored => {}
@@ -2520,6 +2543,7 @@ fn parse_anthropic_json(resp: &Value, on_delta: Option<StreamCallback<'_>>) -> R
                     raw_arguments,
                     input,
                     parse_error: None,
+                    extra_content: None,
                 });
                 assistant_blocks.push(blk.clone());
             }
@@ -2601,12 +2625,14 @@ fn parse_openai_tool_calls(val: Option<&Value>) -> Vec<ToolCall> {
                 ),
                 _ => ("{}".to_string(), json!({}), None),
             };
+            let extra_content = item.get("extra_content").filter(|v| !v.is_null()).cloned();
             Some(ToolCall {
                 id,
                 name,
                 raw_arguments,
                 input,
                 parse_error,
+                extra_content,
             })
         })
         .collect()

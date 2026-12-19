@@ -1127,6 +1127,7 @@ mod tests {
             raw_arguments: input.to_string(),
             input,
             parse_error: None,
+            extra_content: None,
         };
 
         // Non-positive timeout is refused honestly without executing.

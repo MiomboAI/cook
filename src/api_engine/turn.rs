@@ -12,7 +12,7 @@ use crate::api_engine::wire::{
     append_steer_message, append_tool_results, build_request_body, count_images_in_messages,
     evict_oldest_images_in_messages, messages_contain_images, read_step_response,
     rollback_steer_edits, strip_tool_calls_from_assistant_message, RequestOptions, SteerUndo,
-    StepOutput, StopReason, StreamAbort, ToolMode,
+    StepOutput, StopReason, StreamAbort, StreamWatchdogConfig, ToolMode,
 };
 use crate::api_engine::{
     ApiConfig, ApiProtocol, ModelCaps, ModelCapsCache, DEFAULT_ANTHROPIC_MAX_TOKENS,
@@ -591,6 +591,24 @@ impl TurnRuntime<'_> {
                 Err(err) => return Err(err.into_error()),
             };
 
+            let remaining_for_step = gov.deadline.saturating_duration_since(Instant::now());
+            let pre_action_timeout = if eof_retries == 0 {
+                match self.cfg.pre_action_timeout {
+                    Some(d) if d.is_zero() => None,
+                    Some(d) => Some(d),
+                    None if remaining_for_step >= Duration::from_secs(120) => {
+                        let pct = Duration::from_secs((remaining_for_step.as_secs() * 55) / 100);
+                        Some(pct.clamp(Duration::from_secs(75), Duration::from_secs(135)))
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let watchdog_cfg = StreamWatchdogConfig {
+                content_idle_timeout: self.cfg.http_idle_timeout,
+                pre_action_timeout,
+            };
             let abort_check = || {
                 gov.poll_cancel_only();
                 if gov.is_cancelled() {
@@ -601,8 +619,13 @@ impl TurnRuntime<'_> {
                     None
                 }
             };
-            let step_out = match read_step_response(self.cfg.protocol, resp, on_delta, &abort_check)
-            {
+            let step_out = match read_step_response(
+                self.cfg.protocol,
+                resp,
+                on_delta,
+                &abort_check,
+                watchdog_cfg,
+            ) {
                 Ok(out) => out,
                 Err(err) if err.is_cancelled() => return Err(err),
                 Err(err) if err.kind() == ErrorKind::Timeout && Instant::now() >= gov.deadline => {

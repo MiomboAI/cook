@@ -4588,3 +4588,215 @@ fn openai_sse_preserves_tool_call_extra_content_thought_signature() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sse_keepalive_comments_only_stall_triggers_content_idle_retry() {
+    let dir = temp_dir("keepalive-stall");
+    let layout = cook::store::Layout::new(dir.clone());
+    layout.ensure_dirs().expect("ensure");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+
+    let srv = thread::spawn(move || {
+        for idx in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let mut content_len = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body);
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
+
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            if idx == 0 {
+                // Attempt 0: continuously emit `: keep-alive` SSE comments every 20ms (defeats TCP SO_RCVTIMEO!)
+                for _ in 0..80 {
+                    if stream.write_all(b": keep-alive\n\n").is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(20));
+                }
+            } else {
+                let f1 = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "model": "deepseek-v4-pro",
+                        "choices": [{"delta": {"role": "assistant", "content": "RECOVERED_KEEPALIVE"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 20, "completion_tokens": 5}
+                    })
+                );
+                let _ = stream.write_all(f1.as_bytes());
+                let _ = stream.write_all(b"data: [DONE]\n\n");
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let mut cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        format!("http://{addr}/v1"),
+        "k",
+        "deepseek-v4-pro",
+        layout,
+    );
+    cfg.http_idle_timeout = Duration::from_millis(120);
+    cfg.turn_timeout = Duration::from_secs(5);
+    let engine = ApiEngine::new(cfg);
+
+    let t0 = Instant::now();
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: None,
+            prompt: "hi",
+            session_id: Some("ka-sess"),
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("keepalive-only stall must recover on retry");
+    let elapsed = t0.elapsed();
+    srv.join().expect("server");
+
+    assert_eq!(res.response, "RECOVERED_KEEPALIVE");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(elapsed < Duration::from_secs(2), "elapsed={elapsed:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn openai_responses_pre_action_runaway_reasoning_recovers_on_retry() {
+    let dir = temp_dir("responses-runaway");
+    let layout = cook::store::Layout::new(dir.clone());
+    layout.ensure_dirs().expect("ensure");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+
+    let srv = thread::spawn(move || {
+        for idx in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let mut content_len = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body);
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
+
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            if idx == 0 {
+                // Attempt 0: endless active reasoning frames with zero text/tool output
+                for _ in 0..80 {
+                    let f = format!(
+                        "data: {}\n\n",
+                        json!({"type": "response.reasoning_summary_text.delta", "delta": "looping..."})
+                    );
+                    if stream.write_all(f.as_bytes()).is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(20));
+                }
+            } else {
+                // Attempt 1: longer than pre_action_timeout (220ms > 120ms) proving retry disarms pre_action cap!
+                for _ in 0..11 {
+                    let f = format!(
+                        "data: {}\n\n",
+                        json!({"type": "response.reasoning_summary_text.delta", "delta": "deep..."})
+                    );
+                    let _ = stream.write_all(f.as_bytes());
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let done = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "type": "response.completed",
+                        "response": {
+                            "model": "gpt-6.3-astra",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "RECOVERED_RUNAWAY"}]
+                            }],
+                            "usage": {"input_tokens": 50, "output_tokens": 12}
+                        }
+                    })
+                );
+                let _ = stream.write_all(done.as_bytes());
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let mut cfg = ApiConfig::new(
+        ApiProtocol::OpenAiResponses,
+        format!("http://{addr}/v1"),
+        "k",
+        "gpt-6.3-astra",
+        layout,
+    );
+    cfg.http_idle_timeout = Duration::from_secs(2);
+    cfg.pre_action_timeout = Some(Duration::from_millis(120));
+    cfg.turn_timeout = Duration::from_secs(5);
+    let engine = ApiEngine::new(cfg);
+
+    let t0 = Instant::now();
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: None,
+            prompt: "solve",
+            session_id: Some("runaway-sess"),
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("pre-action runaway stream must recover on retry");
+    let elapsed = t0.elapsed();
+    srv.join().expect("server");
+
+    assert_eq!(res.response, "RECOVERED_RUNAWAY");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(elapsed < Duration::from_secs(2), "elapsed={elapsed:?}");
+    let _ = fs::remove_dir_all(&dir);
+}

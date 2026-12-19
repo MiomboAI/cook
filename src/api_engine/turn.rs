@@ -265,12 +265,19 @@ impl TurnRuntime<'_> {
             if remaining.is_zero() {
                 return Err(ApiCallError::Other(Error::timeout("turn deadline reached")));
             }
-            let req_timeout = remaining.min(self.cfg.http_timeout).max(MIN_POSIX_TIMEOUT);
-            let mut req = self
-                .http
-                .post(url)
-                .timeout(req_timeout)
-                .set("Content-Type", "application/json");
+            let idle_timeout = self
+                .cfg
+                .http_idle_timeout
+                .min(self.cfg.http_timeout)
+                .max(MIN_POSIX_TIMEOUT);
+            let mut req = self.http.post(url).set("Content-Type", "application/json");
+            // In ureq 2.x, `Request::timeout()` overrides `AgentBuilder::timeout_read()`.
+            // Only bind a per-request total deadline when remaining turn budget is tighter than
+            // `idle_timeout`; otherwise let `timeout_read` recover stalled sockets promptly while
+            // `abort_check` enforces `gov.deadline` on active SSE streams.
+            if remaining <= idle_timeout {
+                req = req.timeout(remaining.max(MIN_POSIX_TIMEOUT));
+            }
             if !session_id.is_empty() {
                 req = req.set("x-session-affinity", session_id);
             }

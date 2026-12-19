@@ -41,6 +41,10 @@ const DEFAULT_MAX_HISTORY_CHARS: usize = 480_000;
 /// Minimum allowed `COOK_MAX_HISTORY_CHARS` floor so multi-turn context stays coherent.
 pub(super) const MIN_MAX_HISTORY_CHARS: usize = 4_000;
 const DEFAULT_HTTP_TIMEOUT_MS: u64 = 600_000;
+/// Default per-read socket idle timeout so a silently stalled HTTP/SSE stream triggers
+/// Cook's transport/stream retry cleanly instead of burning an entire turn deadline.
+const DEFAULT_HTTP_IDLE_TIMEOUT_MS: u64 = 75_000;
+const MIN_AUTO_IDLE_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 900;
 
 /// Supported direct wire protocols.
@@ -100,8 +104,10 @@ pub struct ApiConfig {
     pub max_tool_steps: usize,
     /// Maximum stored history character budget per session before 70% low-water-mark trimming.
     pub max_history_chars: usize,
-    /// Per-request HTTP read timeout.
+    /// Per-request overall HTTP timeout.
     pub http_timeout: Duration,
+    /// Per-read socket idle timeout (resets on every received SSE chunk; triggers retry on silent stalls).
+    pub http_idle_timeout: Duration,
     /// Wall-clock deadline for one complete user turn (also bounds `bash` `timeout_secs`).
     pub turn_timeout: Duration,
     /// Instance layout (used for `state/sessions/` and the in-process `cook ctl` fast-path).
@@ -119,6 +125,7 @@ impl fmt::Debug for ApiConfig {
             .field("max_tokens", &self.max_tokens)
             .field("max_tool_steps", &self.max_tool_steps)
             .field("max_history_chars", &self.max_history_chars)
+            .field("http_idle_timeout", &self.http_idle_timeout)
             .field("turn_timeout", &self.turn_timeout)
             .field("root", &self.layout.root())
             .finish()
@@ -148,6 +155,7 @@ impl ApiConfig {
             max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
             max_history_chars: DEFAULT_MAX_HISTORY_CHARS,
             http_timeout: Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS),
+            http_idle_timeout: Duration::from_millis(DEFAULT_HTTP_IDLE_TIMEOUT_MS),
             turn_timeout: Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS),
             layout,
         }
@@ -295,6 +303,24 @@ impl ApiConfig {
             })
             .unwrap_or(DEFAULT_TURN_TIMEOUT_SECS);
 
+        let http_timeout = Duration::from_millis(http_timeout_ms);
+        let turn_timeout = Duration::from_secs(turn_timeout_secs);
+        let http_idle_timeout = match lookup(&["COOK_HTTP_IDLE_TIMEOUT_MS"])
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+        {
+            Some(ms) => Duration::from_millis(ms).min(http_timeout),
+            None => {
+                // Auto-bound per-read idle timeout to at most half the turn budget (floor 30s, cap 90s)
+                // so a single silently stalled TCP/SSE connection cannot starve retry recovery.
+                let half_turn =
+                    (turn_timeout / 2).max(Duration::from_secs(MIN_AUTO_IDLE_TIMEOUT_SECS));
+                Duration::from_millis(DEFAULT_HTTP_IDLE_TIMEOUT_MS)
+                    .min(half_turn)
+                    .min(http_timeout)
+            }
+        };
+
         Ok(Self {
             protocol,
             base_url,
@@ -304,8 +330,9 @@ impl ApiConfig {
             max_tokens,
             max_tool_steps,
             max_history_chars,
-            http_timeout: Duration::from_millis(http_timeout_ms),
-            turn_timeout: Duration::from_secs(turn_timeout_secs),
+            http_timeout,
+            http_idle_timeout,
+            turn_timeout,
             layout: layout.clone(),
         })
     }
@@ -399,10 +426,14 @@ impl ApiEngine {
         let write_timeout = Duration::from_secs(30)
             .min(cfg.http_timeout)
             .max(Duration::from_millis(1));
+        let read_timeout = cfg
+            .http_idle_timeout
+            .min(cfg.http_timeout)
+            .max(Duration::from_millis(1));
         let http = ureq::AgentBuilder::new()
             .max_idle_connections_per_host(16)
             .timeout_connect(connect_timeout)
-            .timeout_read(cfg.http_timeout.max(Duration::from_millis(1)))
+            .timeout_read(read_timeout)
             .timeout_write(write_timeout)
             .build();
 
@@ -1428,5 +1459,89 @@ mod tests {
         );
         assert_eq!(input[5]["type"], "function_call_output");
         assert_eq!(input[5]["call_id"], "call_1");
+    }
+
+    #[test]
+    fn http_idle_timeout_recovers_from_stalled_first_attempt() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let _srv = thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.expect("accept");
+                let attempt = hits_srv.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    // Keep connection 0 open far longer than http_idle_timeout on a separate
+                    // thread so the listener immediately accepts the retry connection.
+                    thread::spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf);
+                        thread::sleep(Duration::from_millis(2500));
+                    });
+                    continue;
+                }
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let sse = concat!(
+                    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"recovered ok\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!(
+            "cook-idle-retry-{}-{}",
+            std::process::id(),
+            next_id("idle")
+        ));
+        let layout = Layout::new(tmp.clone());
+        layout.ensure_dirs().unwrap();
+        let mut cfg = ApiConfig::new(
+            ApiProtocol::OpenAi,
+            format!("http://{addr}/v1"),
+            "sk-test",
+            "gpt-test",
+            layout,
+        );
+        cfg.http_idle_timeout = Duration::from_millis(120);
+        cfg.http_timeout = Duration::from_secs(10);
+        cfg.turn_timeout = Duration::from_secs(5);
+        let engine = ApiEngine::new(cfg);
+
+        let t0 = Instant::now();
+        let res = engine
+            .run_turn(&TurnRequest {
+                system: None,
+                prompt: "ping",
+                session_id: Some("idle-retry-sess"),
+                workdir: &tmp,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("second attempt should recover cleanly");
+        assert_eq!(res.response.trim(), "recovered ok");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(
+            t0.elapsed() < Duration::from_millis(1200),
+            "expected client idle timeout recovery before server close (2500ms), got {:?}",
+            t0.elapsed()
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

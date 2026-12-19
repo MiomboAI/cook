@@ -313,7 +313,8 @@ impl ApiConfig {
             None => {
                 // Auto-bound per-read idle timeout to at most half the turn budget (floor 30s, cap 90s)
                 // so a single silently stalled TCP/SSE connection cannot starve retry recovery.
-                let half_turn = (turn_timeout / 2).max(Duration::from_secs(MIN_AUTO_IDLE_TIMEOUT_SECS));
+                let half_turn =
+                    (turn_timeout / 2).max(Duration::from_secs(MIN_AUTO_IDLE_TIMEOUT_SECS));
                 Duration::from_millis(DEFAULT_HTTP_IDLE_TIMEOUT_MS)
                     .min(half_turn)
                     .min(http_timeout)

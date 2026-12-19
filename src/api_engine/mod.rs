@@ -106,8 +106,11 @@ pub struct ApiConfig {
     pub max_history_chars: usize,
     /// Per-request overall HTTP timeout.
     pub http_timeout: Duration,
-    /// Per-read socket idle timeout (resets on every received SSE chunk; triggers retry on silent stalls).
+    /// Per-read socket & semantic content idle timeout (triggers retry on silent or keepalive-only stalls).
     pub http_idle_timeout: Duration,
+    /// Optional cap on pre-actionable streaming (before first text/tool call) on attempt 0
+    /// (`None` = auto policy; `Some(Duration::ZERO)` = disabled).
+    pub pre_action_timeout: Option<Duration>,
     /// Wall-clock deadline for one complete user turn (also bounds `bash` `timeout_secs`).
     pub turn_timeout: Duration,
     /// Instance layout (used for `state/sessions/` and the in-process `cook ctl` fast-path).
@@ -126,6 +129,7 @@ impl fmt::Debug for ApiConfig {
             .field("max_tool_steps", &self.max_tool_steps)
             .field("max_history_chars", &self.max_history_chars)
             .field("http_idle_timeout", &self.http_idle_timeout)
+            .field("pre_action_timeout", &self.pre_action_timeout)
             .field("turn_timeout", &self.turn_timeout)
             .field("root", &self.layout.root())
             .finish()
@@ -156,6 +160,7 @@ impl ApiConfig {
             max_history_chars: DEFAULT_MAX_HISTORY_CHARS,
             http_timeout: Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS),
             http_idle_timeout: Duration::from_millis(DEFAULT_HTTP_IDLE_TIMEOUT_MS),
+            pre_action_timeout: None,
             turn_timeout: Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS),
             layout,
         }
@@ -321,6 +326,10 @@ impl ApiConfig {
             }
         };
 
+        let pre_action_timeout = lookup(&["COOK_PRE_ACTION_TIMEOUT_MS"])
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(Duration::from_millis);
+
         Ok(Self {
             protocol,
             base_url,
@@ -332,6 +341,7 @@ impl ApiConfig {
             max_history_chars,
             http_timeout,
             http_idle_timeout,
+            pre_action_timeout,
             turn_timeout,
             layout: layout.clone(),
         })

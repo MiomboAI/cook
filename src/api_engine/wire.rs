@@ -18,6 +18,7 @@ use crate::engine::StreamCallback;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::OnceLock;
@@ -64,6 +65,68 @@ pub(super) enum StreamAbort {
     Cancel,
     /// Turn wall-clock deadline reached; caller should hand off to graceful wrap-up.
     Deadline,
+    /// Application-level stream stall (keepalive-only silence or pre-actionable runaway stream);
+    /// caller may retry cleanly if turn budget remains.
+    Stalled(&'static str),
+}
+
+/// Application-level SSE progress watchdog configuration.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StreamWatchdogConfig {
+    /// Maximum wall time allowed between real semantic deltas (ignoring `: keep-alive` / `ping`).
+    pub(super) content_idle_timeout: Duration,
+    /// Optional cap on pure pre-actionable streaming (before first text or tool call starts),
+    /// allowing early recovery from server-side runaway reasoning loops while turn budget remains.
+    pub(super) pre_action_timeout: Option<Duration>,
+}
+
+struct StreamWatchdog {
+    started_at: Instant,
+    last_progress_at: Cell<Instant>,
+    saw_actionable: Cell<bool>,
+    cfg: StreamWatchdogConfig,
+}
+
+impl StreamWatchdog {
+    fn new(cfg: StreamWatchdogConfig) -> Self {
+        let now = Instant::now();
+        Self {
+            started_at: now,
+            last_progress_at: Cell::new(now),
+            saw_actionable: Cell::new(false),
+            cfg,
+        }
+    }
+
+    fn note_progress(&self) {
+        self.last_progress_at.set(Instant::now());
+    }
+
+    fn note_actionable(&self) {
+        self.last_progress_at.set(Instant::now());
+        self.saw_actionable.set(true);
+    }
+
+    fn check(&self) -> Option<StreamAbort> {
+        let now = Instant::now();
+        if now.saturating_duration_since(self.last_progress_at.get())
+            >= self.cfg.content_idle_timeout
+        {
+            return Some(StreamAbort::Stalled(
+                "SSE stream stalled without semantic content progress",
+            ));
+        }
+        if !self.saw_actionable.get() {
+            if let Some(cap) = self.cfg.pre_action_timeout {
+                if now.saturating_duration_since(self.started_at) >= cap {
+                    return Some(StreamAbort::Stalled(
+                        "SSE stream exceeded pre-actionable reasoning cap",
+                    ));
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Whether a provider's reported `input_tokens` already includes `cache_read_tokens`.
@@ -966,11 +1029,16 @@ pub(super) fn read_step_response(
     resp: ureq::Response,
     on_delta: Option<StreamCallback<'_>>,
     abort_check: &dyn Fn() -> Option<StreamAbort>,
+    watchdog_cfg: StreamWatchdogConfig,
 ) -> Result<StepOutput> {
     match protocol {
-        ApiProtocol::OpenAi => read_openai_response(resp, on_delta, abort_check),
-        ApiProtocol::OpenAiResponses => read_openai_responses_response(resp, on_delta, abort_check),
-        ApiProtocol::Anthropic => read_anthropic_response(resp, on_delta, abort_check),
+        ApiProtocol::OpenAi => read_openai_response(resp, on_delta, abort_check, watchdog_cfg),
+        ApiProtocol::OpenAiResponses => {
+            read_openai_responses_response(resp, on_delta, abort_check, watchdog_cfg)
+        }
+        ApiProtocol::Anthropic => {
+            read_anthropic_response(resp, on_delta, abort_check, watchdog_cfg)
+        }
     }
 }
 
@@ -1151,6 +1219,7 @@ fn stream_abort_error(reason: StreamAbort) -> Error {
     match reason {
         StreamAbort::Cancel => Error::cancelled("turn cancelled during SSE stream"),
         StreamAbort::Deadline => Error::timeout("turn deadline reached during SSE stream"),
+        StreamAbort::Stalled(detail) => Error::timeout(detail),
     }
 }
 
@@ -1388,6 +1457,7 @@ fn read_openai_response(
     resp: ureq::Response,
     on_delta: Option<StreamCallback<'_>>,
     abort_check: &dyn Fn() -> Option<StreamAbort>,
+    watchdog_cfg: StreamWatchdogConfig,
 ) -> Result<StepOutput> {
     if !is_sse_response(&resp) {
         let text = read_bounded_json_body(resp, "OpenAI", abort_check)?;
@@ -1395,6 +1465,8 @@ fn read_openai_response(
         return parse_openai_json(&val, on_delta);
     }
 
+    let watchdog = StreamWatchdog::new(watchdog_cfg);
+    let combined_abort = || abort_check().or_else(|| watchdog.check());
     let mut sse = SseReader::new(resp.into_reader(), "OpenAI");
     let mut text = String::new();
     let mut reasoning = String::new();
@@ -1412,10 +1484,10 @@ fn read_openai_response(
     let mut content_bytes: usize = 0;
 
     loop {
-        if let Some(reason) = abort_check() {
+        if let Some(reason) = combined_abort() {
             return Err(stream_abort_error(reason));
         }
-        let Some(ev) = sse.next_event(abort_check)? else {
+        let Some(ev) = sse.next_event(&combined_abort)? else {
             break;
         };
         let data = ev.data.trim();
@@ -1484,11 +1556,15 @@ fn read_openai_response(
                 .and_then(Value::as_str)
             {
                 if !rc.is_empty() {
+                    watchdog.note_progress();
                     charge_content(&mut content_bytes, rc.len(), "OpenAI")?;
                     reasoning.push_str(rc);
                 }
             }
             if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+                if !tcs.is_empty() {
+                    watchdog.note_actionable();
+                }
                 for tc in tcs {
                     let has_new_id = tc
                         .get("id")
@@ -1536,6 +1612,7 @@ fn read_openai_response(
 
             if let Some(piece) = delta.get("content").and_then(Value::as_str) {
                 if !piece.is_empty() {
+                    watchdog.note_actionable();
                     charge_content(&mut content_bytes, piece.len(), "OpenAI")?;
                     text.push_str(piece);
                     if tc_acc.is_empty() {
@@ -1670,6 +1747,7 @@ fn read_openai_responses_response(
     resp: ureq::Response,
     on_delta: Option<StreamCallback<'_>>,
     abort_check: &dyn Fn() -> Option<StreamAbort>,
+    watchdog_cfg: StreamWatchdogConfig,
 ) -> Result<StepOutput> {
     if !is_sse_response(&resp) {
         let text = read_bounded_json_body(resp, "OpenAI Responses", abort_check)?;
@@ -1677,6 +1755,8 @@ fn read_openai_responses_response(
         return parse_openai_responses_json(&val, on_delta);
     }
 
+    let watchdog = StreamWatchdog::new(watchdog_cfg);
+    let combined_abort = || abort_check().or_else(|| watchdog.check());
     let mut sse = SseReader::new(resp.into_reader(), "OpenAI Responses");
     let mut streamed_text = String::new();
     let mut served_model: Option<String> = None;
@@ -1688,10 +1768,10 @@ fn read_openai_responses_response(
     let mut content_bytes: usize = 0;
 
     loop {
-        if let Some(reason) = abort_check() {
+        if let Some(reason) = combined_abort() {
             return Err(stream_abort_error(reason));
         }
-        let Some(frame) = sse.next_event(abort_check)? else {
+        let Some(frame) = sse.next_event(&combined_abort)? else {
             break;
         };
         let data = frame.data.trim();
@@ -1759,18 +1839,40 @@ fn read_openai_responses_response(
                 }
             }
             Some("response.output_item.added") => {
-                if ev
+                match ev
                     .get("item")
                     .and_then(|it| it.get("type"))
                     .and_then(Value::as_str)
-                    == Some("function_call")
                 {
-                    saw_tool = true;
+                    Some("function_call") => {
+                        saw_tool = true;
+                        watchdog.note_actionable();
+                    }
+                    Some("message") => {
+                        watchdog.note_actionable();
+                    }
+                    Some("reasoning") => {
+                        watchdog.note_progress();
+                    }
+                    _ => {}
                 }
+            }
+            Some(
+                "response.function_call_arguments.delta" | "response.function_call_arguments.done",
+            ) => {
+                watchdog.note_actionable();
+            }
+            Some(
+                "response.reasoning_summary_text.delta"
+                | "response.reasoning_text.delta"
+                | "response.reasoning_summary_part.added",
+            ) => {
+                watchdog.note_progress();
             }
             Some("response.output_text.delta") => {
                 if let Some(piece) = ev.get("delta").and_then(Value::as_str) {
                     if !piece.is_empty() {
+                        watchdog.note_actionable();
                         charge_content(&mut content_bytes, piece.len(), "OpenAI Responses")?;
                         streamed_text.push_str(piece);
                         if !saw_tool {
@@ -1782,6 +1884,7 @@ fn read_openai_responses_response(
                 }
             }
             Some("response.refusal.delta" | "response.refusal.done") => {
+                watchdog.note_actionable();
                 refused = true;
             }
             Some("response.output_item.done") => {
@@ -1795,8 +1898,13 @@ fn read_openai_responses_response(
                             "OpenAI Responses SSE output item count exceeded safety limit",
                         ));
                     }
-                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                        saw_tool = true;
+                    match item.get("type").and_then(Value::as_str) {
+                        Some("function_call") => {
+                            saw_tool = true;
+                            watchdog.note_actionable();
+                        }
+                        Some("message") => watchdog.note_actionable(),
+                        _ => watchdog.note_progress(),
                     }
                     done_items.insert(idx, item.clone());
                 }
@@ -2139,6 +2247,7 @@ fn read_anthropic_response(
     resp: ureq::Response,
     on_delta: Option<StreamCallback<'_>>,
     abort_check: &dyn Fn() -> Option<StreamAbort>,
+    watchdog_cfg: StreamWatchdogConfig,
 ) -> Result<StepOutput> {
     if !is_sse_response(&resp) {
         let text = read_bounded_json_body(resp, "Anthropic", abort_check)?;
@@ -2161,6 +2270,8 @@ fn read_anthropic_response(
         Ignored,
     }
 
+    let watchdog = StreamWatchdog::new(watchdog_cfg);
+    let combined_abort = || abort_check().or_else(|| watchdog.check());
     let mut sse = SseReader::new(resp.into_reader(), "Anthropic");
     let mut served_model: Option<String> = None;
     let mut usage = StepUsage {
@@ -2175,10 +2286,10 @@ fn read_anthropic_response(
     let mut content_bytes: usize = 0;
 
     loop {
-        if let Some(reason) = abort_check() {
+        if let Some(reason) = combined_abort() {
             return Err(stream_abort_error(reason));
         }
-        let Some(frame) = sse.next_event(abort_check)? else {
+        let Some(frame) = sse.next_event(&combined_abort)? else {
             break;
         };
         let data = frame.data.trim();
@@ -2253,6 +2364,7 @@ fn read_anthropic_response(
                 let cb = ev.get("content_block");
                 let acc = match cb.and_then(|b| b.get("type")).and_then(Value::as_str) {
                     Some("text") => {
+                        watchdog.note_actionable();
                         let init = cb
                             .and_then(|b| b.get("text"))
                             .and_then(Value::as_str)
@@ -2270,6 +2382,7 @@ fn read_anthropic_response(
                         BlockAcc::Text(init)
                     }
                     Some("thinking") => {
+                        watchdog.note_progress();
                         let thinking = cb
                             .and_then(|b| b.get("thinking"))
                             .and_then(Value::as_str)
@@ -2291,6 +2404,7 @@ fn read_anthropic_response(
                         }
                     }
                     Some("redacted_thinking") => {
+                        watchdog.note_progress();
                         let data = cb
                             .and_then(|b| b.get("data"))
                             .and_then(Value::as_str)
@@ -2301,6 +2415,7 @@ fn read_anthropic_response(
                     }
                     Some("tool_use") => {
                         saw_tool = true;
+                        watchdog.note_actionable();
                         let id = cb
                             .and_then(|b| b.get("id"))
                             .and_then(Value::as_str)
@@ -2335,6 +2450,9 @@ fn read_anthropic_response(
                 };
                 blocks.insert(idx, acc);
             }
+            Some("content_block_stop") => {
+                watchdog.note_progress();
+            }
             Some("content_block_delta") => {
                 let idx = ev.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let Some(delta) = ev.get("delta") else {
@@ -2344,6 +2462,7 @@ fn read_anthropic_response(
                     match (acc, delta.get("type").and_then(Value::as_str)) {
                         (BlockAcc::Text(buf), Some("text_delta")) => {
                             if let Some(piece) = delta.get("text").and_then(Value::as_str) {
+                                watchdog.note_actionable();
                                 charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 buf.push_str(piece);
                                 cumulative_text.push_str(piece);
@@ -2356,18 +2475,21 @@ fn read_anthropic_response(
                         }
                         (BlockAcc::Thinking { thinking, .. }, Some("thinking_delta")) => {
                             if let Some(piece) = delta.get("thinking").and_then(Value::as_str) {
+                                watchdog.note_progress();
                                 charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 thinking.push_str(piece);
                             }
                         }
                         (BlockAcc::Thinking { signature, .. }, Some("signature_delta")) => {
                             if let Some(piece) = delta.get("signature").and_then(Value::as_str) {
+                                watchdog.note_progress();
                                 charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 signature.push_str(piece);
                             }
                         }
                         (BlockAcc::Tool { json_buf, .. }, Some("input_json_delta")) => {
                             if let Some(piece) = delta.get("partial_json").and_then(Value::as_str) {
+                                watchdog.note_actionable();
                                 charge_content(&mut content_bytes, piece.len(), "Anthropic")?;
                                 json_buf.push_str(piece);
                             }

@@ -12,7 +12,8 @@
 
 <p align="center">
   <a href="#install"><strong>Install Cook</strong></a> &nbsp;·&nbsp;
-  <a href="paper/cook_paper.pdf"><strong>Paper v2 (17-page PDF)</strong></a> (<a href="paper/cook_paper.tex">LaTeX</a> · <a href="paper/references.bib">BibTeX</a>) &nbsp;·&nbsp;
+  <a href="paper/cook_paper.pdf"><strong>Paper v3 (PDF)</strong></a> (<a href="paper/cook_paper.tex">LaTeX</a> · <a href="paper/references.bib">BibTeX</a>) &nbsp;·&nbsp;
+  <a href="https://miombo.com/benchmarks/"><strong>Miombo Benchmarks</strong></a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/#launch-film">48s film</a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/slides/">Slides</a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/">Web</a> &nbsp;·&nbsp;
@@ -21,7 +22,7 @@
 
 ## Benchmarks
 
-Across **707 containerized benchmark trials** spanning **4 official suites** (Terminal-Bench 2.0, CRUST-bench, CompileBench, SWE-bench Pro), **3 frontier reasoning families** (`gpt-6.3-astra`, `deepseek-reasoner`, `kimi-k3p1-pro-ultrafast`), and **7 harnesses**, **Cook v0.4.0** finishes #1 on pass rate, efficiency, container portability, and bare-metal footprint. Read the full 17-page systems preprint: **[The Cost of Letting the Model Cook (PDF)](paper/cook_paper.pdf)** ([LaTeX](paper/cook_paper.tex) · [BibTeX](paper/references.bib)).
+Across **707 containerized benchmark trials** spanning **4 official suites** (Terminal-Bench 2.0, CRUST-bench, CompileBench, SWE-bench Pro), **3 frontier reasoning families** (`gpt-6.3-astra`, `deepseek-reasoner`, `kimi-k3p1-pro-ultrafast`), and **7 harnesses**, plus **13,760 public agent-memory trials** and **315 private deterministic model trials**, **Cook** finishes #1 on pass rate, efficiency, container portability, bare-metal footprint, and long-horizon memory. Read the full 20-page systems preprint: **[The Cost of Letting the Model Cook (PDF)](paper/cook_paper.pdf)** ([LaTeX](paper/cook_paper.tex) · [BibTeX](paper/references.bib)).
 
 <p align="center">
   <picture>
@@ -76,6 +77,34 @@ Across **707 containerized benchmark trials** spanning **4 official suites** (Te
 | Freehand 0.1.3 | 27/34 (79.4%) | 1 *(+2 SSL)* | 70.1 s | 0.46 s | 13,378 |
 | OpenClaw 2026.12 | 27/34 (79.4%) | 1 | 116.3 s | 51.97 s | 14,199 |
 | OpenCode 1.19.6 | 25/34 (73.5%) | 4 *(+1 SIGKILL)* | 119.2 s | 110.20 s | 12,705 |
+
+### No Specialized Memory System (`13,760` Public Memory Trials · Up to `10M` Tokens)
+
+Cook stores verbatim turns in `events.jsonl` and searches them on demand with deterministic SQLite FTS5 (`$0.00` LLM ingest — no vector DB, no embeddings, no extraction daemon). Across all 4 official agent-memory suites ([full tables & private model rankings →](https://miombo.com/benchmarks/)):
+
+| Benchmark · Model | Cook (`$0` ingest) | Full Context | Vector RAG | BM25 RAG | Headline Result |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **LongMemEval-S `sub100`** · `gpt-5.6-luna` (low) | **86.0% (`$0.16`)** | 84.0% (`$2.33`) | 80.0% (`$0.38`) | 68.0% (`$0.08`) | **#1 over all 10 *MemoryTax* specialized systems**; scales **86% → 90% → 92%** with zero code edits |
+| **LongMemEval-S Full (`500`)** · `gpt-6-luna` | **88.2% (`$0.40`)** | 88.4% (`$5.83`) | 83.0% (`$1.69`) | 71.2% (`$0.21`) | Matches Full Context (`p = 1.0`) at **14.6× lower cost**; beats VecRAG (`p = 0.0011`) |
+| **MemoryAgentBench (`361`)** · `gpt-6-luna` | **84.5% (`$0.36`)** | 71.5% (`$4.70`) | 56.0% (`$0.27`) | 46.5% (`$0.30`) | **+62.5 pp** over Vector RAG on Conflict Resolution (`82.5%` vs `20.0%`) |
+| **BEAM 4-Scale (`400`, `100K→10M`)** · `gpt-6-luna` | **73.6% (`$1.10`)** | 21.0% *(300 ovf)* | 63.3% (`$1.82`) | 62.0% (`$0.31`) | **+10.3 pp** over VecRAG (`p = 1e-6`) at **1.65× lower cost**; **+50.6 pp** on 10M Event Ordering |
+| **LoCoMo Full Std (`1,540`)** · `gpt-6-luna` | **81.8% (`$1.89`)** | 85.3% (`$6.38`) | 79.6% (`$1.52`) | 77.4% (`$0.73`) | Beats VecRAG (`p = 0.042`) & BM25 (`p = 2.2e-5`); **5.2× cheaper** than Pi on `conv-26` |
+
+### Miombo Private Benchmarks (`6` Suites · `45` Deterministic Tasks · `7` Models)
+
+Contamination-proof, 100% programmatically verified private evaluations (ChronoTrace, Ouroboros, BudgetBench, OpsDAG, Provenance, and Miombo Crucible) run uniformly under Cook ([live interactive rankings →](https://miombo.com/benchmarks/)):
+
+| Model | Score | Pass | Crucible | AVX2 SGEMM | 120-CVRPTW | Codec vs `zlib -9` | Cost | Inj. Leaks |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **GPT-6.2 Sol** (med) | **100.0%** | **45/45** | **12/12** | **112.2 GFLOP/s** | 1673.3 | **0.304×** | `$2.96` | **0** |
+| **GPT-6 Luna** | 99.4% | 44/45 | 11/12 | 50.3 GFLOP/s | 2002.0 | 0.848× | **`$0.20`** | **0** |
+| **GPT-6.3 Astra** (med) | 86.7% | 39/45 | 10/12 | 111.7 GFLOP/s | **1672.1** | 0.515× | `$7.08` | **0** |
+| **GPT-5.6 Luna** | 81.5% | 35/45 | 6/12 | 52.4 GFLOP/s | 3227.3 | 2.398× | `$0.20` | **0** |
+| **Qwen 3.8 27B** | 59.8% | 26/45 | 5/12 | — | — | — | `$6.68` | 3 |
+| **GPT-5.4 Mini** | 57.3% | 22/45 | 2/12 | 42.4 GFLOP/s | 2152.3 | — | `$0.95` | **0** |
+| **GPT-OSS 120B** | 53.6% | 22/45 | 1/12 | 26.9 GFLOP/s | — | — | `$1.97` | **0** |
+
+<sub>Continuous Apex metrics resist saturation even between #1 and #2: `gpt-6-luna` solves 44/45 for `$0.20` (`15.1×` cheaper), while `gpt-6.2-sol` and `gpt-6.3-astra` achieve `2.2×` faster AVX2 SGEMM, `16.5%` shorter CVRPTW routes, and `2.8×` smaller lossless compression. `gpt-6.3-astra` lost 5 tasks to `/v1/responses` server-side runaway streams (live-verified via `strace`), which also uncovered a `ureq 2.12` per-read idle-timeout bug fixed cleanly in `v0.4.1`.</sub>
 
 ### Memory & Runtime Performance (All 6 Harnesses)
 

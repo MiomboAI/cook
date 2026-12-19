@@ -4468,3 +4468,123 @@ fn openai_responses_streaming_tool_loop_reasoning_replay_and_incomplete_recovery
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn openai_sse_preserves_tool_call_extra_content_thought_signature() {
+    let dir = temp_dir("gemini-thought-sig");
+    let layout = cook::store::Layout::new(dir.clone());
+    layout.ensure_dirs().expect("ensure");
+
+    let recorded: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_bg = Arc::clone(&recorded);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let srv = thread::spawn(move || {
+        for step in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let mut content_len = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body);
+            let parsed: Value = serde_json::from_slice(&body).expect("json body");
+            recorded_bg.lock().expect("lock").push(parsed);
+
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            if step == 0 {
+                // Gemini OpenAI-compat SSE omits `index` and embeds `extra_content.google.thought_signature`.
+                let f1 = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "model": "gemini-4-argon",
+                        "choices": [{
+                            "delta": {
+                                "role": "assistant",
+                                "tool_calls": [{
+                                    "id": "call_gem_1",
+                                    "type": "function",
+                                    "extra_content": {
+                                        "google": { "thought_signature": "SIG_GEMINI_ROUNDTRIP_OK" }
+                                    },
+                                    "function": {
+                                        "name": "bash",
+                                        "arguments": r#"{"command":"echo GEM_OK"}"#
+                                    }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }],
+                        "usage": { "prompt_tokens": 100, "completion_tokens": 20 }
+                    })
+                );
+                let _ = stream.write_all(f1.as_bytes());
+                let _ = stream.write_all(b"data: [DONE]\n\n");
+            } else {
+                let f1 = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "model": "gemini-4-argon",
+                        "choices": [{
+                            "delta": { "role": "assistant", "content": "GEM_DONE" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 140, "completion_tokens": 8 }
+                    })
+                );
+                let _ = stream.write_all(f1.as_bytes());
+                let _ = stream.write_all(b"data: [DONE]\n\n");
+            }
+            let _ = stream.flush();
+        }
+    });
+
+    let cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        format!("http://{addr}/v1"),
+        "k",
+        "gemini-4-argon",
+        layout,
+    );
+    let engine = ApiEngine::new(cfg);
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Run echo GEM_OK",
+            session_id: Some("sess-gem"),
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("gemini tool roundtrip succeeds");
+    srv.join().expect("server thread");
+
+    assert_eq!(res.response, "GEM_DONE");
+    let reqs = recorded.lock().expect("lock");
+    assert_eq!(reqs.len(), 2);
+    let msgs = reqs[1]["messages"].as_array().expect("messages");
+    let assistant_msg = msgs
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .expect("assistant message in step 2");
+    assert_eq!(
+        assistant_msg["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+        "SIG_GEMINI_ROUNDTRIP_OK"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,6 +1,7 @@
 .env
 identity.md
 memory.md
+!docs/memory.md
 state/
 run/
 bin/

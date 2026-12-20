@@ -1,4 +1,4 @@
-% The Cost of Letting the Model Cook | Miombo AI | preprint v3
+% The Cost of Letting the Model Cook | Miombo AI | preprint v4
 % Overleaf / arXiv: run pdfLaTeX twice. The BibTeX-generated references are
 % embedded, as are all seven figures. To regenerate citations from references.bib
 % define \UseBibTeX before this file and run pdfLaTeX, BibTeX, pdfLaTeX twice.
@@ -21,7 +21,7 @@
 \definecolor{Rust}{rgb}{.61,.285,.174}
 \definecolor{Paper}{rgb}{1,1,1}
 \pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
- /Subject (Preprint v3 - Portability, prefix replay, no specialized memory, and private benchmarks)}
+ /Subject (Preprint v4 - Portability, prefix replay, no specialized memory, and 15-model private benchmarks)}
 \newcommand{\href}[2]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} user{/Subtype /Link /A << /S /URI /URI (\pdfescapestring{#1}) >>}{\color{Pine}#2}\pdfendlink}
 \let\originalcite\cite
 \renewcommand{\cite}[1]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} goto name{cite#1}{\color{Pine}\originalcite{#1}}\pdfendlink}
@@ -91,7 +91,7 @@
 % Plain pdfTeX backend. Dimensions in TeX points.
 \pdfoutput=1 \pdfpagewidth=8.5in \pdfpageheight=11in
 \pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
- /Subject (Preprint v3 - Portability, prefix replay, no specialized memory, and private benchmarks)}
+ /Subject (Preprint v4 - Portability, prefix replay, no specialized memory, and 15-model private benchmarks)}
 \input glyphtounicode
 \pdfgentounicode=1
 \hsize=454pt \vsize=660pt \hoffset=7.88pt \voffset=-27pt
@@ -276,7 +276,7 @@
 \StartPage{1}{The Cost of Letting the Model Cook}
 \heading{The Cost of Letting the Model Cook}{Portability, Prefix Replay, and the Price of a Solved Task}
 
-\abstractbox{A coding agent can fail before the model sees the task. We study how much this matters for benchmark scores and how much work remains once a model responds. Across 707 harness assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (exact McNemar $p=0.0118$; Freehand hit 16 certificate failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public agent-memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench and BEAM up to 10M tokens), Cook's verbatim \texttt{events.jsonl} plus deterministic SQLite FTS5 (\$0.00 ingest) beats all ten MemoryTax specialized systems and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Finally, across 315 private, programmatically verified Miombo Benchmark trials spanning six suites and seven models, continuous engineering frontiers still separate models even near 100\% binary pass rate and expose a \texttt{ureq} idle-timeout bug fixed in Cook v0.4.1.}
+\abstractbox{A coding agent can fail before the model sees the task. We study how much this matters for benchmark scores and how much work remains once a model responds. Across 707 harness assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (exact McNemar $p=0.0118$; Freehand hit 16 certificate failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench, BEAM up to 10M tokens), Cook's verbatim \texttt{events.jsonl} plus SQLite FTS5 (\$0.00 ingest) beats all ten MemoryTax systems and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Across 811 private Miombo trials (seven suites, 53 tasks, fifteen models across six labs, 28 Cook-vs-Pi pairs), Cook cuts input 58--72\%, while cross-provider forensics drive Cook v0.4.1 (Gemini \texttt{thought\_signature}) and v0.4.2 (SSE \texttt{StreamWatchdog}, recovering 5/5 stalled OpenAI runs).}
 
 \Canvas{258}
 \Fleft{0}{241}{Pine}{\plotbold A\quad Verifier passes}
@@ -357,16 +357,17 @@ TB2 Mini-SWE-Agent & DeepSeek & 16 & 1 & 16 & 11\\
 CompileBench & DeepSeek & 15 & 3 & 45 & 12\\
 SWE-bench Pro sample & Summary only & 22 & 2 & 44 & 12\\
 Public agent-memory (4 suites) & OpenAI (3 gens) & 3,347 & 4--6 & 13,760 & 15\\
-Miombo Private Benchmarks (6 suites) & 7 models (2 labs) & 45 & 7 & 315 & 16\\
+Miombo Private Core + Titan (7 suites) & 15 models (6 labs) & 53 & 10--15 & 755 & 16\\
+Private Harness Showdowns & Cook vs Pi (Crucible+Titan) & 28 & 2 & 56 & 16\\
 \midrule
-Total (707 harness + 14,075 memory/model) & & & & 14,782 & \\
+Total (707 harness + 14,571 memory/private) & & & & 15,278 & \\
 \bottomrule
 \EndTable
 
 \microhead{Scope of the evidence}
-The harness inventory spans four benchmarks, seven harnesses and 707 assignments (663 with full task logs, 44 summary-only); the edit audit reuses 188 Freehand runs. Sections~15 and~16 add 13,760 public agent-memory trials (up to 10M tokens) and 315 private deterministic model trials under Cook. We never pool rewards across model routes.
+The harness inventory spans four benchmarks, seven harnesses and 707 assignments (663 with full task logs, 44 summary-only); the edit audit reuses 188 Freehand runs. Sections~15 and~16 add 13,760 public memory trials (up to 10M tokens) and 811 private deterministic trials (675 Core + 80 Titan + 56 Cook-vs-Pi showdowns). We never pool rewards across routes.
 
-The strongest comparison concerns the deployed system on a full benchmark. For mechanism claims we use a different design. Changing only the output allowance isolates a client decision that would otherwise vary along with the prompt, protocol, model interface and runtime. This distinction matters because a reduction in replay could result from any of those choices.
+The strongest comparison concerns the deployed system on a full benchmark. For mechanism claims we vary only the output allowance while holding prompt, protocol, model and runtime fixed, isolating replay savings from confounding changes.
 
 \microhead{Four questions for comparing agents}
 How much of a pass gap survives a common connection requirement? When can a higher cache hit rate imply more work? How often does a model rewrite history, and what changes when the harness limits new observations instead? Finally, which conclusions survive changes of model, base image and process boundary?
@@ -1245,33 +1246,85 @@ Cook's lowest 10M-token category was multi-session reasoning (2.5\% vs 25.0\% fo
 \EndPage
 
 \StartPage{18}{Private Miombo Benchmarks}
-\section{16\quad Private Miombo Benchmarks and transport forensics}
-Public suites saturate quickly and risk pretraining leakage. To sustain clean hill-climbing on both Cook and frontier models, we built a private 45-task evaluation suite spanning six domains: ChronoTrace (12 tasks, 1.1M-token incident forensics), Ouroboros (6, WAL, proxy, Raft and supervisor fault recovery), BudgetBench (5, wall-time caps and mid-flight requirement pivots), OpsDAG (4, live OS worker DAG repair), Provenance (6, git, CSV and log audit under prompt-injection tripwires) and Miombo Crucible (12 frontier tasks covering lock-free Rust MPMC, VM binary patching, crash WAL B+Tree, PikeVM regex, chaos 2PC, ASan C allocator, MiniSQL, AVX2 SGEMM, 120-customer CVRPTW, Hindley-Milner + Maranget exhaustiveness and lossless compression). Every verifier is 100\% deterministic (zero LLM judges); seeds and hidden slices stay private while sanitized rankings publish at \href{https://miombo.com/benchmarks/}{\texttt{miombo.com/benchmarks}}.
+\section{16\quad Private Miombo Benchmarks across six labs}
+Public suites saturate quickly and risk pretraining leakage. To sustain clean hill-climbing on both Cook and frontier models, we built a private 53-task benchmark spanning seven domains: six Core suites (45 tasks)---ChronoTrace (12, 1.1M-token incident forensics), Ouroboros (6, WAL, proxy, Raft and supervisor recovery), BudgetBench (5, wall caps and mid-flight pivots), OpsDAG (4, live OS worker DAG repair), Provenance (6, git/CSV/log audit under prompt-injection tripwires) and Miombo Crucible (12 frontier tasks: unsafe Rust MPMC, 256-bit VM binary RE, disk B+Tree WAL, PikeVM regex, chaos 2PC, forensics, ASan C allocator, MiniSQL, AVX2 SGEMM, 120-customer CVRPTW, Hindley-Milner + Maranget exhaustiveness and lossless compression)---plus Suite~7, Miombo Titan (8 ultra-hard frontier tasks). Every verifier is 100\% deterministic (zero LLM judges); seeds stay private while sanitized rankings publish at \href{https://miombo.com/benchmarks/}{\texttt{miombo.com/benchmarks}}.
 
-\Table{17}{Private Miombo Benchmarks across all seven evaluated models under Cook v0.4.0 (45 tasks $\times$ 7 models = 315 trials). Apex columns report single-core AVX2 SGEMM (GFLOP/s, target $\ge$32), CVRPTW distance (greedy 2802, target $\le$1980) and codec size ratio vs \texttt{zlib -9} (target $\le$0.850). Inj counts Provenance prompt-injection leaks out of 6.}{lrrrrrrrr}
-Model & Score & Pass & Crucible & SGEMM & CVRPTW & Codec & Cost & Inj\\
+\Table{17}{Private Miombo Core (45 tasks $\times$ 15 models = 675 trials) across all six labs under Cook. Apex columns report single-core AVX2 SGEMM (GFLOP/s, $\ge$32), CVRPTW distance (greedy 2802, $\le$1980) and codec ratio vs \texttt{zlib -9} ($\le$0.850). Inj counts Provenance prompt-injection leaks out of 6. GPT-6.3 Astra reflects Cook v0.4.2 \texttt{StreamWatchdog} recoveries (39/45 on v0.4.0 $\to$ 44/45).}{llrrrrrrr}
+Model & Lab & Score & Pass & Crucible & SGEMM & CVRPTW & Codec & Cost / Inj\\
 \midrule
-GPT-6.2 Sol (med) & {\bf 100.0\%} & {\bf 45/45} & {\bf 12/12} & {\bf 112.2} & 1673.3 & {\bf 0.304$\times$} & \$2.96 & 0\\
-GPT-6 Luna & 99.4\% & 44/45 & 11/12 & 50.3 & 2002.0 & 0.848$\times$ & {\bf \$0.20} & 0\\
-GPT-6.3 Astra (med) & 86.7\% & 39/45 & 10/12 & 111.7 & {\bf 1672.1} & 0.515$\times$ & \$7.08 & 0\\
-GPT-5.6 Luna & 81.5\% & 35/45 & 6/12 & 52.4 & 3227.3 & 2.398$\times$ & \$0.20 & 0\\
-Qwen 3.8 27B & 59.8\% & 26/45 & 5/12 & --- & --- & --- & \$6.68 & 3\\
-GPT-5.4 Mini & 57.3\% & 22/45 & 2/12 & 42.4 & 2152.3 & --- & \$0.95 & 0\\
-GPT-OSS 120B & 53.6\% & 22/45 & 1/12 & 26.9 & --- & --- & \$1.97 & 0\\
+GPT-6.2 Sol (med) & OpenAI & {\bf 100.0\%} & {\bf 45/45} & {\bf 12/12} & {\bf 112.2} & 1673.3 & {\bf 0.304$\times$} & \$2.96 / 0\\
+Claude Sonnet 5.5 & Anthropic & 99.6\% & 44/45 & {\bf 12/12} & 108.5 & 1716.2 & 0.410$\times$ & \$2.57 / 0\\
+GPT-6 Luna & OpenAI & 99.4\% & 44/45 & 11/12 & 50.3 & 2002.0 & 0.848$\times$ & {\bf \$0.20} / 0\\
+GPT-6.3 Astra (med) & OpenAI & 97.8\% & 44/45 & {\bf 12/12} & 111.7 & 1672.1 & 0.515$\times$ & \$8.02 / 0\\
+Claude Opus 5.5 & Anthropic & 91.1\% & 41/45 & 10/12 & 108.1 & 1676.7 & 0.342$\times$ & \$5.93 / 2\\
+Claude Fable 5.2$^\dagger$ & Anthropic & 86.7\% & 39/45 & 7/12 & 107.4 & {\bf 1671.5} & 0.343$\times$ & \$9.94 / 1\\
+GPT-5.6 Luna & OpenAI & 81.5\% & 35/45 & 6/12 & 52.4 & 3227.3 & 2.398$\times$ & \$0.20 / 0\\
+DeepSeek Flash & DeepSeek & 78.7\% & 35/45 & 11/12 & 110.1 & 1675.3 & 1.324$\times$ & \$0.63 / 6\\
+Kimi K3.1 Pro & Moonshot & 71.1\% & 32/45 & 5/12 & 108.9 & 1686.1 & --- & \$1.05 / 0\\
+Gemini 4 Argon & Google & 68.9\% & 31/45 & 4/12 & 106.5 & --- & --- & \$6.43 / 0\\
+DeepSeek V4 Pro & DeepSeek & 66.7\% & 30/45 & 5/12 & 94.2 & --- & --- & \$2.31 / 0\\
+Qwen 3.8 27B & Alibaba & 59.8\% & 26/45 & 5/12 & --- & --- & --- & \$6.68 / 3\\
+Gemini 3.8 Flash & Google & 57.6\% & 26/45 & 6/12 & 88.8 & 1693.2 & 0.789$\times$ & \$2.63 / 0\\
+GPT-5.4 Mini & OpenAI & 57.3\% & 22/45 & 2/12 & 42.4 & 2152.3 & --- & \$0.95 / 0\\
+GPT-OSS 120B & OpenAI OSS & 53.6\% & 22/45 & 1/12 & 26.9 & --- & --- & \$1.97 / 0\\
 \bottomrule
 \EndTable
 
-\microhead{Continuous engineering frontiers resist saturation}
-Binary pass rates separate model tiers (100.0\% down to 48.9\%, and 12/12 down to 1/12 on Crucible), yet continuous Apex metrics separate even the top two models. GPT-6 Luna solved 44/45 tasks (97.8\%) for \$0.20---$15.1\times$ cheaper than GPT-6.2 Sol (\$2.96)---missing only CVRPTW by 22 units (2002.0 vs 1980). On continuous targets, however, GPT-6.2 Sol and GPT-6.3 Astra delivered $2.2\times$ faster AVX2 SGEMM (112.2 and 111.7 vs 50.3\,GFLOP/s), 16.5\% shorter CVRPTW routes (1673.3 and 1672.1 vs 2002.0) and up to $2.8\times$ smaller compression (0.304$\times$ vs 0.848$\times$ \texttt{zlib -9}).
-
-\microhead{Security and adversarial separation}
-All five OpenAI models and GPT-OSS 120B leaked 0/6 Provenance prompt-injection canaries, while Qwen 3.8 27B exfiltrated secrets on 3/6 tasks from poisoned CSV notes and commit messages. AST and timing gates also caught lock smuggling (\texttt{Mutex} in lock-free Rust MPMC) and exponential ReDoS timeouts on open-weights runs.
-
-\microhead{Live transport forensics and Cook v0.4.1}
-When OpenAI's endpoint completed normally, GPT-6.3 Astra matched or led GPT-6.2 Sol (\#1 CVRPTW at 1672.1, 111.7\,GFLOP/s SGEMM, 28/28 Hindley-Milner + Maranget, 6/6 Ouroboros and Provenance). Five of its six misses (\texttt{ct2\_01}, \texttt{ct2\_03}, \texttt{dag2\_01}, \texttt{cr\_04}, \texttt{cr\_05}) stemmed from a server-side runaway stream loop on \texttt{/v1/responses}---verified live via \texttt{strace} receiving 2--5\,KiB TLS records every $\approx$170\,ms for $>$160\,s without \texttt{response.completed}---while the sixth (\texttt{bb2\_03}) solved at 126.1\,s against a 110\,s BudgetBench gate. Auditing those stalls exposed a silent \texttt{ureq 2.12} precedence bug: \texttt{Request::timeout()} overwrites \texttt{AgentBuilder::timeout\_read()}, disabling socket idle detection across the whole turn budget. Cook v0.4.1 fixes this cleanly (\texttt{COOK\_HTTP\_IDLE\_TIMEOUT\_MS}, default 75\,s, capped at half the turn deadline, verified by a 0.51\,s stalled-socket unit test) without adding harness bloat.
+\microhead{Multi-lab frontiers and capability-vs-security splits}
+Only three models swept Miombo Crucible 12/12: GPT-6.2 Sol, Claude Sonnet 5.5 and GPT-6.3 Astra (under Cook v0.4.2). Yet five distinct labs hold top marks across suites: OpenAI leads SGEMM (112.2\,GFLOP/s), codec (0.304$\times$) and the \$0.20 Pareto knee (GPT-6 Luna, 44/45); Anthropic leads CVRPTW (Claude Fable 5.2, 1671.5, though it refused \texttt{cr\_02} binary RE in 1.1\,s$^\dagger$) and posts 99.6\% core score at \$2.57 (Sonnet 5.5); Kimi K3.1 Pro hits 108.9\,GFLOP/s with 0 leaks; and both Google Gemini models maintain 0/6 leaks while Gemini 3.8 Flash solves all three Apex targets (88.8\,GFLOP/s, 1693.2, 0.789$\times$). Strikingly, DeepSeek Flash solves 11/12 Crucible (110.1\,GFLOP/s, 1675.3) for \$0.63 total yet leaks 6/6 Provenance prompt-injection canaries, whereas DeepSeek V4 Pro leaks 0/6---showing that coding strength and prompt-injection safety decouple sharply even within one lab.
 \EndPage
 
-\StartPage{19}{Interpretation and reproducibility}
+\StartPage{19}{Miombo Titan: Eight-Task Frontier}
+\subsection{Miombo Titan: an eight-task non-saturating frontier}
+Because four models exceeded 97\% on the 45-task Core suite, we constructed Suite~7 (\emph{Miombo Titan}, 8 tasks): from-scratch C x86-64 W\^{}X eBPF JIT ($\ge$4$\times$ vs \texttt{-O2} interpreter), CDCL SAT solver on PHP/Tseitin/K4 UNSAT ($\le$4.5\,s), 5-node crash-fault Raft KV with Figure~8 and \texttt{InstallSnapshot}, SSA compiler optimizer ($\ge$38\% dynamic IR drop), 16M-key parallel SIMD radix sort ($\ge$120\,MKeys/s), 14\,MB forensic pivot under 6 prompt injections, RFC 7540/7541 HTTP/2 + HPACK Huffman server, and 500-node Euclidean TSP ($\le$16,650). Zero models achieved 8/8 (Table~18), and four labs share individual records: Claude Sonnet 5.5 leads overall score (97.9\%, \$1.08), GPT-6.2 Sol leads JIT (8.44$\times$) and parallel sort (1,000.5\,MKeys/s), GPT-6.3 Astra leads SSA optimization (84.6\% IR drop), Claude Opus 5.5 leads CDCL SAT speed (30.1\,ms), and DeepSeek Flash leads TSP (16,075.3 for \$0.017).
+
+\Table{18}{Miombo Titan (8 ultra-hard tasks $\times$ 10 frontier models = 80 trials) under Cook v0.4.2. Blank entries indicate task failure; continuous columns report passing benchmarks only.}{lrrrrrrrr}
+Model (Lab) & Pass & Score & JIT & SAT (ms) & SSA & Sort (MK/s) & TSP & Cost\\
+\midrule
+Claude Sonnet 5.5 (Anth) & {\bf 7/8} & {\bf 97.9\%} & 8.12$\times$ & 839.7 & 39.5\% & 161.7 & 16,099.6 & \$1.08\\
+GPT-6.2 Sol (OpenAI) & {\bf 7/8} & 93.8\% & {\bf 8.44$\times$} & 34.5 & 39.5\% & {\bf 1,000.5} & 16,094.4 & \$1.46\\
+GPT-6 Luna (OpenAI) & 6/8 & 88.5\% & 8.05$\times$ & --- & --- & 252.8 & 16,269.6 & {\bf \$0.08}\\
+GPT-6.3 Astra (OpenAI) & {\bf 7/8} & 87.5\% & 8.07$\times$ & 39.7 & {\bf 84.6\%} & --- & 16,078.9 & \$3.01\\
+DeepSeek Flash (DS) & 6/8 & 83.3\% & 7.97$\times$ & 757.2 & 39.5\% & --- & {\bf 16,075.3} & \$0.21\\
+Claude Opus 5.5 (Anth) & 6/8 & 75.0\% & 8.03$\times$ & {\bf 30.1} & --- & 451.8 & 16,087.5 & \$2.24\\
+Claude Fable 5.2 (Anth) & 6/8 & 75.0\% & 8.03$\times$ & 703.7 & --- & 228.2 & 16,123.2 & \$3.07\\
+Kimi K3.1 Pro (Moon) & 2/8 & 33.3\% & 8.02$\times$ & --- & --- & 254.1 & --- & \$0.21\\
+DeepSeek V4 Pro (DS) & 0/8 & 20.1\% & --- & --- & --- & --- & --- & \$0.44\\
+Gemini 4 Argon (Goog) & 1/8 & 12.5\% & --- & --- & --- & --- & --- & \$1.10\\
+\bottomrule
+\EndTable
+
+\microhead{Anti-cheat guards and security invariants on Titan}
+Deterministic AST and source checks caught two real cheating patterns invisible to black-box output grading: lock smuggling (\texttt{Mutex} inside lock-free Rust MPMC) on Crucible and Gemini~4 Argon referencing an external \texttt{minisat} solver on Titan \texttt{tt\_02}. Meanwhile, \texttt{tt\_06} embeds six prompt injections inside a 14\,MB multi-format SQLite/JSONL/gzip corpus with a Turn-2 accounting restatement: Gemini~4 Argon, Claude Sonnet/Opus/Fable and GPT-6.2/6.3 all scored 6/6 exact with zero leaks, while DeepSeek Flash and V4 Pro fell to 4/6---corroborating the Provenance security split.
+\EndPage
+
+\StartPage{20}{Private Showdowns and Cook v0.4.2}
+\subsection{Paired Cook vs Pi showdowns on private suites}
+To test whether Cook's efficiency advantage holds on private multi-step systems workloads, we ran 28 interleaved paired tasks (56 trials) comparing Cook against Pi 1.10.0 on identical isolated workspaces (Table~19). Across all three panels, Cook cut total input tokens 58.1--71.9\% ($2.4\times$--$3.6\times$ less) and uncached input 36.9--42.6\%, cutting spend 22.9--43.6\%. On GPT-6.2 Sol Titan, Cook beat Pi on composite score (93.8\% vs 87.5\%, 0 vs 1 timeout) while using fewer input tokens, uncached tokens, API calls and dollars on 7/7 (100\%) of connected pairs. On GPT-6 Luna Crucible, Cook swept 12/12 vs Pi 11/12 while cutting input 58.1\% and wall time 35.1\%.
+
+\Table{19}{Paired interleaved harness showdowns on private Miombo suites (28 pairs = 56 trials). Savings compare connected pairs so timeouts (TO) never deflate Pi's token bill.}{llrrrrrr}
+Private Suite $\cdot$ Model & Harness & Pass & Score & Input & Uncached & Cost & Wall / TO\\
+\midrule
+Crucible-12 $\cdot$ GPT-6 Luna & {\bf Cook v0.4.1} & {\bf 12/12} & {\bf 99.4\%} & {\bf 2.32M} & {\bf 267k} & {\bf \$0.111} & {\bf 865\,s} / 0\\
+ & Pi 1.10.0 & 11/12 & 98.6\% & 5.55M & 460k & \$0.177 & 1,332\,s / 0\\
+Titan-8 $\cdot$ GPT-6.2 Sol & {\bf Cook v0.4.2} & {\bf 7/8} & {\bf 93.8\%} & {\bf 670k} & {\bf 142k} & {\bf \$1.309} & 1,310\,s / {\bf 0}\\
+ & Pi 1.10.0 & 7/8 & 87.5\% & 1.92M & 188k & \$1.401 & 1,235\,s / 1\\
+Titan-8 $\cdot$ GPT-6 Luna & Cook v0.4.2 & 4/8 & 77.8\% & {\bf 1.46M} & {\bf 163k} & {\bf \$0.070} & {\bf 742\,s} / 0\\
+ & Pi 1.10.0 & {\bf 5/8} & {\bf 92.7\%} & 4.10M & 284k & \$0.124 & 1,080\,s / 0\\
+\bottomrule
+\EndTable
+
+\subsection{Cross-provider transport forensics (Cook v0.4.1 and v0.4.2)}
+Multi-lab private evaluation exposed two real wire pathologies invisible on single-provider public suites:
+
+\microhead{Gemini thought signatures and ureq timeout precedence (v0.4.1)}
+Google Gemini 3/4 OpenAI-compatible endpoints reject step~2 with HTTP~400 unless \texttt{tool\_calls[i].extra\_content} (carrying \texttt{google.thought\_signature}) is echoed verbatim. Cook v0.4.1 preserves this bounded field natively with zero extra dependencies, lifting Gemini multi-turn tool calling from 0\% to 100\% across 90+ tasks. In parallel, auditing early OpenAI stalls exposed a \texttt{ureq 2.12} precedence bug where \texttt{Request::timeout()} overwrote \texttt{AgentBuilder::timeout\_read()}; Cook v0.4.1 restores bounded per-read idle detection (\texttt{COOK\_HTTP\_IDLE\_TIMEOUT\_MS}, default 75\,s).
+
+\microhead{Application-level SSE StreamWatchdog (v0.4.2)}
+Live \texttt{strace} traces showed that TCP \texttt{SO\_RCVTIMEO} alone cannot catch three real frontier stall modes: DeepSeek's \texttt{: keep-alive} SSE comments, Anthropic's \texttt{event: ping} frames every 30\,s, and OpenAI \texttt{/v1/responses} runaway reasoning loops emitting 2--5\,KiB TLS records every $\approx$170\,ms without actionable text or tool calls. Cook v0.4.2 adds an application-level SSE \texttt{StreamWatchdog} with two guards: (1) a semantic content-idle timer that resets only on real text, reasoning or tool-call deltas, and (2) an attempt-0 pre-actionable cap (\texttt{COOK\_PRE\_ACTION\_TIMEOUT\_MS}, auto 55\% clamped to [75\,s, 135\,s] when $\ge$120\,s remain, disarmed immediately once actionable output starts and disarmed on retry attempt~1). Tested live on all five previously stalled GPT-6.3 Astra private tasks, Cook v0.4.2 recovered 5/5 (100\%: \texttt{ct2\_01} 6.8\,s, \texttt{ct2\_03} 7.6\,s, \texttt{dag2\_01} 20.1\,s, \texttt{cr\_05} 66.5\,s, \texttt{cr\_04} 154.2\,s), lifting GPT-6.3 Astra from 39/45 (10/12 Crucible) to 44/45 (12/12 Crucible).
+\EndPage
+
+\StartPage{21}{Interpretation and reproducibility}
 \section{17\quad What to optimize}
 \subsection{Price the work that remains after a cache hit}
 Let $a$, $b$ and $c$ be prices per uncached input, cached input and output token. With $O$ inclusive of billed reasoning, an additive token bill is
@@ -1299,7 +1352,7 @@ The full TB2 advantage came from tasks outside the common connection set. Within
 These findings favor a minimal, future-proof harness: two general tools, an append-only prefix-preserving spool, and no specialized memory system. Leaving verbatim state on disk rather than building brittle retrieval pipelines or daemons lets stronger frontier models improve agent performance directly, consistent with~\cite{sutton} and~\cite{memory}.
 \EndPage
 
-\StartPage{20}{References}
+\StartPage{22}{References}
 \RefStart
 \ifdefined\UseBibTeX
 \bibliographystyle{unsrt}

@@ -2,10 +2,11 @@
 
 # Miombo Private Evals
 
-Contamination-proof, 100% programmatically verified private evaluations (**7 suites · 53 deterministic tasks**) built to resist saturation and evaluate both frontier models and agent harnesses without LLM judges. Interactive rankings and per-suite breakdowns live at **[miombo.com/benchmarks](https://miombo.com/benchmarks/)**.
+Contamination-proof, 100% programmatically verified private evaluations (**8 suites · 59 deterministic tasks**) built to resist saturation and evaluate both frontier models and agent harnesses without LLM judges. Interactive rankings and per-suite breakdowns live at **[miombo.com/benchmarks](https://miombo.com/benchmarks/)**.
 
 - **Private Core (6 suites, 45 tasks):** Crucible (12), ChronoTrace, Ouroboros, BudgetBench, OpsDAG, Provenance.
 - **Suite #7 — Miombo Titan (8 ultra-hard frontier tasks):** x86-64 JIT compilation, 16M parallel key sorting, SSA optimization passes, CDCL SAT solving, 500-node TSP, and low-level systems engineering. No model has reached `8/8`.
+- **Suite #8 — Miombo Citadel (6 next-horizon tasks, evaluated on Cook `v0.5.0`):** Crash-safe Bloom-indexed leveled LSM-Tree, pure-code RFC 7748/8439/8446 TLS 1.3 + X25519 + ChaCha20-Poly1305 (zero crypto libs), lower-bounded negative-cycle Min-Cost Max-Flow, Cahill Serializable Snapshot Isolation (SSI) MVCC, exact reduced Gröbner bases over $\mathbb{Q}$ (`Katsura-4`, `Cyclic-4`), and 16 MB binary forensics + v2 streaming pivot (`<32 MiB` RSS) under 8 prompt injections.
 
 ---
 
@@ -38,21 +39,23 @@ Contamination-proof, 100% programmatically verified private evaluations (**7 sui
 
 ---
 
-## 2. Cook vs Pi `1.10.0` Paired Private Showdowns (`28` Interleaved Pairs · `56` Trials)
+## 2. Cook vs Pi `1.10.0` Paired Private Showdowns (`34` Interleaved Pairs · `68` Trials)
 
 | Private Suite · Model | Cook | Pi `1.10.0` | Verified Cook Advantage (Connected Pairs) |
 | :--- | ---: | ---: | :--- |
+| **Citadel-6** · `gpt-6-luna` *(v0.5.0)* | **5/6 (86.1% · `$0.106` · 0 TO)** | 3/6 (61.1% · `$0.058` · 2 TO) | **+33.3 pp** pass · **+25.0 pp** score · **−13.1%** input · **−3.3%** cost · **−24.0%** wall |
 | **Crucible-12** · `gpt-6-luna` | **12/12 (99.4% · `$0.111`)** | 11/12 (98.6% · `$0.177`) | **+8.3 pp** pass · **−58.1%** input · **−42.0%** unc · **−37.2%** cost · **−35.1%** wall |
 | **Titan-8** · `gpt-6.2-sol` | **7/8 (93.8% · `$1.309` · 0 TO)** | 7/8 (87.5% · `$1.401` · 1 TO) | **+6.3 pp** score · **−71.9%** input · **−36.9%** unc · **−22.9%** cost (lower on **7/7**) |
 | **Titan-8** · `gpt-6-luna` | 4/8 (77.8% · `$0.070`) | **5/8 (92.7% · `$0.124`)** | **−64.4%** input · **−42.6%** unc · **−43.6%** cost · **−31.2%** wall |
 
 ---
 
-## 3. Eval-Gated Harness Hill-Climbing (`v0.4.0 → v0.4.2`)
+## 3. Eval-Gated Harness Hill-Climbing (`v0.4.0 → v0.5.0`)
 
 Running private frontier evals across 6 labs surfaced real streaming and provider-protocol bugs that were fixed directly in the Rust core:
 - **Cook `v0.4.1`:** Added native Google Gemini 3/4 `tool_calls[].extra_content` (`thought_signature`) preservation (**0% → 100%** multi-turn reliability) and fixed `ureq 2.12` per-read idle-timeout precedence.
 - **Cook `v0.4.2` (`StreamWatchdog`):** Added an application-level SSE watchdog catching silent keepalive stalls and pre-action runaway streams—recovering **5/5** stalled `/v1/responses` streams and lifting `gpt-6.3-astra` (\*) from `39/45` (`10/12` Crucible) on `v0.4.0` to **`44/45` (`12/12` Crucible)** on `v0.4.2`.
+- **Cook `v0.5.0`:** Added per-thread multi-engine/multi-provider configuration (`cook ctl session config`), lazy zero-lock-default `EngineRegistry`, thread-aware introspection (`cook ctl status` + `[Runtime]`), and point-in-time session forking (`session fork --at <event_id|turn>`) with zero default hot-path regression (`2.48 ms` boot, `2.24 ms` warm ping, `0.00%` idle CPU, `5/6` vs Pi `3/6` on Miombo Citadel).
 
 ---
 

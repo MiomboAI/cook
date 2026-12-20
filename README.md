@@ -51,7 +51,7 @@ Across **707 official container trials**, **13,760 public agent-memory trials**,
 | **Terminal-Bench 2.0 (89 tasks · GPT-6.3-Astra)** | **73/89 (82.0%, 0 SSL)** vs Freehand `61/89` (`+13.5 pp`, `p = 0.0118`) · **−38.0%** input · **−34.1%** calls | [Benchmarks →](docs/benchmarks.md) |
 | **Multi-Model & 6-Harness Suites (707 trials)** | **#1** across TB2, CRUST (`18/18` Astra), CompileBench (`15/15` incl. Alpine `musl`), 6-harness DeepSeek (`29/34`, `0` TO) | [Benchmarks →](docs/benchmarks.md) |
 | **Long-Horizon Memory (`13,760` trials, to `10M`)** | **86.0%** LongMemEval (`#1` over all 10 *MemoryTax* systems, `$0` ingest) · **84.5%** MemoryAgentBench · **73.6%** BEAM `10M` | [Memory →](docs/memory.md) |
-| **Private Frontier Evals (`53` tasks · `15` models)** | **−58% to −72%** input & **−23% to −44%** cost vs Pi on Crucible & Titan · **5/5** stalled streams recovered (`v0.4.2`) | [Private Evals →](docs/private-evals.md) |
+| **Private Frontier Evals (`59` tasks · `15` models)** | **5/6 vs Pi 3/6** on Citadel (`v0.5.0`) · **−58% to −72%** input vs Pi on Crucible & Titan · **5/5** stalled streams recovered | [Private Evals →](docs/private-evals.md) |
 | **Footprint & Speed (`ubuntu:22.04`)** | **3.1 MiB** binary · **3.98 ms** cold boot · **3.3 MiB** peak RAM (`441×` < OpenClaw) · **16.8 ms** ping (`637×` < Hermes) | [Performance →](docs/performance.md) |
 
 ## Install

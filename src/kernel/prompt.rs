@@ -330,52 +330,7 @@ pub(super) fn render_runtime_section_with_config(
         line2_parts.push(format!("parent={parent}"));
     }
     if let Some(cfg) = thread_cfg.filter(|c| !c.is_empty()) {
-        let mut active: Vec<&str> = Vec::new();
-        if cfg.engine.is_some() {
-            active.push("engine");
-        }
-        if cfg.model.is_some() {
-            active.push("model");
-        }
-        if cfg.effort.is_some() {
-            active.push("effort");
-        }
-        if cfg.service_tier.is_some() {
-            active.push("service_tier");
-        }
-        if cfg.api_url.is_some() {
-            active.push("api_url");
-        }
-        if cfg.api_key_env.is_some() {
-            active.push("api_key_env");
-        }
-        if cfg.workdir.is_some() {
-            active.push("workdir");
-        }
-        if cfg.max_tool_steps.is_some() {
-            active.push("max_tool_steps");
-        }
-        if cfg.turn_timeout_secs.is_some() {
-            active.push("turn_timeout_secs");
-        }
-        if cfg.max_tokens.is_some() {
-            active.push("max_tokens");
-        }
-        if cfg.max_history_chars.is_some() {
-            active.push("max_history_chars");
-        }
-        if cfg.ephemeral.is_some() {
-            active.push("ephemeral");
-        }
-        if cfg.include_memory_md.is_some() {
-            active.push("include_memory_md");
-        }
-        if cfg.stream.is_some() {
-            active.push("stream");
-        }
-        if cfg.system_append.is_some() {
-            active.push("system_append");
-        }
+        let active = cfg.active_override_names();
         if !active.is_empty() {
             line2_parts.push(format!("thread_overrides={}", active.join(",")));
         }

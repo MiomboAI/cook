@@ -1,13 +1,13 @@
 //! Live self-introspection and working-memory curation (`status`, `daemons`, `sessions`, `session`).
 
+use super::config::{apply_thread_config_to_status_runtime, session_config_value};
 use super::next_flag_value;
 use super::ops::collect_declared_config_files_from;
-use crate::api_engine::ApiProtocol;
 use crate::error::{Error, Result};
 use crate::store::{
     create_private_dirs, discover_plugins, discover_tool_plugins, host_name, is_pid_alive, next_id,
-    now_ms, parse_env_file, sanitize_endpoint_url, write_json_atomic, Address, EventLog,
-    InboxSpool, Layout, PluginKind, ThreadConfig, ThreadRecord, ThreadStore, TimerStore,
+    now_ms, parse_env_file, write_json_atomic, Address, EventLog, InboxSpool, Layout, PluginKind,
+    ThreadRecord, ThreadStore, TimerStore,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -85,7 +85,7 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
     let thread_config = current_thread.as_ref().and_then(|t| t.config.clone());
     let runtime = apply_thread_config_to_status_runtime(
         default_runtime.clone(),
-        thread_config.as_ref(),
+        thread_config.as_deref(),
         &mut workdir,
         &mut subagents,
     );
@@ -181,101 +181,6 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
     out
 }
 
-fn apply_thread_config_to_status_runtime(
-    mut runtime: Value,
-    thread_cfg: Option<&ThreadConfig>,
-    workdir: &mut Value,
-    subagents: &mut Value,
-) -> Value {
-    let Some(cfg) = thread_cfg else {
-        return runtime;
-    };
-    if let Some(wd) = cfg.workdir.as_ref() {
-        *workdir = json!(wd);
-    }
-    if cfg.subagent_engine.is_some()
-        || cfg.subagent_model.is_some()
-        || cfg.subagent_effort.is_some()
-    {
-        if !subagents.is_object() {
-            *subagents = json!({});
-        }
-        if let Some(map) = subagents.as_object_mut() {
-            if let Some(e) = cfg.subagent_engine.as_deref() {
-                map.insert("engine".into(), json!(e));
-            }
-            if let Some(m) = cfg.subagent_model.as_deref() {
-                map.insert("model".into(), json!(m));
-            }
-            if let Some(ef) = cfg.subagent_effort.as_deref() {
-                map.insert("effort".into(), json!(ef));
-            }
-        }
-    }
-    if !runtime.is_object() {
-        runtime = json!({});
-    }
-    if let Some(map) = runtime.as_object_mut() {
-        let default_eng = map
-            .get("engine")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if let Some(eng) = cfg.engine.as_deref() {
-            let eng_lc = eng.to_ascii_lowercase();
-            if eng_lc != default_eng {
-                map.insert("engine".into(), json!(eng_lc));
-                if ApiProtocol::from_engine_name(&eng_lc).is_some() {
-                    map.insert("kind".into(), json!("api"));
-                } else if eng_lc == "command" {
-                    map.insert("kind".into(), json!("command"));
-                    map.remove("api_url");
-                } else {
-                    map.insert("kind".into(), json!("plugin"));
-                    map.remove("api_url");
-                }
-                if cfg.model.is_none() {
-                    map.remove("model");
-                }
-                if cfg.effort.is_none() {
-                    map.remove("effort");
-                }
-                if cfg.service_tier.is_none() {
-                    map.remove("service_tier");
-                }
-                if cfg.api_url.is_none() {
-                    map.remove("api_url");
-                }
-            }
-        }
-        if let Some(m) = cfg.model.as_deref() {
-            map.insert("model".into(), json!(m));
-        }
-        if let Some(ef) = cfg.effort.as_deref() {
-            map.insert("effort".into(), json!(ef));
-        }
-        if let Some(tier) = cfg.service_tier.as_deref() {
-            map.insert("service_tier".into(), json!(tier));
-        }
-        if let Some(url) = cfg.api_url.as_deref() {
-            map.insert("api_url".into(), json!(sanitize_endpoint_url(url)));
-        }
-        if let Some(steps) = cfg.max_tool_steps {
-            map.insert("max_tool_steps".into(), json!(steps));
-        }
-        if let Some(secs) = cfg.turn_timeout_secs {
-            map.insert("turn_timeout_secs".into(), json!(secs));
-        }
-        if let Some(toks) = cfg.max_tokens {
-            map.insert("max_tokens".into(), json!(toks));
-        }
-        if let Some(chars) = cfg.max_history_chars {
-            map.insert("max_history_chars".into(), json!(chars));
-        }
-    }
-    runtime
-}
-
 pub(super) fn daemons_value(layout: &Layout) -> Value {
     let snap = read_daemons_snapshot(layout);
     let daemons = snap
@@ -353,7 +258,7 @@ fn session_file_stats(layout: &Layout, session_id: &str) -> Option<SessionStats>
 
 enum SessionCandidate {
     Stored {
-        rec: Box<ThreadRecord>,
+        rec: ThreadRecord,
         active: Option<Value>,
     },
     ActiveOnly {
@@ -416,14 +321,7 @@ pub(super) fn sessions_value(
             .as_ref()
             .and_then(|a| a.get("started_ms").and_then(Value::as_u64))
             .unwrap_or(rec.updated_ms);
-        candidates.push((
-            in_flight,
-            sort_ts,
-            SessionCandidate::Stored {
-                rec: Box::new(rec),
-                active,
-            },
-        ));
+        candidates.push((in_flight, sort_ts, SessionCandidate::Stored { rec, active }));
     }
 
     for (addr_str, active) in &active_by_addr {
@@ -516,454 +414,6 @@ pub(super) fn session_command_value(layout: &Layout, args: &[String]) -> Result<
         Some("fork") => session_fork_value(layout, &args[1..]),
         _ => session_detail_value(layout, args),
     }
-}
-
-pub(super) const SESSION_CONFIG_USAGE: &str = "\
-usage: cook ctl session config <addr> [options]
-  --engine <name|inherit>            Native API (openai-responses, openai, anthropic) or plugin (claude, codex, pi, ...)
-  --model <id|inherit>               Any model ID accepted by the engine/provider
-  --effort <level|inherit>           Reasoning effort (none, off, minimal, low, medium, high, xhigh, max)
-  --service-tier <tier|inherit>      OpenAI service tier (fast, priority, flex, auto)
-  --api-url <url|inherit>            Custom base URL for OpenAI/Anthropic-compatible providers
-  --api-key-env <VAR|inherit>        Env/.env variable name holding the API key (never a raw secret)
-  --fallback-engine <name|inherit>   Per-thread 1-hop failover engine
-  --fallback-model <id|inherit>      Per-thread 1-hop failover model
-  --fallback-effort <level|inherit>  Per-thread 1-hop failover effort
-  --workdir <path|inherit>           Per-thread bash/tool working directory
-  --subagent-engine <name|inherit>   Engine used by subagents spawned from this thread
-  --subagent-model <id|inherit>      Model used by subagents spawned from this thread
-  --subagent-effort <level|inherit>  Effort used by subagents spawned from this thread
-  --max-tool-steps <N|inherit>       Per-turn tool loop step budget
-  --turn-timeout-secs <N|inherit>    Per-turn wall-clock timeout in seconds
-  --max-tokens <N|inherit>           Per-turn max output tokens
-  --max-history-chars <N|inherit>    Context trim budget in chars (>= 12000)
-  --system-append <text|inherit>     Extra thread-scoped instructions appended to system prompt
-  --ephemeral <true|false|inherit>   Stateless one-shot mode (fresh session every turn)
-  --include-memory-md <bool|inherit> Include/omit L0 memory.md in this thread's system prompt
-  --parent-addr <addr|inherit>       Parent thread address for forked/inline-reply threads
-  --stream <true|false|inherit>      Enable/disable partial streaming previews on this thread
-  --reset                            Clear all per-thread overrides back to agent defaults
-  (Use `inherit`, `default`, or `clear` to unset an individual field.)";
-
-fn available_engine_names(layout: &Layout) -> Vec<String> {
-    let mut names: Vec<String> = vec![
-        "anthropic".into(),
-        "openai".into(),
-        "openai-responses".into(),
-    ];
-    if layout.resolve_env(&["COOK_COMMAND"]).is_some() {
-        names.push("command".into());
-    }
-    for plugin in discover_plugins(layout, PluginKind::Engine) {
-        if plugin.entrypoint("run").is_some() && !names.iter().any(|n| n == &plugin.name) {
-            names.push(plugin.name);
-        }
-    }
-    names.sort();
-    names
-}
-
-fn validate_engine_name(layout: &Layout, raw: &str, flag: &str) -> Result<String> {
-    let clean = raw.trim().to_ascii_lowercase();
-    if clean.is_empty() {
-        return Err(Error::invalid_input(format!("{flag} must be non-empty")));
-    }
-    if ApiProtocol::from_engine_name(&clean).is_some() || clean == "command" {
-        return Ok(clean);
-    }
-    let plugins = discover_plugins(layout, PluginKind::Engine);
-    if plugins
-        .iter()
-        .any(|p| p.name.eq_ignore_ascii_case(&clean) && p.entrypoint("run").is_some())
-    {
-        return Ok(clean);
-    }
-    let available = available_engine_names(layout).join(", ");
-    Err(Error::invalid_input(format!(
-        "unknown engine {clean:?} for {flag}; available engines: {available}"
-    )))
-}
-
-fn is_clear_keyword(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "inherit" | "default" | "clear"
-    )
-}
-
-fn parse_bool_flag(raw: &str, flag: &str) -> Result<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => Ok(true),
-        "false" | "0" | "no" | "off" => Ok(false),
-        _ => Err(Error::invalid_input(format!(
-            "{flag} expects true|false|inherit, got {raw:?}"
-        ))),
-    }
-}
-
-fn validate_http_url(raw: &str, flag: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| {
-            Error::invalid_input(format!(
-                "{flag} must start with http:// or https://, got {raw:?}"
-            ))
-        })?;
-    if rest.is_empty() || rest.starts_with('/') || rest.chars().any(char::is_whitespace) {
-        return Err(Error::invalid_input(format!(
-            "{flag} must be a valid URL without whitespace, got {raw:?}"
-        )));
-    }
-    Ok(trimmed.to_string())
-}
-
-enum ConfigOp {
-    Reset,
-    Engine(Option<String>),
-    Model(Option<String>),
-    Effort(Option<String>),
-    ServiceTier(Option<String>),
-    ApiUrl(Option<String>),
-    ApiKeyEnv(Option<String>),
-    FallbackEngine(Option<String>),
-    FallbackModel(Option<String>),
-    FallbackEffort(Option<String>),
-    Workdir(Option<PathBuf>),
-    SubagentEngine(Option<String>),
-    SubagentModel(Option<String>),
-    SubagentEffort(Option<String>),
-    MaxToolSteps(Option<usize>),
-    TurnTimeoutSecs(Option<u64>),
-    MaxTokens(Option<u32>),
-    MaxHistoryChars(Option<usize>),
-    SystemAppend(Option<String>),
-    Ephemeral(Option<bool>),
-    IncludeMemoryMd(Option<bool>),
-    ParentAddr(Option<Address>),
-    Stream(Option<bool>),
-}
-
-fn parse_opt_text(raw: &str, flag: &str) -> Result<Option<String>> {
-    if is_clear_keyword(raw) {
-        return Ok(None);
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(Error::invalid_input(format!(
-            "{flag} must be non-empty (use `inherit` to clear)"
-        )));
-    }
-    Ok(Some(trimmed.to_string()))
-}
-
-fn session_config_value(layout: &Layout, args: &[String]) -> Result<Value> {
-    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
-        return Err(Error::invalid_input(SESSION_CONFIG_USAGE));
-    }
-    let addr = Address::try_new(&args[0])?;
-    let mut ops: Vec<ConfigOp> = Vec::new();
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--reset" => {
-                ops.push(ConfigOp::Reset);
-                i += 1;
-            }
-            "--engine" => {
-                let raw = next_flag_value(args, &mut i, "--engine")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(validate_engine_name(layout, raw, "--engine")?)
-                };
-                ops.push(ConfigOp::Engine(val));
-            }
-            "--model" => {
-                let raw = next_flag_value(args, &mut i, "--model")?;
-                ops.push(ConfigOp::Model(parse_opt_text(raw, "--model")?));
-            }
-            "--effort" => {
-                let raw = next_flag_value(args, &mut i, "--effort")?;
-                ops.push(ConfigOp::Effort(parse_opt_text(raw, "--effort")?));
-            }
-            "--service-tier" => {
-                let raw = next_flag_value(args, &mut i, "--service-tier")?;
-                ops.push(ConfigOp::ServiceTier(parse_opt_text(
-                    raw,
-                    "--service-tier",
-                )?));
-            }
-            "--api-url" => {
-                let raw = next_flag_value(args, &mut i, "--api-url")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(validate_http_url(raw, "--api-url")?)
-                };
-                ops.push(ConfigOp::ApiUrl(val));
-            }
-            "--api-key-env" => {
-                let raw = next_flag_value(args, &mut i, "--api-key-env")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    ThreadConfig::validate_api_key_env(raw)?;
-                    Some(raw.trim().to_string())
-                };
-                ops.push(ConfigOp::ApiKeyEnv(val));
-            }
-            "--fallback-engine" => {
-                let raw = next_flag_value(args, &mut i, "--fallback-engine")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(validate_engine_name(layout, raw, "--fallback-engine")?)
-                };
-                ops.push(ConfigOp::FallbackEngine(val));
-            }
-            "--fallback-model" => {
-                let raw = next_flag_value(args, &mut i, "--fallback-model")?;
-                ops.push(ConfigOp::FallbackModel(parse_opt_text(
-                    raw,
-                    "--fallback-model",
-                )?));
-            }
-            "--fallback-effort" => {
-                let raw = next_flag_value(args, &mut i, "--fallback-effort")?;
-                ops.push(ConfigOp::FallbackEffort(parse_opt_text(
-                    raw,
-                    "--fallback-effort",
-                )?));
-            }
-            "--workdir" => {
-                let raw = next_flag_value(args, &mut i, "--workdir")?;
-                let val = parse_opt_text(raw, "--workdir")?.map(PathBuf::from);
-                ops.push(ConfigOp::Workdir(val));
-            }
-            "--subagent-engine" => {
-                let raw = next_flag_value(args, &mut i, "--subagent-engine")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(validate_engine_name(layout, raw, "--subagent-engine")?)
-                };
-                ops.push(ConfigOp::SubagentEngine(val));
-            }
-            "--subagent-model" => {
-                let raw = next_flag_value(args, &mut i, "--subagent-model")?;
-                ops.push(ConfigOp::SubagentModel(parse_opt_text(
-                    raw,
-                    "--subagent-model",
-                )?));
-            }
-            "--subagent-effort" => {
-                let raw = next_flag_value(args, &mut i, "--subagent-effort")?;
-                ops.push(ConfigOp::SubagentEffort(parse_opt_text(
-                    raw,
-                    "--subagent-effort",
-                )?));
-            }
-            "--max-tool-steps" => {
-                let raw = next_flag_value(args, &mut i, "--max-tool-steps")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    let n = raw
-                        .trim()
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|&v| v > 0)
-                        .ok_or_else(|| {
-                            Error::invalid_input("--max-tool-steps must be a positive integer")
-                        })?;
-                    Some(n)
-                };
-                ops.push(ConfigOp::MaxToolSteps(val));
-            }
-            "--turn-timeout-secs" => {
-                let raw = next_flag_value(args, &mut i, "--turn-timeout-secs")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    let n = raw
-                        .trim()
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|&v| v > 0)
-                        .ok_or_else(|| {
-                            Error::invalid_input("--turn-timeout-secs must be a positive integer")
-                        })?;
-                    Some(n)
-                };
-                ops.push(ConfigOp::TurnTimeoutSecs(val));
-            }
-            "--max-tokens" => {
-                let raw = next_flag_value(args, &mut i, "--max-tokens")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    let n = raw
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|&v| v > 0)
-                        .ok_or_else(|| {
-                            Error::invalid_input("--max-tokens must be a positive integer")
-                        })?;
-                    Some(n)
-                };
-                ops.push(ConfigOp::MaxTokens(val));
-            }
-            "--max-history-chars" => {
-                let raw = next_flag_value(args, &mut i, "--max-history-chars")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    let n = raw
-                        .trim()
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|&v| v >= 12_000)
-                        .ok_or_else(|| {
-                            Error::invalid_input("--max-history-chars must be an integer >= 12000")
-                        })?;
-                    Some(n)
-                };
-                ops.push(ConfigOp::MaxHistoryChars(val));
-            }
-            "--system-append" => {
-                let raw = next_flag_value(args, &mut i, "--system-append")?;
-                ops.push(ConfigOp::SystemAppend(parse_opt_text(
-                    raw,
-                    "--system-append",
-                )?));
-            }
-            "--ephemeral" => {
-                let raw = next_flag_value(args, &mut i, "--ephemeral")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(parse_bool_flag(raw, "--ephemeral")?)
-                };
-                ops.push(ConfigOp::Ephemeral(val));
-            }
-            "--include-memory-md" => {
-                let raw = next_flag_value(args, &mut i, "--include-memory-md")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(parse_bool_flag(raw, "--include-memory-md")?)
-                };
-                ops.push(ConfigOp::IncludeMemoryMd(val));
-            }
-            "--parent-addr" => {
-                let raw = next_flag_value(args, &mut i, "--parent-addr")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(Address::try_new(raw)?)
-                };
-                ops.push(ConfigOp::ParentAddr(val));
-            }
-            "--stream" => {
-                let raw = next_flag_value(args, &mut i, "--stream")?;
-                let val = if is_clear_keyword(raw) {
-                    None
-                } else {
-                    Some(parse_bool_flag(raw, "--stream")?)
-                };
-                ops.push(ConfigOp::Stream(val));
-            }
-            "-h" | "--help" => {
-                return Err(Error::invalid_input(SESSION_CONFIG_USAGE));
-            }
-            other => {
-                return Err(Error::invalid_input(format!(
-                    "unknown session config option: {other}\n\n{SESSION_CONFIG_USAGE}"
-                )));
-            }
-        }
-    }
-
-    let store = ThreadStore::new(layout.threads_dir());
-    let available = available_engine_names(layout);
-    let (updated, rec) = if ops.is_empty() {
-        (false, store.load(&addr)?)
-    } else {
-        let saved = store.update_config(&addr, |cfg| {
-            for op in &ops {
-                match op {
-                    ConfigOp::Reset => *cfg = ThreadConfig::default(),
-                    ConfigOp::Engine(v) => cfg.engine.clone_from(v),
-                    ConfigOp::Model(v) => cfg.model.clone_from(v),
-                    ConfigOp::Effort(v) => cfg.effort.clone_from(v),
-                    ConfigOp::ServiceTier(v) => cfg.service_tier.clone_from(v),
-                    ConfigOp::ApiUrl(v) => cfg.api_url.clone_from(v),
-                    ConfigOp::ApiKeyEnv(v) => cfg.api_key_env.clone_from(v),
-                    ConfigOp::FallbackEngine(v) => cfg.fallback_engine.clone_from(v),
-                    ConfigOp::FallbackModel(v) => cfg.fallback_model.clone_from(v),
-                    ConfigOp::FallbackEffort(v) => cfg.fallback_effort.clone_from(v),
-                    ConfigOp::Workdir(v) => cfg.workdir.clone_from(v),
-                    ConfigOp::SubagentEngine(v) => cfg.subagent_engine.clone_from(v),
-                    ConfigOp::SubagentModel(v) => cfg.subagent_model.clone_from(v),
-                    ConfigOp::SubagentEffort(v) => cfg.subagent_effort.clone_from(v),
-                    ConfigOp::MaxToolSteps(v) => cfg.max_tool_steps = *v,
-                    ConfigOp::TurnTimeoutSecs(v) => cfg.turn_timeout_secs = *v,
-                    ConfigOp::MaxTokens(v) => cfg.max_tokens = *v,
-                    ConfigOp::MaxHistoryChars(v) => cfg.max_history_chars = *v,
-                    ConfigOp::SystemAppend(v) => cfg.system_append.clone_from(v),
-                    ConfigOp::Ephemeral(v) => cfg.ephemeral = *v,
-                    ConfigOp::IncludeMemoryMd(v) => cfg.include_memory_md = *v,
-                    ConfigOp::ParentAddr(v) => cfg.parent_addr.clone_from(v),
-                    ConfigOp::Stream(v) => cfg.stream = *v,
-                }
-            }
-            Ok(())
-        })?;
-        (true, Some(saved))
-    };
-
-    let mut warnings: Vec<String> = Vec::new();
-    if let Some(cfg) = rec.as_ref().and_then(|r| r.config.as_ref()) {
-        if let Some(key_var) = cfg.api_key_env.as_deref() {
-            if layout.resolve_env(&[key_var]).is_none() {
-                warnings.push(format!(
-                    "api_key_env {key_var:?} is not currently set in process env or .env"
-                ));
-            }
-        }
-        if (cfg.api_url.is_some() || cfg.api_key_env.is_some()) && cfg.model.is_none() {
-            warnings.push(
-                "custom api_url/api_key_env is set without --model; set --model <id> before running a turn"
-                    .into(),
-            );
-        }
-        if let Some(wd) = cfg.workdir.as_ref() {
-            if !wd.is_dir() {
-                warnings.push(format!(
-                    "workdir {} does not currently exist on disk",
-                    wd.display()
-                ));
-            }
-        }
-    }
-
-    let mut out = json!({
-        "addr": addr,
-        "updated": updated,
-        "config": rec.as_ref().and_then(|r| r.config.clone()),
-        "engine": rec.as_ref().and_then(|r| r.engine.clone()),
-        "last_model": rec.as_ref().and_then(|r| r.last_model.clone()),
-        "available_engines": available,
-    });
-    if !warnings.is_empty() {
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert("warnings".into(), json!(warnings));
-        }
-    }
-    Ok(out)
 }
 
 fn session_reset_value(layout: &Layout, args: &[String]) -> Result<Value> {
@@ -1218,7 +668,7 @@ fn session_fork_value(layout: &Layout, args: &[String]) -> Result<Value> {
     let dst_prev = store.load(&dst_addr)?;
     let expected_rev = dst_prev.as_ref().map_or(0, |r| r.revision);
     let next_rev = expected_rev.saturating_add(1);
-    let mut dst_cfg = src_rec.config.unwrap_or_default();
+    let mut dst_cfg = src_rec.config.map_or_else(Default::default, |b| *b);
     dst_cfg.parent_addr = Some(src_addr.clone());
     let saved = store.save_if_revision(
         &ThreadRecord {
@@ -1231,7 +681,7 @@ fn session_fork_value(layout: &Layout, args: &[String]) -> Result<Value> {
             engine: src_rec.engine,
             prompt_hash: src_rec.prompt_hash,
             fallback_catchup: src_rec.fallback_catchup,
-            config: dst_cfg.into_option(),
+            config: dst_cfg.into_boxed_option(),
         },
         expected_rev,
     )?;

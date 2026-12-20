@@ -190,22 +190,20 @@ fn thread_config_store_roundtrip_validation_and_mid_turn_preservation() {
 
     // Turn finishes with expected_rev=0 and config=None; `save_turn_if_revision` MUST succeed
     // and preserve the mid-turn config update!
+    let mut committed_rec = ThreadRecord {
+        addr: addr.clone(),
+        session_id: Some("sid-2".into()),
+        last_model: Some("gpt-5.4".into()),
+        updated_ms: 200,
+        usage: None,
+        revision: 0,
+        engine: Some("openai-responses".into()),
+        prompt_hash: Some(99),
+        fallback_catchup: None,
+        config: None,
+    };
     let committed = store
-        .save_turn_if_revision(
-            &ThreadRecord {
-                addr: addr.clone(),
-                session_id: Some("sid-2".into()),
-                last_model: Some("gpt-5.4".into()),
-                updated_ms: 200,
-                usage: None,
-                revision: 0,
-                engine: Some("openai-responses".into()),
-                prompt_hash: Some(99),
-                fallback_catchup: None,
-                config: None,
-            },
-            0,
-        )
+        .save_turn_if_revision(&mut committed_rec, 0)
         .expect("save_turn_if_revision");
     assert!(committed);
     let after_turn = store.load(&addr).expect("load").expect("present");
@@ -230,22 +228,20 @@ fn thread_config_store_roundtrip_validation_and_mid_turn_preservation() {
         Some("gpt-6.3-astra")
     );
 
+    let mut stale_rec = ThreadRecord {
+        addr: addr.clone(),
+        session_id: Some("stale-sid".into()),
+        last_model: None,
+        updated_ms: 300,
+        usage: None,
+        revision: 0,
+        engine: None,
+        prompt_hash: None,
+        fallback_catchup: None,
+        config: None,
+    };
     let stale = store
-        .save_turn_if_revision(
-            &ThreadRecord {
-                addr: addr.clone(),
-                session_id: Some("stale-sid".into()),
-                last_model: None,
-                updated_ms: 300,
-                usage: None,
-                revision: 0,
-                engine: None,
-                prompt_hash: None,
-                fallback_catchup: None,
-                config: None,
-            },
-            0,
-        )
+        .save_turn_if_revision(&mut stale_rec, 0)
         .expect("stale save check");
     assert!(!stale, "stale turn save must be rejected after reset");
 

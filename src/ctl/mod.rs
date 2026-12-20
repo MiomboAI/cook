@@ -1,10 +1,12 @@
 //! Control CLI (`cook ctl`) operating directly on file spools and comms/tool plugin `ctl` entrypoints.
 //!
-//! Organized into three clean submodules:
+//! Organized into four clean submodules:
 //! - `mod.rs`: command dispatch, dynamic plugin usage/hints, and plugin `ctl` execution
+//! - `config`: per-thread configuration (`session config`) and thread-aware status overlay
 //! - `introspect`: read/curate self-introspection (`status`, `daemons`, `sessions`, `session [reset|compact|fork]`)
 //! - `ops`: operational control (`check`, `promote`, `wake`, `event`, `cancel`, `restart`, `reload`)
 
+mod config;
 mod introspect;
 mod ops;
 
@@ -55,7 +57,7 @@ pub fn dispatch_ctl(
     if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         if cmd == "session" && rest.first().map(String::as_str) == Some("config") {
             return Ok(CtlDispatch::InProcess(
-                introspect::SESSION_CONFIG_USAGE.to_string(),
+                config::SESSION_CONFIG_USAGE.to_string(),
             ));
         }
         if let Some(help) = builtin_help(cmd.as_str()) {

@@ -2246,7 +2246,7 @@ impl KernelCore {
             }
         };
         let initial_revision = existing.as_ref().map_or(0, |r| r.revision);
-        let thread_cfg = existing.as_ref().and_then(|r| r.config.as_ref());
+        let thread_cfg = existing.as_ref().and_then(|r| r.config.as_deref());
         let is_heartbeat = event.kind == EventKind::Signal && event.sender == "heartbeat";
         let stateless_heartbeat = is_heartbeat
             && self
@@ -2877,7 +2877,7 @@ impl KernelCore {
                     } else {
                         None
                     };
-                    let record = ThreadRecord {
+                    let mut record = ThreadRecord {
                         addr: event.addr.clone(),
                         session_id: saved_sid,
                         last_model: saved_model,
@@ -2891,7 +2891,7 @@ impl KernelCore {
                         // Preserved atomically from on-disk state inside `save_turn_if_revision`.
                         config: None,
                     };
-                    match self.threads.save_turn_if_revision(&record, saved_rev) {
+                    match self.threads.save_turn_if_revision(&mut record, saved_rev) {
                         Ok(true) => {}
                         Ok(false) => {
                             eprintln!(

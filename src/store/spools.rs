@@ -773,8 +773,35 @@ impl ThreadConfig {
 
     /// Collapse an empty config into `None` so untouched threads write zero extra JSON fields.
     #[must_use]
-    pub fn into_option(self) -> Option<Self> {
-        (!self.is_empty()).then_some(self)
+    pub fn into_boxed_option(self) -> Option<Box<Self>> {
+        (!self.is_empty()).then(|| Box::new(self))
+    }
+
+    /// Names of active thread override fields surfaced in `[Runtime]` (excluding `parent_addr`
+    /// and `subagent_*`, which have their own dedicated `[Runtime]` tokens).
+    #[must_use]
+    pub fn active_override_names(&self) -> Vec<&'static str> {
+        let flags: [(&'static str, bool); 15] = [
+            ("engine", self.engine.is_some()),
+            ("model", self.model.is_some()),
+            ("effort", self.effort.is_some()),
+            ("service_tier", self.service_tier.is_some()),
+            ("api_url", self.api_url.is_some()),
+            ("api_key_env", self.api_key_env.is_some()),
+            ("workdir", self.workdir.is_some()),
+            ("max_tool_steps", self.max_tool_steps.is_some()),
+            ("turn_timeout_secs", self.turn_timeout_secs.is_some()),
+            ("max_tokens", self.max_tokens.is_some()),
+            ("max_history_chars", self.max_history_chars.is_some()),
+            ("ephemeral", self.ephemeral.is_some()),
+            ("include_memory_md", self.include_memory_md.is_some()),
+            ("stream", self.stream.is_some()),
+            ("system_append", self.system_append.is_some()),
+        ];
+        flags
+            .into_iter()
+            .filter_map(|(name, set)| set.then_some(name))
+            .collect()
     }
 
     /// Validate that `name` is a safe environment variable identifier (never a raw secret value).
@@ -827,9 +854,9 @@ pub struct ThreadRecord {
     /// Concise summary of intervening 1-hop fallback turn(s) to inject when the primary session resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_catchup: Option<String>,
-    /// Optional per-thread overrides (engine, model, effort, workdir, budgets, context).
+    /// Optional per-thread overrides (boxed so default threads pay only 8 bytes on the stack).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<ThreadConfig>,
+    pub config: Option<Box<ThreadConfig>>,
 }
 
 /// Per-address conversation store (`state/threads/`).
@@ -907,16 +934,19 @@ impl ThreadStore {
     /// # Errors
     ///
     /// Returns an error if locking, reading, or writing fails.
-    pub fn save_turn_if_revision(&self, record: &ThreadRecord, expected_rev: u64) -> Result<bool> {
+    pub fn save_turn_if_revision(
+        &self,
+        record: &mut ThreadRecord,
+        expected_rev: u64,
+    ) -> Result<bool> {
         let _lock = crate::store::FileLock::acquire(&self.dir.join(".lock"))?;
         let current = self.load(&record.addr)?;
         let cur_rev = current.as_ref().map_or(0, |r| r.revision);
         if cur_rev != expected_rev {
             return Ok(false);
         }
-        let mut merged = record.clone();
-        merged.config = current.and_then(|r| r.config);
-        write_json_atomic(&self.path_for(&record.addr), &merged)?;
+        record.config = current.and_then(|r| r.config);
+        write_json_atomic(&self.path_for(&record.addr), record)?;
         Ok(true)
     }
 
@@ -944,9 +974,12 @@ impl ThreadStore {
             fallback_catchup: None,
             config: None,
         });
-        let mut cfg = record.config.take().unwrap_or_default();
+        let mut cfg = record
+            .config
+            .take()
+            .map_or_else(ThreadConfig::default, |b| *b);
         mutate(&mut cfg)?;
-        record.config = cfg.into_option();
+        record.config = cfg.into_boxed_option();
         record.updated_ms = now_ms();
         write_json_atomic(&self.path_for(addr), &record)?;
         Ok(record)

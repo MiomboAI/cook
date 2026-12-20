@@ -25,9 +25,9 @@ pub use self::plugins::{
 pub use self::spools::{
     event_payload_hash, event_payload_hash_v1, events_semantically_equal, payload_hash_matches,
     CompleteOutcome, EventLog, FileIdentity, InboxSpool, LogDirection, MemoryRecord,
-    NewMemoryEntry, OutboxSpool, RevalidateOutcome, SpooledEvent, ThreadRecord, ThreadStore,
-    TimerEntry, TimerStore, EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS, MAX_TIMER_DELAY_SECS,
-    MAX_TIMER_PROMPT_CHARS,
+    NewMemoryEntry, OutboxSpool, RevalidateOutcome, SpooledEvent, ThreadConfig, ThreadRecord,
+    ThreadStore, TimerEntry, TimerStore, EXPLICIT_RESET_REPLY, MAX_PENDING_TIMERS,
+    MAX_TIMER_DELAY_SECS, MAX_TIMER_PROMPT_CHARS,
 };
 
 use crate::error::{Error, Result};

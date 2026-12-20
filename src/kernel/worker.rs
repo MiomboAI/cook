@@ -7,7 +7,8 @@ use super::reply::{
 };
 use super::usage::merge_thread_usage;
 use crate::engine::{
-    Engine, InterruptMask, ProgressCallback, TurnInterrupt, TurnOutcome, TurnRequest,
+    Engine, EngineRegistry, InterruptMask, ProgressCallback, TurnInterrupt, TurnOutcome,
+    TurnRequest,
 };
 use crate::error::Error;
 use crate::store::{
@@ -15,8 +16,8 @@ use crate::store::{
     payload_hash_matches, read_regular_file_nofollow, verify_owned_dir_no_symlink,
     write_json_atomic, write_json_atomic_ephemeral, write_private_atomic, Address, CompleteOutcome,
     Event, EventKind, EventLog, FileIdentity, InboxSpool, Layout, LogDirection, NewMemoryEntry,
-    Outbound, OutboxSpool, PromoteMeta, RevalidateOutcome, SpooledEvent, TaskStatus, ThreadRecord,
-    ThreadStore, TimerStore, TrustTier, TurnProgress, EXPLICIT_RESET_REPLY,
+    Outbound, OutboxSpool, PromoteMeta, RevalidateOutcome, SpooledEvent, TaskStatus, ThreadConfig,
+    ThreadRecord, ThreadStore, TimerStore, TrustTier, TurnProgress, EXPLICIT_RESET_REPLY,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -187,8 +188,7 @@ struct QueueState {
 
 pub(super) struct KernelCore {
     layout: Layout,
-    engine: Arc<dyn Engine>,
-    fallback_engine: Option<Arc<dyn Engine>>,
+    engines: EngineRegistry,
     inbox: InboxSpool,
     outbox: OutboxSpool,
     threads: ThreadStore,
@@ -245,10 +245,10 @@ impl KernelCore {
             }
         };
         let should_migrate = initial_consumed.loaded && !initial_consumed.needs_recovery;
+        let engines = EngineRegistry::new(layout.clone(), engine, fallback_engine);
         let core = Arc::new(Self {
             layout,
-            engine,
-            fallback_engine,
+            engines,
             inbox,
             outbox,
             threads,
@@ -286,11 +286,11 @@ impl KernelCore {
     }
 
     pub(super) fn engine_info(&self) -> Value {
-        self.engine.info()
+        self.engines.default_engine().info()
     }
 
     pub(super) fn fallback_info(&self) -> Option<Value> {
-        self.fallback_engine.as_ref().map(|e| e.info())
+        self.engines.default_fallback().map(|e| e.info())
     }
 
     pub(super) fn next_timer_fire_ms(&self) -> Option<u64> {
@@ -2246,6 +2246,7 @@ impl KernelCore {
             }
         };
         let initial_revision = existing.as_ref().map_or(0, |r| r.revision);
+        let thread_cfg = existing.as_ref().and_then(|r| r.config.as_ref());
         let is_heartbeat = event.kind == EventKind::Signal && event.sender == "heartbeat";
         let stateless_heartbeat = is_heartbeat
             && self
@@ -2258,7 +2259,46 @@ impl KernelCore {
                         "0" | "false" | "no" | "off"
                     )
                 });
-        let primary_info = self.engine.info();
+        let is_ephemeral =
+            stateless_heartbeat || thread_cfg.and_then(|c| c.ephemeral).unwrap_or(false);
+        let turn_engine = match self.engines.resolve_primary(thread_cfg) {
+            Ok(eng) => eng,
+            Err(err) => {
+                let existing_sid = existing.as_ref().and_then(|r| r.session_id.as_deref());
+                let _ = self.event_log.append(NewMemoryEntry {
+                    addr: &event.addr,
+                    direction: LogDirection::In,
+                    kind: event.kind,
+                    sender: &event.sender,
+                    trust: event.trust,
+                    event_id: Some(event.id.as_str()),
+                    session_id: existing_sid,
+                    model: None,
+                    op: None,
+                    text: &event.text,
+                    ts_ms: event.ts_ms,
+                });
+                if event.kind == EventKind::Message
+                    && !event.ambient
+                    && is_reset_command(&event.text)
+                {
+                    return self.handle_reset_command(event, existing_sid);
+                }
+                let msg = format!(
+                    "(thread configuration error: {err} — inspect or clear with `cook ctl session config {}`)",
+                    event.addr
+                );
+                eprintln!("kernel: invalid thread config on {}: {err}", event.addr);
+                self.log_outbound(event, existing_sid, None, &msg);
+                if event.kind == EventKind::Message && !event.ambient {
+                    return self.deliver_failure_notice(event, &msg, None, None);
+                }
+                return DeliveryOutcome::Done {
+                    receipt_persisted: true,
+                };
+            }
+        };
+        let primary_info = overlay_engine_info(turn_engine.info(), thread_cfg, EngineRole::Primary);
         let current_engine_name = primary_info
             .get("engine")
             .and_then(Value::as_str)
@@ -2268,12 +2308,12 @@ impl KernelCore {
             .and_then(|r| r.engine.as_deref())
             .zip(current_engine_name.as_deref())
             .is_some_and(|(prev, cur)| prev != cur);
-        let session_id = if engine_mismatch || stateless_heartbeat {
+        let session_id = if engine_mismatch || is_ephemeral {
             None
         } else {
             existing.as_ref().and_then(|r| r.session_id.as_deref())
         };
-        let prev_prompt_hash = if stateless_heartbeat {
+        let prev_prompt_hash = if is_ephemeral {
             None
         } else {
             existing.as_ref().and_then(|r| r.prompt_hash)
@@ -2301,20 +2341,24 @@ impl KernelCore {
             return self.handle_reset_command(event, session_id);
         }
         let prompt_need = if session_id.is_none()
-            || session_id.is_some_and(|sid| self.engine.session_needs_system(sid))
+            || session_id.is_some_and(|sid| turn_engine.session_needs_system(sid))
         {
             SystemPromptNeed::Required
         } else {
             SystemPromptNeed::OnlyIfChanged
         };
-        let workdir = resolve_turn_workdir(&self.layout);
+        let workdir = thread_cfg
+            .and_then(|c| c.workdir.clone())
+            .unwrap_or_else(|| resolve_turn_workdir(&self.layout));
         if workdir == self.layout.workspace_dir() && !workdir.is_dir() {
             let _ = create_private_dirs(&workdir);
         }
         let include_continuity =
-            session_id.is_none() && !stateless_heartbeat && event.kind == EventKind::Message;
+            session_id.is_none() && !is_ephemeral && event.kind == EventKind::Message;
         let (system, mut prompt, prompt_hash) = self.build_turn_prompts_for_engine(
-            self.engine.as_ref(),
+            turn_engine.as_ref(),
+            EngineRole::Primary,
+            thread_cfg,
             event,
             prompt_need,
             prev_prompt_hash,
@@ -2323,7 +2367,7 @@ impl KernelCore {
             include_continuity,
             inbound_seq,
         );
-        if !stateless_heartbeat {
+        if !is_ephemeral {
             if let Some(catchup) = existing
                 .as_ref()
                 .and_then(|r| r.fallback_catchup.as_deref())
@@ -2339,15 +2383,23 @@ impl KernelCore {
             ("COOK_ROOT".into(), self.layout.root().display().to_string()),
             ("COOK_WORKDIR".into(), workdir.display().to_string()),
             ("COOK_ADDR".into(), event.addr.to_string()),
+            ("COOK_EVENT_ID".into(), event.id.clone()),
             ("COOK_BIN".into(), self.current_exe.clone()),
             ("PATH".into(), self.path_with_shim.clone()),
         ];
         let mut env = base_env.clone();
-        if stateless_heartbeat {
-            env.push(("COOK_EPHEMERAL_SESSION".into(), "1".into()));
+        apply_thread_config_env(thread_cfg, EngineRole::Primary, &mut env);
+        if is_ephemeral {
+            set_env_var(&mut env, "COOK_EPHEMERAL_SESSION", "1");
         }
         if is_heartbeat {
-            Self::apply_heartbeat_overrides(&self.layout, &primary_info, &mut env);
+            Self::apply_heartbeat_overrides(
+                &self.layout,
+                &event.addr,
+                &primary_info,
+                thread_cfg,
+                &mut env,
+            );
         }
         struct StreamState {
             started: Instant,
@@ -2455,13 +2507,15 @@ impl KernelCore {
                 });
             }
         };
-        let can_stream =
-            !event.addr.is_system() && !event.ambient && event.kind == EventKind::Message;
+        let can_stream = !event.addr.is_system()
+            && !event.ambient
+            && event.kind == EventKind::Message
+            && thread_cfg.and_then(|c| c.stream).unwrap_or(true);
         // Never steer a real human message into a background Signal or ambient turn (whose prompt
         // encourages NO_UPDATE/SILENCE and has streaming disabled); let the signal finish and run
         // the queued human message as its own first-class interactive turn.
         let base_steer_policy =
-            if self.engine.supports_steer() && event.kind == EventKind::Message && !event.ambient {
+            if turn_engine.supports_steer() && event.kind == EventKind::Message && !event.ambient {
                 SteerPolicy::Allow
             } else {
                 SteerPolicy::CancelOnly
@@ -2492,11 +2546,11 @@ impl KernelCore {
         };
 
         let turn_started = Instant::now();
-        let mut outcome = self.engine.run_turn(&req);
+        let mut outcome = turn_engine.run_turn(&req);
         // Native engines handle retries safely inside their step loop without re-executing tools.
         // External CLI plugins receive stale-session recovery (missing/expired/wrong-workdir
         // session ID) and one cancel-aware transient rate-limit retry.
-        if !self.engine.supports_steer() {
+        if !turn_engine.supports_steer() {
             let mut active_sys = system.clone();
             let mut active_prompt = prompt.clone();
             let mut active_sid: Option<String> = session_id.map(str::to_string);
@@ -2511,13 +2565,15 @@ impl KernelCore {
                     event.addr
                 );
                 let (fresh_sys, mut fresh_prompt, _) = self.build_turn_prompts_for_engine(
-                    self.engine.as_ref(),
+                    turn_engine.as_ref(),
+                    EngineRole::Primary,
+                    thread_cfg,
                     event,
                     SystemPromptNeed::Required,
                     None,
                     &workdir,
                     attempt,
-                    event.kind == EventKind::Message && !stateless_heartbeat,
+                    event.kind == EventKind::Message && !is_ephemeral,
                     inbound_seq,
                 );
                 fresh_prompt = format!(
@@ -2532,7 +2588,7 @@ impl KernelCore {
                     session_id: active_sid.as_deref(),
                     ..req
                 };
-                outcome = self.engine.run_turn(&fresh_req);
+                outcome = turn_engine.run_turn(&fresh_req);
             }
             if let Err(ref err) = outcome {
                 if is_transient_rate_limit(err) {
@@ -2561,7 +2617,7 @@ impl KernelCore {
                             session_id: active_sid.as_deref(),
                             ..req
                         };
-                        outcome = self.engine.run_turn(&retry_req);
+                        outcome = turn_engine.run_turn(&retry_req);
                     }
                 }
             }
@@ -2577,19 +2633,19 @@ impl KernelCore {
                             session_id: retry_sid,
                             ..req
                         };
-                        outcome = self.engine.run_turn(&retry_req);
+                        outcome = turn_engine.run_turn(&retry_req);
                     }
                 }
             }
         }
         let mut used_fallback = false;
-        if let Some(ref fallback) = self.fallback_engine {
+        if let Some(fallback) = self.engines.resolve_fallback(thread_cfg) {
             let failover_reason: Option<String> = match &outcome {
                 Err(err) if is_failover_eligible(err) => Some(err.to_string()),
                 // Only inspect prose for canned quota banners on external CLI engines;
                 // native API engines surface quota/auth errors as typed HTTP Err(_) values.
                 Ok(turn)
-                    if !self.engine.supports_steer()
+                    if !turn_engine.supports_steer()
                         && turn.outcome == TurnOutcome::Completed
                         && is_provider_error_reply(strip_think_blocks(&turn.response).trim()) =>
                 {
@@ -2598,7 +2654,8 @@ impl KernelCore {
                 _ => None,
             };
             if let Some(reason) = failover_reason {
-                let fb_info = fallback.info();
+                let fb_info =
+                    overlay_engine_info(fallback.info(), thread_cfg, EngineRole::Fallback);
                 let fb_name = fb_info
                     .get("engine")
                     .and_then(Value::as_str)
@@ -2610,21 +2667,30 @@ impl KernelCore {
                 );
                 let (fb_sys, mut fb_prompt, _) = self.build_turn_prompts_for_engine(
                     fallback.as_ref(),
+                    EngineRole::Fallback,
+                    thread_cfg,
                     event,
                     SystemPromptNeed::Required,
                     None,
                     &workdir,
                     attempt,
-                    event.kind == EventKind::Message && !stateless_heartbeat,
+                    event.kind == EventKind::Message && !is_ephemeral,
                     inbound_seq,
                 );
                 fb_prompt = format!(
                     "[harness: primary engine unavailable ({short_reason}); running 1-hop fallback — query `cook ctl memory` if prior thread context is needed]\n{fb_prompt}"
                 );
                 let mut fb_env = base_env.clone();
-                fb_env.push(("COOK_EPHEMERAL_SESSION".into(), "1".into()));
+                apply_thread_config_env(thread_cfg, EngineRole::Fallback, &mut fb_env);
+                set_env_var(&mut fb_env, "COOK_EPHEMERAL_SESSION", "1");
                 if is_heartbeat {
-                    Self::apply_heartbeat_overrides(&self.layout, &fb_info, &mut fb_env);
+                    Self::apply_heartbeat_overrides(
+                        &self.layout,
+                        &event.addr,
+                        &fb_info,
+                        thread_cfg,
+                        &mut fb_env,
+                    );
                 }
                 // Release any unapplied steers buffered by the failed primary attempt back to inbox
                 // (clearing their durable claims) BEFORE running fallback with its own steer buffer.
@@ -2759,6 +2825,16 @@ impl KernelCore {
                                     .or(engine_name),
                                 existing.as_ref().and_then(|r| r.prompt_hash),
                             )
+                        } else if is_ephemeral {
+                            (
+                                None,
+                                initial_revision,
+                                turn.served_model.clone().or_else(|| {
+                                    existing.as_ref().and_then(|r| r.last_model.clone())
+                                }),
+                                engine_name,
+                                None,
+                            )
                         } else {
                             (
                                 turn.session_id.or_else(|| {
@@ -2812,8 +2888,10 @@ impl KernelCore {
                         // Commit prompt_hash only after a successful primary turn so failed turns never hide edits.
                         prompt_hash: saved_prompt_hash,
                         fallback_catchup: next_fallback_catchup,
+                        // Preserved atomically from on-disk state inside `save_turn_if_revision`.
+                        config: None,
                     };
-                    match self.threads.save_if_revision(&record, saved_rev) {
+                    match self.threads.save_turn_if_revision(&record, saved_rev) {
                         Ok(true) => {}
                         Ok(false) => {
                             eprintln!(
@@ -2907,7 +2985,7 @@ impl KernelCore {
                         final_progress,
                         turn.outcome.as_str(),
                     )
-                } else if !self.engine.supports_steer()
+                } else if !turn_engine.supports_steer()
                     && !used_fallback
                     && is_provider_error_reply(trimmed_reply)
                 {
@@ -3055,23 +3133,35 @@ impl KernelCore {
 
     fn apply_heartbeat_overrides(
         layout: &Layout,
+        addr: &Address,
         engine_info: &Value,
+        thread_cfg: Option<&ThreadConfig>,
         env: &mut Vec<(String, String)>,
     ) {
-        if let Some(effort) = layout.resolve_env(&["COOK_HEARTBEAT_EFFORT"]) {
-            if !effort.eq_ignore_ascii_case("inherit") && !effort.eq_ignore_ascii_case("default") {
-                env.push(("COOK_EFFORT".into(), effort));
+        let dedicated_effort =
+            addr.is_system() && thread_cfg.and_then(|c| c.effort.as_deref()).is_some();
+        let dedicated_model =
+            addr.is_system() && thread_cfg.and_then(|c| c.model.as_deref()).is_some();
+        if !dedicated_effort {
+            if let Some(effort) = layout.resolve_env(&["COOK_HEARTBEAT_EFFORT"]) {
+                if !effort.eq_ignore_ascii_case("inherit")
+                    && !effort.eq_ignore_ascii_case("default")
+                {
+                    set_env_var(env, "COOK_EFFORT", effort);
+                }
+            } else if engine_info
+                .get("effort")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                // Default heartbeat triage to low reasoning effort whenever the engine uses effort.
+                set_env_var(env, "COOK_EFFORT", "low");
             }
-        } else if engine_info
-            .get("effort")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            // Default heartbeat triage to low reasoning effort whenever the engine uses effort.
-            env.push(("COOK_EFFORT".into(), "low".into()));
         }
-        if let Some(model) = layout.resolve_env(&["COOK_HEARTBEAT_MODEL"]) {
-            env.push(("COOK_MODEL".into(), model));
+        if !dedicated_model {
+            if let Some(model) = layout.resolve_env(&["COOK_HEARTBEAT_MODEL"]) {
+                set_env_var(env, "COOK_MODEL", model);
+            }
         }
     }
 
@@ -3137,6 +3227,8 @@ impl KernelCore {
     fn build_turn_prompts_for_engine(
         &self,
         engine: &dyn Engine,
+        role: EngineRole,
+        thread_cfg: Option<&ThreadConfig>,
         event: &Event,
         need: SystemPromptNeed,
         prev_prompt_hash: Option<u64>,
@@ -3150,24 +3242,32 @@ impl KernelCore {
         } else {
             SessionSurgerySupport::ResetOnly
         };
-        let mut engine_info = engine.info();
+        let mut engine_info = overlay_engine_info(engine.info(), thread_cfg, role);
         if event.kind == EventKind::Signal && event.sender == "heartbeat" {
+            let dedicated_model =
+                event.addr.is_system() && thread_cfg.and_then(|c| c.model.as_deref()).is_some();
+            let dedicated_effort =
+                event.addr.is_system() && thread_cfg.and_then(|c| c.effort.as_deref()).is_some();
             if let Some(map) = engine_info.as_object_mut() {
-                if let Some(model) = self.layout.resolve_env(&["COOK_HEARTBEAT_MODEL"]) {
-                    map.insert("model".into(), json!(model));
-                }
-                if let Some(effort) = self.layout.resolve_env(&["COOK_HEARTBEAT_EFFORT"]) {
-                    if !effort.eq_ignore_ascii_case("inherit")
-                        && !effort.eq_ignore_ascii_case("default")
-                    {
-                        map.insert("effort".into(), json!(effort));
+                if !dedicated_model {
+                    if let Some(model) = self.layout.resolve_env(&["COOK_HEARTBEAT_MODEL"]) {
+                        map.insert("model".into(), json!(model));
                     }
-                } else if map
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty())
-                {
-                    map.insert("effort".into(), json!("low"));
+                }
+                if !dedicated_effort {
+                    if let Some(effort) = self.layout.resolve_env(&["COOK_HEARTBEAT_EFFORT"]) {
+                        if !effort.eq_ignore_ascii_case("inherit")
+                            && !effort.eq_ignore_ascii_case("default")
+                        {
+                            map.insert("effort".into(), json!(effort));
+                        }
+                    } else if map
+                        .get("effort")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        map.insert("effort".into(), json!("low"));
+                    }
                 }
             }
         }
@@ -3175,7 +3275,7 @@ impl KernelCore {
             .prompt_cache
             .lock()
             .expect("prompt cache lock poisoned")
-            .get_or_build(&self.layout, workdir, surgery, &engine_info);
+            .get_or_build(&self.layout, workdir, surgery, &engine_info, thread_cfg);
         let changed = prev_prompt_hash.is_some_and(|h| h != prompt_hash);
         let system =
             if (need == SystemPromptNeed::Required || changed) && !assembled_system.is_empty() {
@@ -3598,4 +3698,121 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
         out.push('…');
     }
     out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EngineRole {
+    Primary,
+    Fallback,
+}
+
+fn set_env_var(env: &mut Vec<(String, String)>, key: &str, value: impl Into<String>) {
+    let val = value.into();
+    if let Some((_, existing)) = env.iter_mut().find(|(k, _)| k == key) {
+        *existing = val;
+    } else {
+        env.push((key.to_string(), val));
+    }
+}
+
+fn overlay_engine_info(
+    mut info: Value,
+    thread_cfg: Option<&ThreadConfig>,
+    role: EngineRole,
+) -> Value {
+    let Some(cfg) = thread_cfg else {
+        return info;
+    };
+    let Some(map) = info.as_object_mut() else {
+        return info;
+    };
+    match role {
+        EngineRole::Primary => {
+            if let Some(m) = cfg.model.as_deref() {
+                map.insert("model".into(), json!(m));
+            }
+            if let Some(e) = cfg.effort.as_deref() {
+                map.insert("effort".into(), json!(e));
+            }
+            if let Some(t) = cfg.service_tier.as_deref() {
+                map.insert("service_tier".into(), json!(t));
+            }
+        }
+        EngineRole::Fallback => {
+            if let Some(m) = cfg.fallback_model.as_deref() {
+                map.insert("model".into(), json!(m));
+            }
+            if let Some(e) = cfg.fallback_effort.as_deref() {
+                map.insert("effort".into(), json!(e));
+            }
+        }
+    }
+    if let Some(steps) = cfg.max_tool_steps {
+        map.insert("max_tool_steps".into(), json!(steps));
+    }
+    if let Some(secs) = cfg.turn_timeout_secs {
+        map.insert("turn_timeout_secs".into(), json!(secs));
+    }
+    if let Some(tokens) = cfg.max_tokens {
+        map.insert("max_tokens".into(), json!(tokens));
+    }
+    if let Some(chars) = cfg.max_history_chars {
+        map.insert("max_history_chars".into(), json!(chars));
+    }
+    info
+}
+
+fn apply_thread_config_env(
+    thread_cfg: Option<&ThreadConfig>,
+    role: EngineRole,
+    env: &mut Vec<(String, String)>,
+) {
+    let Some(cfg) = thread_cfg else {
+        return;
+    };
+    match role {
+        EngineRole::Primary => {
+            if let Some(m) = cfg.model.as_deref() {
+                set_env_var(env, "COOK_MODEL", m);
+            }
+            if let Some(e) = cfg.effort.as_deref() {
+                set_env_var(env, "COOK_EFFORT", e);
+            }
+            if let Some(t) = cfg.service_tier.as_deref() {
+                set_env_var(env, "COOK_SERVICE_TIER", t);
+            }
+        }
+        EngineRole::Fallback => {
+            if let Some(m) = cfg.fallback_model.as_deref() {
+                set_env_var(env, "COOK_MODEL", m);
+            }
+            if let Some(e) = cfg.fallback_effort.as_deref() {
+                set_env_var(env, "COOK_EFFORT", e);
+            }
+        }
+    }
+    if let Some(steps) = cfg.max_tool_steps {
+        set_env_var(env, "COOK_MAX_TOOL_STEPS", steps.to_string());
+    }
+    if let Some(secs) = cfg.turn_timeout_secs {
+        set_env_var(env, "COOK_TURN_TIMEOUT_SECS", secs.to_string());
+    }
+    if let Some(tokens) = cfg.max_tokens {
+        set_env_var(env, "COOK_MAX_TOKENS", tokens.to_string());
+    }
+    if let Some(chars) = cfg.max_history_chars {
+        set_env_var(env, "COOK_MAX_HISTORY_CHARS", chars.to_string());
+    }
+    if let Some(sub_eng) = cfg.subagent_engine.as_deref() {
+        set_env_var(env, "COOK_SUBAGENT_ENGINE", sub_eng);
+    }
+    if let Some(sub_mod) = cfg.subagent_model.as_deref() {
+        set_env_var(env, "COOK_SUBAGENT_MODEL", sub_mod);
+    }
+    if let Some(sub_eff) = cfg.subagent_effort.as_deref() {
+        set_env_var(env, "COOK_SUBAGENT_EFFORT", sub_eff);
+    }
+    if let Some(parent) = cfg.parent_addr.as_ref() {
+        set_env_var(env, "COOK_PARENT_ADDR", parent.to_string());
+    }
 }

@@ -501,6 +501,9 @@ pub(super) fn build_request_body(
                         obj.insert("reasoning_effort".into(), json!(eff));
                     }
                 }
+                if let Some(ref tier) = cfg.service_tier {
+                    obj.insert("service_tier".into(), json!(tier));
+                }
             }
             body
         }
@@ -590,6 +593,9 @@ pub(super) fn build_request_body(
                     if let Some(ref eff) = cfg.effort {
                         obj.insert("reasoning".into(), json!({ "effort": eff }));
                     }
+                }
+                if let Some(ref tier) = cfg.service_tier {
+                    obj.insert("service_tier".into(), json!(tier));
                 }
                 if opts.send_encrypted_reasoning {
                     obj.insert("include".into(), json!(["reasoning.encrypted_content"]));

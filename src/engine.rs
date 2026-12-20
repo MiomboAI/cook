@@ -6,9 +6,9 @@
 
 use crate::api_engine::{ApiEngine, ApiProtocol};
 use crate::error::{Error, Result};
-use crate::store::{find_plugin, signal_pgid, Layout, PluginKind, TurnProgress};
+use crate::store::{find_plugin, signal_pgid, Layout, PluginKind, ThreadConfig, TurnProgress};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -178,6 +178,13 @@ pub struct PluginEngine {
     info: Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginScope {
+    Primary,
+    Fallback,
+    ThreadOverride,
+}
+
 impl PluginEngine {
     /// Construct an engine invoking `program` with `args` and `timeout`.
     #[must_use]
@@ -211,7 +218,7 @@ impl PluginEngine {
                     "COOK_ENGINE must be set (plugin name under plugins/engines/ or \"command\")",
                 )
             })?;
-        Self::from_name_with_scope(layout, &engine_name, false)
+        Self::from_name_with_scope(layout, &engine_name, PluginScope::Primary)
     }
 
     /// Resolve an optional 1-hop fallback plugin engine from `COOK_FALLBACK_ENGINE` and
@@ -221,10 +228,25 @@ impl PluginEngine {
     ///
     /// Returns an error if the named fallback plugin or command cannot be resolved.
     pub fn from_fallback_env(layout: &Layout, engine_name: &str) -> Result<Self> {
-        Self::from_name_with_scope(layout, engine_name, true)
+        Self::from_name_with_scope(layout, engine_name, PluginScope::Fallback)
     }
 
-    fn from_name_with_scope(layout: &Layout, engine_name: &str, fallback: bool) -> Result<Self> {
+    /// Resolve a named plugin engine for a per-thread override (isolated from primary
+    /// `COOK_MODEL`/`COOK_EFFORT`/`COOK_SERVICE_TIER` so switching engines never leaks
+    /// an incompatible primary model string into another harness).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the named plugin cannot be found or lacks an executable `run`.
+    pub fn from_thread_name(layout: &Layout, engine_name: &str) -> Result<Self> {
+        Self::from_name_with_scope(layout, engine_name, PluginScope::ThreadOverride)
+    }
+
+    fn from_name_with_scope(
+        layout: &Layout,
+        engine_name: &str,
+        scope: PluginScope,
+    ) -> Result<Self> {
         let timeout_ms = std::env::var("COOK_TIMEOUT_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -233,7 +255,7 @@ impl PluginEngine {
         let timeout = Duration::from_millis(timeout_ms);
 
         if engine_name == "command" {
-            let cmd_var = if fallback {
+            let cmd_var = if scope == PluginScope::Fallback {
                 "COOK_FALLBACK_COMMAND"
             } else {
                 "COOK_COMMAND"
@@ -262,12 +284,7 @@ impl PluginEngine {
             ))
         })?;
         let prefix = engine_name.to_ascii_uppercase().replace('-', "_");
-        let env_nonempty = |k: &str| {
-            std::env::var(k)
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        };
+        let env_nonempty = |k: &str| layout.resolve_env(&[k]);
         let manifest_str = |key: &str| {
             plugin
                 .manifest
@@ -278,10 +295,10 @@ impl PluginEngine {
                 .map(str::to_string)
         };
         let pick = |shared: &str, manifest_key: &str| -> Option<String> {
-            let scoped = if fallback {
-                env_nonempty(&format!("COOK_FALLBACK_{shared}"))
-            } else {
-                env_nonempty(&format!("COOK_{shared}"))
+            let scoped = match scope {
+                PluginScope::Primary => env_nonempty(&format!("COOK_{shared}")),
+                PluginScope::Fallback => env_nonempty(&format!("COOK_FALLBACK_{shared}")),
+                PluginScope::ThreadOverride => None,
             };
             scoped
                 .or_else(|| env_nonempty(&format!("{prefix}_{shared}")))
@@ -291,8 +308,8 @@ impl PluginEngine {
         let effort = pick("EFFORT", "default_effort");
         let service_tier = pick("SERVICE_TIER", "default_service_tier");
         let mut eng = Self::new(&run, Vec::new(), timeout);
-        if fallback {
-            // Isolate fallback plugin from primary COOK_MODEL/COOK_EFFORT/COOK_SERVICE_TIER
+        if scope != PluginScope::Primary {
+            // Isolate fallback and per-thread plugins from primary COOK_MODEL/COOK_EFFORT/COOK_SERVICE_TIER
             // while still letting per-turn req.env overrides win when present.
             eng.extra_env
                 .push(("COOK_MODEL".into(), model.clone().unwrap_or_default()));
@@ -344,14 +361,16 @@ impl Engine for PluginEngine {
             }
             _ => req.prompt.as_bytes().to_vec(),
         };
-        let stdout = run_subprocess(
-            &self.program,
-            &self.args,
-            &env,
-            stdin_owned,
-            self.timeout,
-            req,
-        )?;
+        let timeout = req
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "COOK_TURN_TIMEOUT_SECS")
+            .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+            .filter(|&s| s > 0)
+            .map(Duration::from_secs)
+            .unwrap_or(self.timeout);
+        let stdout = run_subprocess(&self.program, &self.args, &env, stdin_owned, timeout, req)?;
         Ok(parse_plugin_output(&stdout, req.session_id))
     }
 
@@ -485,6 +504,200 @@ pub fn resolve_fallback_engine(layout: &Layout, mode: EngineMode) -> Option<Arc<
         Err(err) => {
             eprintln!("kernel: ignoring invalid COOK_FALLBACK_ENGINE={raw:?}: {err}");
             None
+        }
+    }
+}
+
+/// Resolve a named engine for a per-thread override (either a native direct-API protocol or any
+/// discovered engine plugin under `plugins/engines/<name>/run`).
+///
+/// # Errors
+///
+/// Returns an error if the named engine or its required API credentials cannot be resolved.
+pub fn resolve_engine_for_thread(
+    layout: &Layout,
+    engine_name: &str,
+    api_url: Option<&str>,
+    api_key_env: Option<&str>,
+    model_hint: Option<&str>,
+) -> Result<Arc<dyn Engine>> {
+    let clean = engine_name.trim().to_ascii_lowercase();
+    if let Some(proto) = ApiProtocol::from_engine_name(&clean) {
+        return Ok(Arc::new(ApiEngine::from_thread_overrides(
+            layout,
+            proto,
+            api_url,
+            api_key_env,
+            model_hint,
+        )?));
+    }
+    Ok(Arc::new(PluginEngine::from_thread_name(layout, &clean)?))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EngineCacheKey {
+    engine: String,
+    api_url: Option<String>,
+    api_key_env: Option<String>,
+}
+
+/// Thread-safe lazy engine registry allowing one Cook kernel to run heterogeneous engines and
+/// providers concurrently across different threads while preserving zero-lock fast path for the
+/// default primary engine.
+pub struct EngineRegistry {
+    layout: Layout,
+    default_engine: Arc<dyn Engine>,
+    default_fallback: Option<Arc<dyn Engine>>,
+    cache: Mutex<HashMap<EngineCacheKey, Arc<dyn Engine>>>,
+}
+
+impl fmt::Debug for EngineRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EngineRegistry")
+            .field("default_engine", &self.default_engine.info())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EngineRegistry {
+    /// Build a registry backed by the kernel's default primary and optional fallback engines.
+    #[must_use]
+    pub fn new(
+        layout: Layout,
+        default_engine: Arc<dyn Engine>,
+        default_fallback: Option<Arc<dyn Engine>>,
+    ) -> Self {
+        Self {
+            layout,
+            default_engine,
+            default_fallback,
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Default primary engine configured at boot.
+    #[must_use]
+    pub fn default_engine(&self) -> &Arc<dyn Engine> {
+        &self.default_engine
+    }
+
+    /// Default 1-hop fallback engine configured at boot, if any.
+    #[must_use]
+    pub fn default_fallback(&self) -> Option<&Arc<dyn Engine>> {
+        self.default_fallback.as_ref()
+    }
+
+    /// Resolve the active primary engine for `cfg`. When `cfg` does not override `engine`,
+    /// `api_url`, or `api_key_env`, returns the default engine directly with zero lock overhead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the thread's overridden engine or provider credentials are invalid.
+    pub fn resolve_primary(&self, cfg: Option<&ThreadConfig>) -> Result<Arc<dyn Engine>> {
+        let Some(c) = cfg else {
+            return Ok(Arc::clone(&self.default_engine));
+        };
+        let wants_custom = c.engine.is_some() || c.api_url.is_some() || c.api_key_env.is_some();
+        if !wants_custom {
+            return Ok(Arc::clone(&self.default_engine));
+        }
+        let default_info = self.default_engine.info();
+        let default_name = default_info
+            .get("engine")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let target_name = c
+            .engine
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_name)
+            .to_ascii_lowercase();
+
+        // Fast path: explicit engine matches default and no custom URL/key override.
+        if c.api_url.is_none()
+            && c.api_key_env.is_none()
+            && target_name == default_name.to_ascii_lowercase()
+        {
+            return Ok(Arc::clone(&self.default_engine));
+        }
+
+        // Custom endpoints (e.g. DeepSeek/Gemini/vLLM via --api-url) have no shared default model,
+        // so require an explicit --model on the thread rather than borrowing a cached sibling model.
+        if (c.api_url.is_some() || c.api_key_env.is_some())
+            && ApiProtocol::from_engine_name(&target_name).is_some()
+            && c.model.as_deref().map(str::trim).is_none_or(str::is_empty)
+        {
+            return Err(Error::invalid_input(format!(
+                "thread custom endpoint on engine={target_name} requires explicit --model <id>"
+            )));
+        }
+
+        let key = EngineCacheKey {
+            engine: target_name.clone(),
+            api_url: c.api_url.clone(),
+            api_key_env: c.api_key_env.clone(),
+        };
+        if let Some(hit) = self
+            .cache
+            .lock()
+            .expect("engine registry lock poisoned")
+            .get(&key)
+            .cloned()
+        {
+            return Ok(hit);
+        }
+        let built = resolve_engine_for_thread(
+            &self.layout,
+            &target_name,
+            c.api_url.as_deref(),
+            c.api_key_env.as_deref(),
+            c.model.as_deref(),
+        )?;
+        let mut guard = self.cache.lock().expect("engine registry lock poisoned");
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        Ok(Arc::clone(guard.entry(key).or_insert(built)))
+    }
+
+    /// Resolve the optional 1-hop fallback engine for `cfg`.
+    #[must_use]
+    pub fn resolve_fallback(&self, cfg: Option<&ThreadConfig>) -> Option<Arc<dyn Engine>> {
+        let Some(fb_name) = cfg
+            .and_then(|c| c.fallback_engine.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return self.default_fallback.clone();
+        };
+        let key = EngineCacheKey {
+            engine: fb_name.to_ascii_lowercase(),
+            api_url: None,
+            api_key_env: None,
+        };
+        if let Some(hit) = self
+            .cache
+            .lock()
+            .expect("engine registry lock poisoned")
+            .get(&key)
+            .cloned()
+        {
+            return Some(hit);
+        }
+        let fb_model = cfg.and_then(|c| c.fallback_model.as_deref());
+        match resolve_engine_for_thread(&self.layout, &key.engine, None, None, fb_model) {
+            Ok(built) => {
+                let mut guard = self.cache.lock().expect("engine registry lock poisoned");
+                if guard.len() >= 64 {
+                    guard.clear();
+                }
+                Some(Arc::clone(guard.entry(key).or_insert(built)))
+            }
+            Err(err) => {
+                eprintln!("kernel: ignoring invalid thread fallback_engine={fb_name:?}: {err}");
+                self.default_fallback.clone()
+            }
         }
     }
 }

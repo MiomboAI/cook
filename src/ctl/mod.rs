@@ -53,6 +53,11 @@ pub fn dispatch_ctl(
         return Err(Error::invalid_input(ctl_usage(&tools)));
     };
     if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        if cmd == "session" && rest.first().map(String::as_str) == Some("config") {
+            return Ok(CtlDispatch::InProcess(
+                introspect::SESSION_CONFIG_USAGE.to_string(),
+            ));
+        }
         if let Some(help) = builtin_help(cmd.as_str()) {
             return Ok(CtlDispatch::InProcess(help.to_string()));
         }
@@ -285,9 +290,10 @@ fn ctl_usage(tools: &[PluginInfo]) -> String {
            daemons                                           Show Layer 0 supervised daemons, PIDs, restarts & log paths\n  \
            sessions [--active] [--limit N]                   List all active & recent sessions (with token/cache telemetry)\n  \
            session <addr|session_id> [--tail N]              Inspect any session's live state, transcript, usage & events\n  \
+           session config <addr> [--engine E] [--model M]... Inspect or override per-thread engine, model, effort, workdir & limits\n  \
            session reset <addr>                              Start a fresh context window for <addr> (L2 remains lossless)\n  \
            session compact <addr> <summary...>               Replace <addr>'s working context with a curated checkpoint\n  \
-           session fork <src-addr> <dst-addr>                Branch <src-addr>'s working session into <dst-addr>\n  \
+           session fork <src-addr> <dst-addr> [--at <id|N>]  Branch <src-addr>'s working session (optionally at a specific turn) into <dst-addr>\n  \
            cancel [addr]                                     Cancel an in-flight turn cleanly between tool steps\n  \
            restart <daemon|all>                              Hot-restart a Layer 0 supervised daemon (or all daemons)\n  \
            check [--binary <path>] [--skip-plugins]          Verify binary selftest, Python plugins & JSON configs\n  \
@@ -332,7 +338,7 @@ fn builtin_help(cmd: &str) -> Option<&'static str> {
         "status" => "usage: cook ctl status\n\nShow live self-introspection, active turns, daemons & plugins.",
         "daemons" => "usage: cook ctl daemons\n\nShow Layer 0 supervised daemons, PIDs, restarts & log paths.",
         "sessions" => "usage: cook ctl sessions [--active] [--limit N]\n\nList active & recent sessions with token/cache telemetry.",
-        "session" => "usage: cook ctl session <addr|session_id> [--tail N] | reset <addr> | compact <addr> <summary...> | fork <src> <dst>",
+        "session" => "usage: cook ctl session <addr|session_id> [--tail N] | config <addr> [--engine E] [--model M] [--effort L] [--service-tier T] [--api-url U] [--api-key-env V] [--workdir P] [--reset] | reset <addr> | compact <addr> <summary...> | fork <src> <dst> [--at <event_id|turn>]",
         "check" => "usage: cook ctl check [--binary <path>] [--skip-plugins]\n\nVerify binary selftest, Python plugins & JSON configs.",
         "wake" => "usage: cook ctl wake <delay_secs> <prompt...> [--addr <addr>] [--every <secs>]",
         "timers" => "usage: cook ctl timers\n\nList pending scheduled wake-ups.",

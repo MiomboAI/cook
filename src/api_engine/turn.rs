@@ -754,6 +754,13 @@ impl TurnRuntime<'_> {
                     .saturating_add(added)
                     .min(state.session.messages.len());
             }
+            state.session.adjust_turn_marks_after_trim(
+                trim.front_dropped,
+                trim.inner_cut_start,
+                trim.inner_dropped,
+                insert_idx,
+                added,
+            );
         }
         self.store.save_checkpoint(state.session_id, state.session);
         true

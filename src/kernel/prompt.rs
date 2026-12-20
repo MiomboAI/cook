@@ -2,7 +2,7 @@
 
 use crate::store::{
     discover_plugins, discover_tool_plugins, fnv1a_u64, host_name, parse_env_file,
-    sanitize_endpoint_url, Layout, PluginInfo, PluginKind,
+    sanitize_endpoint_url, Layout, PluginInfo, PluginKind, ThreadConfig,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -47,15 +47,22 @@ impl PromptCache {
         workdir: &Path,
         surgery: SessionSurgerySupport,
         engine_info: &Value,
+        thread_cfg: Option<&ThreadConfig>,
     ) -> (String, u64) {
-        let fp = workspace_prompt_fingerprint(layout, workdir, engine_info);
+        let fp = workspace_prompt_fingerprint(layout, workdir, engine_info, thread_cfg);
         let fresh = self
             .cached_at
             .is_some_and(|at| at.elapsed() < PROMPT_CACHE_TTL);
         if fresh && self.workdir == workdir && self.fingerprint == fp && !self.text.is_empty() {
             return (self.text.clone(), self.hash);
         }
-        let text = assemble_system_prompt(layout, workdir, surgery, engine_info);
+        let text = assemble_system_prompt_with_overrides(
+            layout,
+            workdir,
+            surgery,
+            engine_info,
+            thread_cfg,
+        );
         let hash = fnv1a_u64(&text);
         self.cached_at = Some(Instant::now());
         self.workdir = workdir.to_path_buf();
@@ -66,9 +73,19 @@ impl PromptCache {
     }
 }
 
-fn workspace_prompt_fingerprint(layout: &Layout, workdir: &Path, engine_info: &Value) -> u64 {
+fn workspace_prompt_fingerprint(
+    layout: &Layout,
+    workdir: &Path,
+    engine_info: &Value,
+    thread_cfg: Option<&ThreadConfig>,
+) -> u64 {
     let mut acc = fnv1a_u64(&workdir.display().to_string());
     acc ^= fnv1a_u64(&engine_info.to_string());
+    if let Some(cfg) = thread_cfg {
+        if let Ok(raw) = serde_json::to_string(cfg) {
+            acc ^= fnv1a_u64(&raw);
+        }
+    }
     acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
     let mut paths = vec![
         layout.root().to_path_buf(),
@@ -109,11 +126,12 @@ fn workspace_prompt_fingerprint(layout: &Layout, workdir: &Path, engine_info: &V
     acc
 }
 
-pub(super) fn assemble_system_prompt(
+pub(super) fn assemble_system_prompt_with_overrides(
     layout: &Layout,
     workdir: &Path,
     surgery: SessionSurgerySupport,
     engine_info: &Value,
+    thread_cfg: Option<&ThreadConfig>,
 ) -> String {
     let mut sys_sections = Vec::new();
     if let Ok(identity) = fs::read_to_string(layout.identity_path()) {
@@ -130,17 +148,25 @@ pub(super) fn assemble_system_prompt(
     if let Some(agents_md) = discover_agents_md_section(layout, workdir, engine_info) {
         sys_sections.push(agents_md);
     }
-    sys_sections.push(render_runtime_section(layout, workdir, engine_info));
-    if let Ok(hot_cache) = fs::read_to_string(layout.memory_cache_path()) {
-        let trimmed = hot_cache.trim();
-        if !trimmed.is_empty() {
-            let rendered = format_hot_memory_window(
-                trimmed,
-                MAX_HOT_MEMORY_CHARS,
-                HOT_MEMORY_HEAD_CHARS,
-                HOT_MEMORY_TAIL_CHARS,
-            );
-            sys_sections.push(format!("[L0 Hot Memory Cache (memory.md)]\n{rendered}"));
+    sys_sections.push(render_runtime_section_with_config(
+        layout,
+        workdir,
+        engine_info,
+        thread_cfg,
+    ));
+    let include_memory = thread_cfg.and_then(|c| c.include_memory_md).unwrap_or(true);
+    if include_memory {
+        if let Ok(hot_cache) = fs::read_to_string(layout.memory_cache_path()) {
+            let trimmed = hot_cache.trim();
+            if !trimmed.is_empty() {
+                let rendered = format_hot_memory_window(
+                    trimmed,
+                    MAX_HOT_MEMORY_CHARS,
+                    HOT_MEMORY_HEAD_CHARS,
+                    HOT_MEMORY_TAIL_CHARS,
+                );
+                sys_sections.push(format!("[L0 Hot Memory Cache (memory.md)]\n{rendered}"));
+            }
         }
     }
     if let Some(skills_idx) = discover_skills_index(layout, workdir) {
@@ -148,6 +174,13 @@ pub(super) fn assemble_system_prompt(
     }
     if let Some(mcps_idx) = discover_mcps_index(layout) {
         sys_sections.push(mcps_idx);
+    }
+    if let Some(extra) = thread_cfg
+        .and_then(|c| c.system_append.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sys_sections.push(format!("[Thread Instructions]\n{extra}"));
     }
     sys_sections.join("\n\n")
 }
@@ -198,10 +231,11 @@ fn format_hot_memory_window(
 }
 
 /// Render an authoritative, cache-stable, secret-safe `[Runtime]` block from live kernel metadata.
-pub(super) fn render_runtime_section(
+pub(super) fn render_runtime_section_with_config(
     layout: &Layout,
     workdir: &Path,
     engine_info: &Value,
+    thread_cfg: Option<&ThreadConfig>,
 ) -> String {
     let mut line1 = vec![
         format!(
@@ -265,9 +299,15 @@ pub(super) fn render_runtime_section(
     }
 
     let sub = layout.subagent_config();
-    let sub_eng = sub.get("engine").and_then(Value::as_str);
-    let sub_model = sub.get("model").and_then(Value::as_str);
-    let sub_effort = sub.get("effort").and_then(Value::as_str);
+    let sub_eng = thread_cfg
+        .and_then(|c| c.subagent_engine.as_deref())
+        .or_else(|| sub.get("engine").and_then(Value::as_str));
+    let sub_model = thread_cfg
+        .and_then(|c| c.subagent_model.as_deref())
+        .or_else(|| sub.get("model").and_then(Value::as_str));
+    let sub_effort = thread_cfg
+        .and_then(|c| c.subagent_effort.as_deref())
+        .or_else(|| sub.get("effort").and_then(Value::as_str));
     let sub_str = match (sub_eng, sub_model, sub_effort) {
         (None, None, None) => "inherit".to_string(),
         _ => {
@@ -281,13 +321,68 @@ pub(super) fn render_runtime_section(
             parts.join("/")
         }
     };
-    let line2 = format!(
-        "root={} · workdir={} · subagents={sub_str}",
-        layout.root().display(),
-        workdir.display()
-    );
+    let mut line2_parts = vec![
+        format!("root={}", layout.root().display()),
+        format!("workdir={}", workdir.display()),
+        format!("subagents={sub_str}"),
+    ];
+    if let Some(parent) = thread_cfg.and_then(|c| c.parent_addr.as_ref()) {
+        line2_parts.push(format!("parent={parent}"));
+    }
+    if let Some(cfg) = thread_cfg.filter(|c| !c.is_empty()) {
+        let mut active: Vec<&str> = Vec::new();
+        if cfg.engine.is_some() {
+            active.push("engine");
+        }
+        if cfg.model.is_some() {
+            active.push("model");
+        }
+        if cfg.effort.is_some() {
+            active.push("effort");
+        }
+        if cfg.service_tier.is_some() {
+            active.push("service_tier");
+        }
+        if cfg.api_url.is_some() {
+            active.push("api_url");
+        }
+        if cfg.api_key_env.is_some() {
+            active.push("api_key_env");
+        }
+        if cfg.workdir.is_some() {
+            active.push("workdir");
+        }
+        if cfg.max_tool_steps.is_some() {
+            active.push("max_tool_steps");
+        }
+        if cfg.turn_timeout_secs.is_some() {
+            active.push("turn_timeout_secs");
+        }
+        if cfg.max_tokens.is_some() {
+            active.push("max_tokens");
+        }
+        if cfg.max_history_chars.is_some() {
+            active.push("max_history_chars");
+        }
+        if cfg.ephemeral.is_some() {
+            active.push("ephemeral");
+        }
+        if cfg.include_memory_md.is_some() {
+            active.push("include_memory_md");
+        }
+        if cfg.stream.is_some() {
+            active.push("stream");
+        }
+        if cfg.system_append.is_some() {
+            active.push("system_append");
+        }
+        if !active.is_empty() {
+            line2_parts.push(format!("thread_overrides={}", active.join(",")));
+        }
+    }
+    let line2 = line2_parts.join(" · ");
     format!(
-        "[Runtime]\n{}\n{line2}\nTrust [Runtime] and `cook ctl status` as the sole source of truth for your host, harness, engine, model, and effort—never guess them from model weights.",
+        "[Runtime]\n{}\n{line2}\nTrust [Runtime] and `cook ctl status` / `cook ctl session config \"$COOK_ADDR\"` as the sole source of truth for your host, harness, engine, model, and effort—never guess them from model weights.",
         line1.join(" · ")
     )
 }
@@ -306,8 +401,8 @@ pub(super) fn compose_default_system_prompt(
     surgery: SessionSurgerySupport,
 ) -> String {
     let surgery_cmd = match surgery {
-        SessionSurgerySupport::Supported => "`session reset|compact|fork`",
-        SessionSurgerySupport::ResetOnly => "`session reset`",
+        SessionSurgerySupport::Supported => "`session config|reset|compact|fork`",
+        SessionSurgerySupport::ResetOnly => "`session config|reset`",
     };
     let workdir_display = workdir.display().to_string();
     let base = DEFAULT_SYSTEM_PROMPT_BASE
@@ -845,6 +940,7 @@ mod tests {
             workdir,
             SessionSurgerySupport::Supported,
             &info_high,
+            None,
         );
         // Always injected even when custom system.md is present, with secret URL parts stripped!
         assert!(p1.contains("Custom system prompt."));
@@ -876,6 +972,7 @@ mod tests {
             workdir,
             SessionSurgerySupport::Supported,
             &info_max,
+            None,
         );
         assert_ne!(h1, h2);
         assert!(p2.contains("effort=max"));

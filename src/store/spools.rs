@@ -689,6 +689,116 @@ impl OutboxSpool {
     }
 }
 
+/// Optional per-thread execution overrides stored on [`ThreadRecord`] (`state/threads/<hash>.json`).
+///
+/// Every unset field (`None`) inherits the instance default from `.env` or process environment.
+/// Credentials are never stored here; alternate providers reference a `.env` variable name via
+/// `api_key_env`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadConfig {
+    /// Engine override (`"openai-responses"`, `"openai"`, `"anthropic"`, or any `plugins/engines/<name>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// Model ID override (passed through verbatim with zero allowlist).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Reasoning effort override (`"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Provider service tier override (e.g. `"default"`, `"fast"`, `"flex"`, `"priority"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    /// Optional base URL override for native direct-API engines (OpenAI-compat / Anthropic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_url: Option<String>,
+    /// Optional `.env` variable name supplying the API key for this thread's native direct-API engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// Optional 1-hop fallback engine override for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_engine: Option<String>,
+    /// Optional 1-hop fallback model override for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+    /// Optional 1-hop fallback reasoning effort override for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_effort: Option<String>,
+    /// Working directory (`bash` cwd and repo-local `AGENTS.md`/skill discovery) for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<PathBuf>,
+    /// Default engine for detached `cook ctl workers` spawned from this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_engine: Option<String>,
+    /// Default model for detached `cook ctl workers` spawned from this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
+    /// Default reasoning effort for detached `cook ctl workers` spawned from this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_effort: Option<String>,
+    /// Maximum tool-loop steps per turn (native Rust API engine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tool_steps: Option<usize>,
+    /// Maximum turn wall-clock timeout in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_timeout_secs: Option<u64>,
+    /// Maximum output tokens per model request (native Rust API engine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Maximum history character budget before compaction (native Rust API engine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_history_chars: Option<usize>,
+    /// Short thread-specific instructions appended to the system prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_append: Option<String>,
+    /// Run turns statelessly without persisting session history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ephemeral: Option<bool>,
+    /// Whether to inject `$COOK_ROOT/memory.md` into this thread's system prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_memory_md: Option<bool>,
+    /// Optional linked parent thread address (e.g. set automatically on `session fork`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_addr: Option<Address>,
+    /// Override progressive partial reply streaming for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
+}
+
+impl ThreadConfig {
+    /// Returns `true` when every field is unset (`None`).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Collapse an empty config into `None` so untouched threads write zero extra JSON fields.
+    #[must_use]
+    pub fn into_option(self) -> Option<Self> {
+        (!self.is_empty()).then_some(self)
+    }
+
+    /// Validate that `name` is a safe environment variable identifier (never a raw secret value).
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-input error if `name` is empty or contains disallowed characters.
+    pub fn validate_api_key_env(name: &str) -> Result<()> {
+        let trimmed = name.trim();
+        let mut chars = trimmed.chars();
+        let Some(first) = chars.next() else {
+            return Err(Error::invalid_input("api_key_env must not be empty"));
+        };
+        if !(first.is_ascii_uppercase() || first == '_')
+            || !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        {
+            return Err(Error::invalid_input(format!(
+                "api_key_env must be an uppercase env var name like OPENAI_API_KEY (never a raw secret), got {trimmed:?}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Persisted session state for one [`Address`] (`state/threads/<hash>.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadRecord {
@@ -717,6 +827,9 @@ pub struct ThreadRecord {
     /// Concise summary of intervening 1-hop fallback turn(s) to inject when the primary session resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_catchup: Option<String>,
+    /// Optional per-thread overrides (engine, model, effort, workdir, budgets, context).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ThreadConfig>,
 }
 
 /// Per-address conversation store (`state/threads/`).
@@ -787,8 +900,60 @@ impl ThreadStore {
         Ok(true)
     }
 
+    /// Save turn completion state only if `revision` still matches `expected_rev`, preserving
+    /// whatever `config` is currently on disk so a mid-turn `session config` update (including
+    /// agent self-configuration) is never clobbered when the active turn finishes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if locking, reading, or writing fails.
+    pub fn save_turn_if_revision(&self, record: &ThreadRecord, expected_rev: u64) -> Result<bool> {
+        let _lock = crate::store::FileLock::acquire(&self.dir.join(".lock"))?;
+        let current = self.load(&record.addr)?;
+        let cur_rev = current.as_ref().map_or(0, |r| r.revision);
+        if cur_rev != expected_rev {
+            return Ok(false);
+        }
+        let mut merged = record.clone();
+        merged.config = current.and_then(|r| r.config);
+        write_json_atomic(&self.path_for(&record.addr), &merged)?;
+        Ok(true)
+    }
+
+    /// Atomically mutate only `config` on `addr` under the thread store lock without altering
+    /// `session_id` or bumping `revision` (so an in-flight turn can still finish cleanly while
+    /// the new settings take effect on the very next turn).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if locking, reading, validation inside `mutate`, or writing fails.
+    pub fn update_config<F>(&self, addr: &Address, mutate: F) -> Result<ThreadRecord>
+    where
+        F: FnOnce(&mut ThreadConfig) -> Result<()>,
+    {
+        let _lock = crate::store::FileLock::acquire(&self.dir.join(".lock"))?;
+        let mut record = self.load(addr)?.unwrap_or_else(|| ThreadRecord {
+            addr: addr.clone(),
+            session_id: None,
+            last_model: None,
+            updated_ms: now_ms(),
+            usage: None,
+            revision: 0,
+            engine: None,
+            prompt_hash: None,
+            fallback_catchup: None,
+            config: None,
+        });
+        let mut cfg = record.config.take().unwrap_or_default();
+        mutate(&mut cfg)?;
+        record.config = cfg.into_option();
+        record.updated_ms = now_ms();
+        write_json_atomic(&self.path_for(addr), &record)?;
+        Ok(record)
+    }
+
     /// Drop the engine session for `addr` so its next turn starts a fresh conversation
-    /// (re-sending `identity.md` + system prompt). Keeps `last_model`; clears usage and `prompt_hash`.
+    /// (re-sending `identity.md` + system prompt). Keeps `last_model` and `config`; clears usage and `prompt_hash`.
     /// Returns the previous session ID, if any.
     ///
     /// # Errors
@@ -799,18 +964,22 @@ impl ThreadStore {
         let prev = self.load(addr)?;
         let previous_sid = prev.as_ref().and_then(|r| r.session_id.clone());
         let next_rev = prev.as_ref().map_or(1, |r| r.revision.saturating_add(1));
+        let prev_model = prev.as_ref().and_then(|r| r.last_model.clone());
+        let prev_engine = prev.as_ref().and_then(|r| r.engine.clone());
+        let prev_config = prev.and_then(|r| r.config);
         write_json_atomic(
             &self.path_for(addr),
             &ThreadRecord {
                 addr: addr.clone(),
                 session_id: None,
-                last_model: prev.as_ref().and_then(|r| r.last_model.clone()),
+                last_model: prev_model,
                 updated_ms: now_ms(),
                 usage: None,
                 revision: next_rev,
-                engine: prev.and_then(|r| r.engine),
+                engine: prev_engine,
                 prompt_hash: None,
                 fallback_catchup: None,
+                config: prev_config,
             },
         )?;
         Ok(previous_sid)

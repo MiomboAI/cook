@@ -1052,6 +1052,7 @@ fn self_compaction_survives_turn_end_torn_log_recovers_seq_and_skills_reload_liv
             engine: Some("claude".into()),
             prompt_hash: None,
             fallback_catchup: None,
+            config: None,
         })
         .expect("save cli thread");
     let err = dispatch_ctl(
@@ -1712,6 +1713,7 @@ fn kernel_auto_recovers_stale_cli_session_with_fresh_session_and_system_prompt()
             usage: None,
             revision: 1,
             fallback_catchup: None,
+            config: None,
         })
         .expect("seed thread");
 
@@ -1846,6 +1848,7 @@ fn stateless_heartbeat_preserves_thread_session_and_applies_low_effort() {
             usage: None,
             revision: 3,
             fallback_catchup: None,
+            config: None,
         })
         .expect("seed dm thread");
 
@@ -1935,6 +1938,7 @@ fn one_hop_fallback_triggers_on_quota_without_clobbering_primary_session() {
             usage: None,
             revision: 2,
             fallback_catchup: None,
+            config: None,
         })
         .expect("seed primary thread");
 
@@ -2864,6 +2868,7 @@ fn fallback_catchup_hands_off_result_to_next_primary_turn() {
             usage: None,
             revision: 1,
             fallback_catchup: None,
+            config: None,
         })
         .expect("seed primary");
 
@@ -3499,6 +3504,7 @@ fn astra_r5_m3_fallback_catchup_overflow_keeps_newest_outcomes() {
             usage: None,
             revision: 1,
             fallback_catchup: None,
+            config: None,
         })
         .expect("seed primary");
 
@@ -3953,6 +3959,7 @@ fn astra_r6_m3_single_fallback_with_fourteen_steers_preserves_outcome_pointer_an
             engine: Some("primary-r6-m3".into()),
             prompt_hash: None,
             fallback_catchup: None,
+            config: None,
         })
         .expect("seed thread");
 

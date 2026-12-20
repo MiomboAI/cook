@@ -96,6 +96,8 @@ pub struct ApiConfig {
     pub model: String,
     /// Optional reasoning effort (`none`, `low`, `medium`, `high`, etc.).
     pub effort: Option<String>,
+    /// Optional provider service tier (`default`, `fast`, `flex`, `priority`).
+    pub service_tier: Option<String>,
     /// Optional maximum completion tokens per API call (`None` omits `max_tokens` on OpenAI so
     /// providers use the model's native output ceiling; Anthropic always requires a value and
     /// defaults to 16,384).
@@ -125,6 +127,7 @@ impl fmt::Debug for ApiConfig {
             .field("api_key", &"<redacted>")
             .field("model", &self.model)
             .field("effort", &self.effort)
+            .field("service_tier", &self.service_tier)
             .field("max_tokens", &self.max_tokens)
             .field("max_tool_steps", &self.max_tool_steps)
             .field("max_history_chars", &self.max_history_chars)
@@ -152,6 +155,7 @@ impl ApiConfig {
             api_key: api_key.into(),
             model: model.into(),
             effort: None,
+            service_tier: None,
             max_tokens: match protocol {
                 ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => None,
                 ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
@@ -183,6 +187,154 @@ impl ApiConfig {
     /// Returns an error if the API key or required model is missing.
     pub fn from_fallback_env(layout: &Layout, protocol: ApiProtocol) -> Result<Self> {
         Self::from_env_with_scope(layout, protocol, true)
+    }
+
+    /// Resolve a native direct-API configuration for a per-thread override (`protocol`, optional
+    /// `api_url`, optional `.env` key variable `api_key_env`, and optional `model`).
+    ///
+    /// Uses provider-specific env vars (`OPENAI_*` vs `ANTHROPIC_*`) before falling back to
+    /// `COOK_API_KEY`/`COOK_API_URL` so switching a thread from OpenAI to Anthropic (or vice versa)
+    /// never accidentally sends one provider's key or base URL to another provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the required API key or model cannot be resolved.
+    pub fn from_thread_overrides(
+        layout: &Layout,
+        protocol: ApiProtocol,
+        api_url: Option<&str>,
+        api_key_env: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Self> {
+        let lookup = |keys: &[&str]| -> Option<String> { layout.resolve_env(keys) };
+        let eng_name = protocol.as_engine_name();
+        let has_custom_endpoint = api_url.is_some_and(|s| !s.trim().is_empty())
+            || api_key_env.is_some_and(|s| !s.trim().is_empty());
+        let same_provider_as_default = !has_custom_endpoint
+            && lookup(&["COOK_ENGINE"])
+                .and_then(|raw| ApiProtocol::from_engine_name(&raw))
+                .is_some_and(|p| {
+                    matches!(
+                        (p, protocol),
+                        (ApiProtocol::Anthropic, ApiProtocol::Anthropic)
+                            | (
+                                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses,
+                                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses,
+                            )
+                    )
+                });
+        let base_url = if let Some(url) = api_url.map(str::trim).filter(|s| !s.is_empty()) {
+            url.to_string()
+        } else {
+            match protocol {
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => if same_provider_as_default {
+                    lookup(&["COOK_API_URL", "OPENAI_BASE_URL"])
+                } else {
+                    lookup(&["OPENAI_BASE_URL"])
+                }
+                .unwrap_or_else(|| DEFAULT_OPENAI_BASE.to_string()),
+                ApiProtocol::Anthropic => if same_provider_as_default {
+                    lookup(&["COOK_API_URL", "ANTHROPIC_BASE_URL"])
+                } else {
+                    lookup(&["ANTHROPIC_BASE_URL"])
+                }
+                .unwrap_or_else(|| DEFAULT_ANTHROPIC_BASE.to_string()),
+            }
+        };
+        let api_key = if let Some(key_var) = api_key_env.map(str::trim).filter(|s| !s.is_empty()) {
+            lookup(&[key_var]).ok_or_else(|| {
+                Error::msg(format!(
+                    "thread api_key_env={key_var:?} is not set in environment or .env"
+                ))
+            })?
+        } else {
+            match protocol {
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
+                    let keys: &[&str] = if same_provider_as_default {
+                        &["COOK_API_KEY", "OPENAI_API_KEY"]
+                    } else {
+                        &["OPENAI_API_KEY"]
+                    };
+                    lookup(keys).ok_or_else(|| {
+                        Error::msg(format!(
+                            "thread engine={eng_name} requires OPENAI_API_KEY (or set --api-key-env <VAR>)"
+                        ))
+                    })?
+                }
+                ApiProtocol::Anthropic => {
+                    let keys: &[&str] = if same_provider_as_default {
+                        &["COOK_API_KEY", "ANTHROPIC_API_KEY"]
+                    } else {
+                        &["ANTHROPIC_API_KEY"]
+                    };
+                    lookup(keys).ok_or_else(|| {
+                        Error::msg(
+                            "thread engine=anthropic requires ANTHROPIC_API_KEY (or set --api-key-env <VAR>)",
+                        )
+                    })?
+                }
+            }
+        };
+        // Prefer provider env defaults for the cached engine base so another thread sharing the
+        // same (protocol, api_url, api_key_env) pool never inherits a sibling thread's --model.
+        // Per-thread --model is always enforced per-turn via TurnRequest.env (COOK_MODEL).
+        let provider_default_model = if has_custom_endpoint {
+            None
+        } else {
+            match protocol {
+                ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => {
+                    let keys: &[&str] = if same_provider_as_default {
+                        &["COOK_MODEL", "OPENAI_MODEL"]
+                    } else {
+                        &["OPENAI_MODEL"]
+                    };
+                    lookup(keys)
+                }
+                ApiProtocol::Anthropic => {
+                    let keys: &[&str] = if same_provider_as_default {
+                        &["COOK_MODEL", "ANTHROPIC_MODEL"]
+                    } else {
+                        &["ANTHROPIC_MODEL"]
+                    };
+                    Some(lookup(keys).unwrap_or_else(|| DEFAULT_ANTHROPIC_MODEL.to_string()))
+                }
+            }
+        };
+        let resolved_model = provider_default_model
+            .or_else(|| {
+                model
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .ok_or_else(|| {
+                Error::msg(format!(
+                    "thread engine={eng_name} requires --model <id> (or provider default model env)"
+                ))
+            })?;
+
+        let mut cfg = Self::from_lookup(layout, protocol, false, |keys| {
+            if keys.contains(&"COOK_API_KEY") {
+                return Some(api_key.clone());
+            }
+            if keys.contains(&"COOK_API_URL") {
+                return Some(base_url.clone());
+            }
+            if keys.contains(&"COOK_MODEL") {
+                return Some(resolved_model.clone());
+            }
+            if !same_provider_as_default && keys.contains(&"COOK_EFFORT") {
+                return None;
+            }
+            if !same_provider_as_default && keys.contains(&"COOK_SERVICE_TIER") {
+                return None;
+            }
+            lookup(keys)
+        })?;
+        cfg.base_url = base_url;
+        cfg.api_key = api_key;
+        cfg.model = resolved_model;
+        Ok(cfg)
     }
 
     fn from_env_with_scope(layout: &Layout, protocol: ApiProtocol, fallback: bool) -> Result<Self> {
@@ -268,6 +420,11 @@ impl ApiConfig {
         } else {
             lookup(&["COOK_EFFORT", "COOK_REASONING_EFFORT"])
         };
+        let service_tier = if fallback {
+            lookup(&["COOK_FALLBACK_SERVICE_TIER"])
+        } else {
+            lookup(&["COOK_SERVICE_TIER"])
+        };
         let default_max_tokens = match protocol {
             ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => None,
             ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
@@ -336,6 +493,7 @@ impl ApiConfig {
             api_key,
             model,
             effort,
+            service_tier,
             max_tokens,
             max_tool_steps,
             max_history_chars,
@@ -486,6 +644,27 @@ impl ApiEngine {
     pub fn from_fallback_env(layout: &Layout, protocol: ApiProtocol) -> Result<Self> {
         Ok(Self::new(ApiConfig::from_fallback_env(layout, protocol)?))
     }
+
+    /// Construct a direct-API engine for per-thread overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the required provider key or model cannot be resolved.
+    pub fn from_thread_overrides(
+        layout: &Layout,
+        protocol: ApiProtocol,
+        api_url: Option<&str>,
+        api_key_env: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Self> {
+        Ok(Self::new(ApiConfig::from_thread_overrides(
+            layout,
+            protocol,
+            api_url,
+            api_key_env,
+            model,
+        )?))
+    }
 }
 
 fn turn_env_override<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -502,26 +681,68 @@ impl Engine for ApiEngine {
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
         let model_override = turn_env_override(req.env, "COOK_MODEL").filter(|v| !v.is_empty());
         let effort_override = turn_env_override(req.env, "COOK_EFFORT");
-        let effective_cfg = if model_override.is_some() || effort_override.is_some() {
+        let tier_override = turn_env_override(req.env, "COOK_SERVICE_TIER");
+        let max_steps_override = turn_env_override(req.env, "COOK_MAX_TOOL_STEPS")
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&v| v > 0);
+        let turn_timeout_override = turn_env_override(req.env, "COOK_TURN_TIMEOUT_SECS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0);
+        let max_tokens_override = turn_env_override(req.env, "COOK_MAX_TOKENS")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&v| v > 0);
+        let max_history_override = turn_env_override(req.env, "COOK_MAX_HISTORY_CHARS")
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&v| v >= MIN_MAX_HISTORY_CHARS);
+        let has_override = model_override.is_some()
+            || effort_override.is_some()
+            || tier_override.is_some()
+            || max_steps_override.is_some()
+            || turn_timeout_override.is_some()
+            || max_tokens_override.is_some()
+            || max_history_override.is_some();
+        let effective_cfg = if has_override {
             let mut cfg = self.cfg.clone();
             if let Some(m) = model_override {
                 cfg.model = m.to_string();
             }
             if let Some(ef) = effort_override {
                 cfg.effort = if ef.is_empty()
-                    || ef.eq_ignore_ascii_case("none")
                     || ef.eq_ignore_ascii_case("off")
+                    || (cfg.protocol == ApiProtocol::Anthropic && ef.eq_ignore_ascii_case("none"))
                 {
                     None
                 } else {
                     Some(ef.to_string())
                 };
             }
+            if let Some(tier) = tier_override {
+                cfg.service_tier = if tier.is_empty() || tier.eq_ignore_ascii_case("default") {
+                    None
+                } else {
+                    Some(tier.to_string())
+                };
+            }
+            if let Some(steps) = max_steps_override {
+                cfg.max_tool_steps = steps;
+            }
+            if let Some(secs) = turn_timeout_override {
+                cfg.turn_timeout = Duration::from_secs(secs);
+            }
+            if let Some(toks) = max_tokens_override {
+                cfg.max_tokens = Some(toks);
+            }
+            if let Some(hist) = max_history_override {
+                cfg.max_history_chars = hist;
+            }
             Some(cfg)
         } else {
             None
         };
         let turn_cfg = effective_cfg.as_ref().unwrap_or(&self.cfg);
+        let event_id_mark = turn_env_override(req.env, "COOK_EVENT_ID")
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
 
         let session_id = req
             .session_id
@@ -583,6 +804,9 @@ impl Engine for ApiEngine {
             session
                 .usage
                 .finish_turn(&out.stats, started.elapsed().as_millis() as u64);
+            if let Some(ref eid) = event_id_mark {
+                session.record_turn_mark(eid);
+            }
             self.store.save_checkpoint(&session_id, &session);
         }
 
@@ -614,6 +838,7 @@ impl Engine for ApiEngine {
             "engine": self.cfg.protocol.as_engine_name(),
             "model": self.cfg.model,
             "effort": self.cfg.effort,
+            "service_tier": self.cfg.service_tier,
             "api_url": sanitize_endpoint_url(&self.cfg.endpoint_url()),
             "max_tokens": self.cfg.max_tokens,
             "max_tool_steps": self.cfg.max_tool_steps,

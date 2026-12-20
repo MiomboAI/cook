@@ -31,7 +31,8 @@ Cook can inspect, edit, and rebuild its own source code. `cook boot` supervises 
 ### 5. Detached workers & multi-model orchestration
 Cook separates lightweight chat/coordination from long-running execution:
 - **Detached workers** survive kernel reloads and report completion back asynchronously (`cook ctl workers`).
-- **Mix models and flat-rate subscriptions** freely across the orchestrator and workers: Claude Code, Codex, Antigravity (`agy`), Pi, Kimi, Grok, Muse, or native direct APIs (OpenAI Responses & Chat, Anthropic, Google Gemini with native `thought_signature` preservation).
+- **Mix models and flat-rate subscriptions** freely across the orchestrator, threads, and workers: Claude Code, Codex, Antigravity (`agy`), Pi, Kimi, Grok, Muse, or native direct APIs (OpenAI Responses & Chat, Anthropic, Google Gemini with native `thought_signature` preservation, or any custom OpenAI/Anthropic-compatible endpoint via `api_url` + `api_key_env`).
+- **Per-thread overrides & point-in-time branching:** A single Cook agent (sharing `identity.md`, `memory.md`, `events.jsonl`, skills, and cross-thread messaging) can run different engines, models, efforts, service tiers, workdirs, limits, and instructions per thread via `cook ctl session config <addr>` (configurable both conversationally by the agent in Slack/CLI and programmatically by custom frontends), and branch any native session at an exact prior turn via `cook ctl session fork <src> <dst> [--at <event_id|turn>]`.
 
 ### 6. Atomic file-spool messaging
 All communication between the kernel and adapters flows through atomic `0600` JSON files in `state/inbox/` and `state/outbox/`—no local IPC sockets, surviving kernel reloads up to each adapter's acknowledgement boundary. Slack, Board, Vercel Board, and the CLI all use the exact same [plugin protocol](../PLUGINS.md). Python 3 stdlib plugins handle indexing, workers, capabilities, heartbeat, and instance cloning without `pip` or `node_modules`.

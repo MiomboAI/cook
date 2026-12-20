@@ -179,6 +179,14 @@ fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
+/// Turn boundary bookmark stored in [`StoredSession`] so `cook ctl session fork --at <event_id|turn>`
+/// can slice `messages` at an exact completed-turn prefix (preserving provider KV-cache prefix reuse).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct TurnMark {
+    pub(super) event_id: String,
+    pub(super) end_msg_idx: usize,
+}
+
 /// Persisted conversation state for one session ID (`state/sessions/<id>.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct StoredSession {
@@ -188,9 +196,59 @@ pub(super) struct StoredSession {
     pub(super) usage: SessionUsage,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub(super) trim_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) turn_marks: Vec<TurnMark>,
 }
 
 impl StoredSession {
+    /// Record the end-of-turn message boundary for `event_id`.
+    pub(super) fn record_turn_mark(&mut self, event_id: &str) {
+        let end_msg_idx = self.messages.len();
+        if let Some(existing) = self
+            .turn_marks
+            .iter_mut()
+            .rev()
+            .find(|m| m.event_id == event_id)
+        {
+            existing.end_msg_idx = end_msg_idx;
+        } else {
+            self.turn_marks.push(TurnMark {
+                event_id: event_id.to_string(),
+                end_msg_idx,
+            });
+        }
+    }
+
+    /// Shift or drop older turn bookmarks after Stage 2 front drops, optional Stage 3 inner
+    /// cuts, and any inserted trim notice at `insert_idx`.
+    pub(super) fn adjust_turn_marks_after_trim(
+        &mut self,
+        front_dropped: usize,
+        inner_cut_start: usize,
+        inner_dropped: usize,
+        insert_idx: usize,
+        added: usize,
+    ) {
+        let max_len = self.messages.len();
+        self.turn_marks.retain_mut(|mark| {
+            if mark.end_msg_idx <= front_dropped {
+                return false;
+            }
+            let mut shifted = mark.end_msg_idx.saturating_sub(front_dropped);
+            if inner_dropped > 0 && shifted > inner_cut_start {
+                if shifted <= inner_cut_start.saturating_add(inner_dropped) {
+                    return false;
+                }
+                shifted = shifted.saturating_sub(inner_dropped);
+            }
+            if added > 0 && insert_idx < shifted {
+                shifted = shifted.saturating_add(added);
+            }
+            mark.end_msg_idx = shifted.min(max_len);
+            mark.end_msg_idx > 0
+        });
+    }
+
     fn estimated_bytes(&self) -> usize {
         let sys_len = self.system.as_deref().map_or(0, str::len);
         let msg_len: usize = self.messages.iter().map(raw_value_byte_len).sum();
@@ -1370,5 +1428,56 @@ pub(super) fn format_trim_note(report: &TrimReport) -> String {
             "[harness] {action} (~{} chars) to stay within context budget",
             report.saved_chars
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjust_turn_marks_after_trim_drops_evicted_and_shifts_surviving_marks() {
+        let mut sess = StoredSession {
+            system: None,
+            messages: (0..6)
+                .map(|i| json!({"role": "user", "content": i}))
+                .collect(),
+            usage: SessionUsage::default(),
+            trim_count: 0,
+            turn_marks: vec![
+                TurnMark {
+                    event_id: "ev-1".into(),
+                    end_msg_idx: 2,
+                },
+                TurnMark {
+                    event_id: "ev-2".into(),
+                    end_msg_idx: 4,
+                },
+                TurnMark {
+                    event_id: "ev-3".into(),
+                    end_msg_idx: 6,
+                },
+            ],
+        };
+        // Simulate Stage 2 dropping first 2 messages, then inserting 1 trim notice at index 0
+        // (so messages.len() becomes 6 - 2 + 1 = 5).
+        sess.messages.drain(0..2);
+        sess.messages
+            .insert(0, json!({"role": "user", "content": "trim note"}));
+        sess.adjust_turn_marks_after_trim(2, 0, 0, 0, 1);
+
+        assert_eq!(
+            sess.turn_marks,
+            vec![
+                TurnMark {
+                    event_id: "ev-2".into(),
+                    end_msg_idx: 3,
+                },
+                TurnMark {
+                    event_id: "ev-3".into(),
+                    end_msg_idx: 5,
+                },
+            ]
+        );
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "cook"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.91"
 description = "Cook — the agent that steps back and lets the model cook. Ultra-minimal file-spool microkernel agent harness in Rust with pluggable engine and comms plugins and Layer 0 rollback supervision."

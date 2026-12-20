@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Install v0.4.2</strong></a> &nbsp;·&nbsp;
+  <a href="#install"><strong>Install v0.5.0</strong></a> &nbsp;·&nbsp;
   <a href="docs/benchmarks.md"><strong>Benchmarks</strong></a> &nbsp;·&nbsp;
   <a href="paper/cook_paper.pdf"><strong>Paper v4 (PDF)</strong></a> &nbsp;·&nbsp;
   <a href="https://miombo.com/benchmarks/"><strong>Miombo Evals</strong></a> &nbsp;·&nbsp;
@@ -28,7 +28,7 @@ Most agent harnesses grow into fragile frameworks full of overlapping tools, hea
 
 - **Two tools, full trust.** Give the model `bash` and `view_image` in a real shell—no sprawling tool zoo, no framework tax.
 - **No specialized memory system.** Plain append-only `events.jsonl` and on-demand SQLite FTS5 (`$0` ingest). No vector database, no embeddings, no extraction daemon.
-- **One static Rust binary.** Five direct crates, zero Tokio, embedded TLS roots (`webpki-roots`), native OpenAI Responses/Chat, Anthropic, and Gemini SSE with an application-level `StreamWatchdog`.
+- **One static Rust binary.** Five direct crates, zero Tokio, embedded TLS roots (`webpki-roots`), native OpenAI Responses/Chat, Anthropic, and Gemini SSE with an application-level `StreamWatchdog`, per-thread multi-engine/multi-provider overrides (`cook ctl session config`), and point-in-time session branching (`session fork --at`).
 - **Self-modifying with automatic rollback.** Cook can edit and rebuild its own code; `cook boot` verifies the replacement kernel and rolls back if it crashes while detached workers survive reloads.
 
 ## Results at a Glance
@@ -63,7 +63,7 @@ Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md
 and set up Cook for me on this machine.
 ```
 
-Or build and test from source ([prebuilt v0.4.2 binaries](https://github.com/MiomboAI/cook/releases/tag/v0.4.2)):
+Or build and test from source ([prebuilt v0.5.0 binaries](https://github.com/MiomboAI/cook/releases/tag/v0.5.0)):
 
 ```sh
 cargo build --release && ./target/release/cook selftest

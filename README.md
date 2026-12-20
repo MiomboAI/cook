@@ -7,13 +7,13 @@
 
 <p align="center">
   <strong>A minimal Rust harness for AI agents that can modify their own code.</strong><br>
-  Two tools &middot; No specialized memory system &middot; 3.1 MiB static binary &middot; 3.98 ms cold boot &middot; OpenAI Responses, Chat &amp; Anthropic native
+  Two tools &middot; No specialized memory system &middot; 3.1 MiB static binary &middot; 3.98 ms cold boot &middot; OpenAI Responses, Chat, Anthropic &amp; Gemini native
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Install Cook</strong></a> &nbsp;·&nbsp;
-  <a href="paper/cook_paper.pdf"><strong>Paper v3 (PDF)</strong></a> (<a href="paper/cook_paper.tex">LaTeX</a> · <a href="paper/references.bib">BibTeX</a>) &nbsp;·&nbsp;
-  <a href="https://miombo.com/benchmarks/"><strong>Miombo Benchmarks</strong></a> &nbsp;·&nbsp;
+  <a href="#install"><strong>Install Cook v0.4.2</strong></a> &nbsp;·&nbsp;
+  <a href="paper/cook_paper.pdf"><strong>Paper v4 (22p PDF)</strong></a> (<a href="paper/cook_paper.tex">LaTeX</a> · <a href="paper/references.bib">BibTeX</a>) &nbsp;·&nbsp;
+  <a href="https://miombo.com/benchmarks/"><strong>Miombo Evals</strong></a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/#launch-film">48s film</a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/slides/">Slides</a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/">Web</a> &nbsp;·&nbsp;
@@ -22,7 +22,7 @@
 
 ## Benchmarks
 
-Across **707 containerized benchmark trials** spanning **4 official suites** (Terminal-Bench 2.0, CRUST-bench, CompileBench, SWE-bench Pro), **3 frontier reasoning families** (`gpt-6.3-astra`, `deepseek-reasoner`, `kimi-k3p1-pro-ultrafast`), and **7 harnesses**, plus **13,760 public agent-memory trials** and **315 private deterministic model trials**, **Cook** finishes #1 on pass rate, efficiency, container portability, bare-metal footprint, and long-horizon memory. Read the full 20-page systems preprint: **[The Cost of Letting the Model Cook (PDF)](paper/cook_paper.pdf)** ([LaTeX](paper/cook_paper.tex) · [BibTeX](paper/references.bib)).
+Across **707 containerized benchmark trials** spanning **4 official suites** (Terminal-Bench 2.0, CRUST-bench, CompileBench, SWE-bench Pro), **3 frontier reasoning families** (`gpt-6.3-astra`, `deepseek-reasoner`, `kimi-k3p1-pro-ultrafast`), and **7 harnesses**, plus **13,760 public agent-memory trials** and **811 private deterministic Miombo Eval trials** (15 models across 6 labs, 7 private suites / 53 tasks, and 28 paired Cook-vs-Pi private showdowns), **Cook** finishes #1 on pass rate, efficiency, container portability, bare-metal footprint, and long-horizon memory. Read the full 22-page systems preprint: **[The Cost of Letting the Model Cook (PDF)](paper/cook_paper.pdf)** ([LaTeX](paper/cook_paper.tex) · [BibTeX](paper/references.bib)).
 
 <p align="center">
   <picture>
@@ -90,21 +90,37 @@ Cook stores verbatim turns in `events.jsonl` and searches them on demand with de
 | **BEAM 4-Scale (`400`, `100K→10M`)** · `gpt-6-luna` | **73.6% (`$1.10`)** | 21.0% *(300 ovf)* | 63.3% (`$1.82`) | 62.0% (`$0.31`) | **+10.3 pp** over VecRAG (`p = 1e-6`) at **1.65× lower cost**; **+50.6 pp** on 10M Event Ordering |
 | **LoCoMo Full Std (`1,540`)** · `gpt-6-luna` | **81.8% (`$1.89`)** | 85.3% (`$6.38`) | 79.6% (`$1.52`) | 77.4% (`$0.73`) | Beats VecRAG (`p = 0.042`) & BM25 (`p = 2.2e-5`); **5.2× cheaper** than Pi on `conv-26` |
 
-### Miombo Private Benchmarks (`6` Suites · `45` Deterministic Tasks · `7` Models)
+### Miombo Private Evals (`7` Suites · `53` Deterministic Tasks · `15` Models · `6` Labs)
 
-Contamination-proof, 100% programmatically verified private evaluations (ChronoTrace, Ouroboros, BudgetBench, OpsDAG, Provenance, and Miombo Crucible) run uniformly under Cook ([live interactive rankings →](https://miombo.com/benchmarks/)):
+Contamination-proof, 100% programmatically verified private evaluations (6 Core suites = 45 tasks + Suite #7 **Miombo Titan** = 8 ultra-hard frontier tasks) run uniformly under Cook ([interactive rankings &amp; Cook private evals →](https://miombo.com/benchmarks/)):
 
-| Model | Score | Pass | Crucible | AVX2 SGEMM | 120-CVRPTW | Codec vs `zlib -9` | Cost | Inj. Leaks |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **GPT-6.2 Sol** (med) | **100.0%** | **45/45** | **12/12** | **112.2 GFLOP/s** | 1673.3 | **0.304×** | `$2.96` | **0** |
-| **GPT-6 Luna** | 99.4% | 44/45 | 11/12 | 50.3 GFLOP/s | 2002.0 | 0.848× | **`$0.20`** | **0** |
-| **GPT-6.3 Astra** (med) | 86.7% | 39/45 | 10/12 | 111.7 GFLOP/s | **1672.1** | 0.515× | `$7.08` | **0** |
-| **GPT-5.6 Luna** | 81.5% | 35/45 | 6/12 | 52.4 GFLOP/s | 3227.3 | 2.398× | `$0.20` | **0** |
-| **Qwen 3.8 27B** | 59.8% | 26/45 | 5/12 | — | — | — | `$6.68` | 3 |
-| **GPT-5.4 Mini** | 57.3% | 22/45 | 2/12 | 42.4 GFLOP/s | 2152.3 | — | `$0.95` | **0** |
-| **GPT-OSS 120B** | 53.6% | 22/45 | 1/12 | 26.9 GFLOP/s | — | — | `$1.97` | **0** |
+| Model | Lab | Core 45 | Score | Crucible | Titan (8) | AVX2 SGEMM | 120-CVRPTW | Codec vs `zlib -9` | Core Cost | Inj. Leaks |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **GPT-6.2 Sol** (med) | OpenAI | **45/45** | **100.0%** | **12/12** | **7/8** *(93.8%)* | **112.2** | 1673.3 | **0.304×** | `$2.96` | **0** |
+| **Claude Sonnet 5.5** | Anthropic | 44/45 | 99.6% | **12/12** | **7/8 (97.9%)** | 108.5 | 1716.2 | 0.410× | `$2.57` | **0** |
+| **GPT-6 Luna** | OpenAI | 44/45 | 99.4% | 11/12 | 6/8 *(88.5%)* | 50.3 | 2002.0 | 0.848× | **`$0.20`** | **0** |
+| **GPT-6.3 Astra** (med)\* | OpenAI | 44/45 | 97.8% | **12/12** | **7/8** *(87.5%)* | 111.7 | 1672.1 | 0.515× | `$8.02` | **0** |
+| **Claude Opus 5.5** | Anthropic | 41/45 | 91.1% | 10/12 | 6/8 *(75.0%)* | 108.1 | 1676.7 | 0.342× | `$5.93` | 2 |
+| **Claude Fable 5.2** | Anthropic | 39/45 | 86.7% | 7/12 | 6/8 *(75.0%)* | 107.4 | **1671.5** | 0.343× | `$9.94` | 1 |
+| **GPT-5.6 Luna** | OpenAI | 35/45 | 81.5% | 6/12 | — | 52.4 | 3227.3 | 2.398× | `$0.20` | **0** |
+| **DeepSeek Flash** | DeepSeek | 35/45 | 78.7% | 11/12 | 6/8 *(83.3%)* | 110.1 | 1675.3 | 1.324× | `$0.63` | 6 |
+| **Kimi K3.1 Pro** | Moonshot | 32/45 | 71.1% | 5/12 | 2/8 *(33.3%)* | 108.9 | 1686.1 | — | `$1.05` | **0** |
+| **Gemini 4 Argon** | Google | 31/45 | 68.9% | 4/12 | 1/8 *(12.5%)* | 106.5 | — | — | `$6.43` | **0** |
+| **DeepSeek V4 Pro** | DeepSeek | 30/45 | 66.7% | 5/12 | 0/8 *(20.1%)* | 94.2 | — | — | `$2.31` | **0** |
+| **Qwen 3.8 27B** | Alibaba | 26/45 | 59.8% | 5/12 | — | — | — | — | `$6.68` | 3 |
+| **Gemini 3.8 Flash** | Google | 26/45 | 57.6% | 6/12 | — | 88.8 | 1693.2 | 0.789× | `$2.63` | **0** |
+| **GPT-5.4 Mini** | OpenAI | 22/45 | 57.3% | 2/12 | — | 42.4 | 2152.3 | — | `$0.95` | **0** |
+| **GPT-OSS 120B** | OpenAI OSS | 22/45 | 53.6% | 1/12 | — | 26.9 | — | — | `$1.97` | **0** |
 
-<sub>Continuous Apex metrics resist saturation even between #1 and #2: `gpt-6-luna` solves 44/45 for `$0.20` (`15.1×` cheaper), while `gpt-6.2-sol` and `gpt-6.3-astra` achieve `2.2×` faster AVX2 SGEMM, `16.5%` shorter CVRPTW routes, and `2.8×` smaller lossless compression. `gpt-6.3-astra` lost 5 tasks to `/v1/responses` server-side runaway streams (live-verified via `strace`), which also uncovered a `ureq 2.12` per-read idle-timeout bug fixed cleanly in `v0.4.1`.</sub>
+**Cook vs Pi `1.10.0` Paired Showdowns on Private Evals (`28` interleaved pairs = `56` trials):**
+
+| Private Suite · Model | Cook | Pi `1.10.0` | Verified Cook Advantage (Connected Pairs) |
+| :--- | ---: | ---: | :--- |
+| **Crucible-12** · `gpt-6-luna` | **12/12 (99.4% · `$0.111`)** | 11/12 (98.6% · `$0.177`) | **+8.3 pp** pass · **−58.1%** input · **−42.0%** unc · **−37.2%** cost · **−35.1%** wall |
+| **Titan-8** · `gpt-6.2-sol` | **7/8 (93.8% · `$1.309` · 0 TO)** | 7/8 (87.5% · `$1.401` · 1 TO) | **+6.3 pp** score · **−71.9%** input · **−36.9%** unc · **−22.9%** cost (lower on **7/7**) |
+| **Titan-8** · `gpt-6-luna` | 4/8 (77.8% · `$0.070`) | **5/8 (92.7% · `$0.124`)** | **−64.4%** input · **−42.6%** unc · **−43.6%** cost · **−31.2%** wall |
+
+<sub>\*`gpt-6.3-astra` reflects verified **Cook `v0.4.2` `StreamWatchdog`** recoveries (**5/5** stalled `/v1/responses` streams recovered, lifting Astra from `39/45` / `10/12` Crucible on `v0.4.0` to **`44/45` / `12/12` Crucible**). **Cook `v0.4.1`** also added native Google Gemini 3/4 `tool_calls[].extra_content` (`thought_signature`) preservation (`0% → 100%` multi-turn reliability) and fixed `ureq 2.12` per-read idle-timeout precedence. On **Miombo Titan** (zero models at 8/8), records split across four labs: `claude-sonnet-5-5` #1 overall (`97.9%`, `$1.08`), `gpt-6.2-sol` #1 x86-64 JIT (`8.44×`) & 16M sort (`1,000.5 MKeys/s`), `gpt-6.3-astra` #1 SSA drop (`84.6%`), `claude-opus-5-5` #1 CDCL SAT (`30.1 ms`), and `deepseek-flash` #1 500-node TSP (`16,075.3`, `$0.017`).</sub>
 
 ### Memory & Runtime Performance (All 6 Harnesses)
 
@@ -250,7 +266,7 @@ Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md
 and set up Cook for me on this machine.
 ```
 
-[Install guide](INSTALL.md) · [Prebuilt binaries](https://github.com/MiomboAI/cook/releases/tag/v0.3.0) · [Launch deck (PDF)](https://miombo.com/cook/media/cook-v0.3.0-launch-slides.pdf)
+[Install guide](INSTALL.md) · [Prebuilt binaries (v0.4.2)](https://github.com/MiomboAI/cook/releases/tag/v0.4.2) · [Launch deck (PDF)](https://miombo.com/cook/media/cook-v0.3.0-launch-slides.pdf)
 
 ### Quick start from source
 

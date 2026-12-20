@@ -195,7 +195,11 @@ pub fn dispatch_ctl(
 ///
 /// Returns an error if arguments are invalid, storage operations fail, or a plugin `ctl` fails.
 pub fn run_ctl(layout: &Layout, args: &[String]) -> Result<()> {
-    match dispatch_ctl(layout, args, None)? {
+    let env_addr = std::env::var("COOK_ADDR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match dispatch_ctl(layout, args, env_addr.as_deref())? {
         CtlDispatch::InProcess(output) => {
             println!("{output}");
             Ok(())

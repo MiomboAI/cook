@@ -6,8 +6,8 @@ use crate::api_engine::ApiProtocol;
 use crate::error::{Error, Result};
 use crate::store::{
     create_private_dirs, discover_plugins, discover_tool_plugins, host_name, is_pid_alive, next_id,
-    now_ms, parse_env_file, write_json_atomic, Address, EventLog, InboxSpool, Layout, PluginKind,
-    ThreadConfig, ThreadRecord, ThreadStore, TimerStore,
+    now_ms, parse_env_file, sanitize_endpoint_url, write_json_atomic, Address, EventLog,
+    InboxSpool, Layout, PluginKind, ThreadConfig, ThreadRecord, ThreadStore, TimerStore,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -35,7 +35,7 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
     let version = ready
         .and_then(|v| v.get("version").and_then(Value::as_str))
         .unwrap_or(env!("CARGO_PKG_VERSION"));
-    let runtime = ready
+    let default_runtime = ready
         .and_then(|v| v.get("runtime").cloned())
         .unwrap_or(Value::Null);
     let name = ready
@@ -51,10 +51,10 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
                 "arch": std::env::consts::ARCH,
             })
         });
-    let workdir = ready
+    let mut workdir = ready
         .and_then(|v| v.get("workdir").cloned())
         .unwrap_or_else(|| json!(layout.resolve_workdir()));
-    let subagents = ready
+    let mut subagents = ready
         .and_then(|v| v.get("subagents").cloned())
         .unwrap_or_else(|| layout.subagent_config());
     let binary = ready
@@ -82,6 +82,13 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
     let current_thread = current_addr
         .and_then(|raw| Address::try_new(raw).ok())
         .and_then(|addr| thread_store.load(&addr).ok().flatten());
+    let thread_config = current_thread.as_ref().and_then(|t| t.config.clone());
+    let runtime = apply_thread_config_to_status_runtime(
+        default_runtime.clone(),
+        thread_config.as_ref(),
+        &mut workdir,
+        &mut subagents,
+    );
     let last_served_model = current_thread
         .as_ref()
         .and_then(|t| t.last_model.clone())
@@ -127,7 +134,7 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
         current_target.as_ref() != Some(prev) && layout.previous_bin().exists()
     });
 
-    json!({
+    let mut out = json!({
         "running": pid.is_some(),
         "version": version,
         "name": name,
@@ -164,7 +171,109 @@ pub(super) fn status_value(layout: &Layout, current_addr: Option<&str>) -> Value
         "engine_plugins": engines,
         "comms_plugins": comms,
         "tool_plugins": tools,
-    })
+    });
+    if let Some(cfg) = thread_config {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("thread_config".into(), json!(cfg));
+            obj.insert("default_runtime".into(), default_runtime);
+        }
+    }
+    out
+}
+
+fn apply_thread_config_to_status_runtime(
+    mut runtime: Value,
+    thread_cfg: Option<&ThreadConfig>,
+    workdir: &mut Value,
+    subagents: &mut Value,
+) -> Value {
+    let Some(cfg) = thread_cfg else {
+        return runtime;
+    };
+    if let Some(wd) = cfg.workdir.as_ref() {
+        *workdir = json!(wd);
+    }
+    if cfg.subagent_engine.is_some()
+        || cfg.subagent_model.is_some()
+        || cfg.subagent_effort.is_some()
+    {
+        if !subagents.is_object() {
+            *subagents = json!({});
+        }
+        if let Some(map) = subagents.as_object_mut() {
+            if let Some(e) = cfg.subagent_engine.as_deref() {
+                map.insert("engine".into(), json!(e));
+            }
+            if let Some(m) = cfg.subagent_model.as_deref() {
+                map.insert("model".into(), json!(m));
+            }
+            if let Some(ef) = cfg.subagent_effort.as_deref() {
+                map.insert("effort".into(), json!(ef));
+            }
+        }
+    }
+    if !runtime.is_object() {
+        runtime = json!({});
+    }
+    if let Some(map) = runtime.as_object_mut() {
+        let default_eng = map
+            .get("engine")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if let Some(eng) = cfg.engine.as_deref() {
+            let eng_lc = eng.to_ascii_lowercase();
+            if eng_lc != default_eng {
+                map.insert("engine".into(), json!(eng_lc));
+                if ApiProtocol::from_engine_name(&eng_lc).is_some() {
+                    map.insert("kind".into(), json!("api"));
+                } else if eng_lc == "command" {
+                    map.insert("kind".into(), json!("command"));
+                    map.remove("api_url");
+                } else {
+                    map.insert("kind".into(), json!("plugin"));
+                    map.remove("api_url");
+                }
+                if cfg.model.is_none() {
+                    map.remove("model");
+                }
+                if cfg.effort.is_none() {
+                    map.remove("effort");
+                }
+                if cfg.service_tier.is_none() {
+                    map.remove("service_tier");
+                }
+                if cfg.api_url.is_none() {
+                    map.remove("api_url");
+                }
+            }
+        }
+        if let Some(m) = cfg.model.as_deref() {
+            map.insert("model".into(), json!(m));
+        }
+        if let Some(ef) = cfg.effort.as_deref() {
+            map.insert("effort".into(), json!(ef));
+        }
+        if let Some(tier) = cfg.service_tier.as_deref() {
+            map.insert("service_tier".into(), json!(tier));
+        }
+        if let Some(url) = cfg.api_url.as_deref() {
+            map.insert("api_url".into(), json!(sanitize_endpoint_url(url)));
+        }
+        if let Some(steps) = cfg.max_tool_steps {
+            map.insert("max_tool_steps".into(), json!(steps));
+        }
+        if let Some(secs) = cfg.turn_timeout_secs {
+            map.insert("turn_timeout_secs".into(), json!(secs));
+        }
+        if let Some(toks) = cfg.max_tokens {
+            map.insert("max_tokens".into(), json!(toks));
+        }
+        if let Some(chars) = cfg.max_history_chars {
+            map.insert("max_history_chars".into(), json!(chars));
+        }
+    }
+    runtime
 }
 
 pub(super) fn daemons_value(layout: &Layout) -> Value {

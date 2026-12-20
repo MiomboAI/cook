@@ -378,11 +378,23 @@ fn ctl_session_config_inspect_set_clear_reset_and_validation() {
     assert_eq!(cfg["parent_addr"], "cli:parent");
     assert_eq!(cfg["stream"], false);
 
-    // `sessions` and `session <addr>` surface `config` for frontends.
+    // `sessions`, `session <addr>`, and `status` (when called from that thread) surface `config`!
     let detail = run_ctl_json(&layout, &["session", "cli:t1"]);
     assert_eq!(detail["config"]["model"], "deepseek-reasoner");
     let list = run_ctl_json(&layout, &["sessions"]);
     assert_eq!(list["sessions"][0]["config"]["engine"], "openai");
+    let status_for_t1: Value =
+        match dispatch_ctl(&layout, &["status".into()], Some("cli:t1")).expect("status for t1") {
+            CtlDispatch::InProcess(txt) => serde_json::from_str(&txt).expect("json"),
+            CtlDispatch::Plugin { .. } => panic!("expected in-process status"),
+        };
+    assert_eq!(status_for_t1["runtime"]["engine"], "openai");
+    assert_eq!(status_for_t1["runtime"]["model"], "deepseek-reasoner");
+    assert_eq!(status_for_t1["runtime"]["effort"], "none");
+    assert_eq!(status_for_t1["runtime"]["service_tier"], "fast");
+    assert_eq!(status_for_t1["workdir"], alt_str);
+    assert_eq!(status_for_t1["subagents"]["engine"], "anthropic");
+    assert_eq!(status_for_t1["thread_config"]["model"], "deepseek-reasoner");
 
     // Individual fields clear cleanly via `inherit`, `default`, `clear`.
     let cleared = run_ctl_json(

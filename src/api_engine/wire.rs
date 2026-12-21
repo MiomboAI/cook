@@ -333,7 +333,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Shell command" },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (default 60)" }
+                    "timeout_secs": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (default 120)" }
                 },
                 "required": ["command"]
             })

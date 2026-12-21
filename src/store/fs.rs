@@ -445,6 +445,18 @@ pub fn write_json_compact_atomic<T: Serialize>(path: &Path, value: &T) -> Result
     write_private_atomic(path, &bytes)
 }
 
+/// Serialize `value` as compact JSON and atomically replace `path` without `fsync`
+/// (for mid-turn checkpoints superseded by a durable `fsync` at turn completion).
+///
+/// # Errors
+///
+/// Returns an error if serialization or atomic replacement fails.
+pub fn write_json_compact_atomic_ephemeral<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    write_private_atomic_ephemeral(path, &bytes)
+}
+
 /// Serialize `value` as JSON and atomically replace `path` without `fsync` (for transient `run/*.json`).
 ///
 /// # Errors

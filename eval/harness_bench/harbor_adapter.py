@@ -112,7 +112,7 @@ class CookHarborAgent(BaseAgent):
         return "cook"
 
     def version(self) -> str | None:
-        return "0.4.0"
+        return "0.5.2"
 
     def _resolved_model(self) -> str:
         if self.model_name:
@@ -146,10 +146,10 @@ class CookHarborAgent(BaseAgent):
                     data = tomllib.loads(task_toml.read_text(encoding="utf-8"))
                     t = (data.get("agent") or {}).get("timeout_sec")
                     if t is not None and float(t) > 0:
-                        return max(60, int(float(t)) - 30)
+                        return max(60, int(float(t)) - 5)
                 except Exception:
                     log.warning("cook: failed reading timeout_sec from %s", task_toml, exc_info=True)
-        return 870
+        return 895
 
     async def setup(self, environment: BaseEnvironment) -> None:
         if not self.cook_bin.is_file():
@@ -222,6 +222,7 @@ class CookHarborAgent(BaseAgent):
                 "COOK_MODEL": model,
                 "COOK_MAX_TOOL_STEPS": str(self.max_turns),
                 "COOK_TURN_TIMEOUT_SECS": str(turn_timeout_s),
+                "COOK_WRAP_UP_GRACE_SECS": "0",
                 "COOK_HTTP_TIMEOUT_MS": str(self.http_timeout_ms),
                 "COOK_MAX_HISTORY_CHARS": str(self.max_history_chars),
                 "COOK_SYSTEM_PROMPT": sys_prompt,

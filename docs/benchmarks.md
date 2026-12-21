@@ -2,7 +2,7 @@
 
 # Official Container Benchmarks
 
-**TL;DR:** Across **707 containerized trials** spanning **4 official suites**, **3 frontier model families**, and **7 harnesses**, Cook finishes **#1** on pass rate, token efficiency, and container portability (`0/707` SSL errors). Full statistical proofs appear in [Preprint v5 (PDF)](../paper/cook_paper.pdf).
+**TL;DR:** Across **854 containerized trials** spanning **4 official suites**, **3 frontier model families**, and **7 harnesses**, Cook finishes **#1** on pass rate, token efficiency, and container portability (`0/854` SSL errors). Full statistical proofs appear in [Preprint v6 (PDF)](../paper/cook_paper.pdf).
 
 <p align="center">
   <picture>
@@ -32,11 +32,27 @@
 
 | Suite · Model | Cook | Freehand 0.1.3 | Pi 1.10.0 | Measured Margin |
 | :--- | ---: | ---: | ---: | :--- |
-| **TB2-16 + CRUST-18 (34)** · `gpt-6.3-astra` | **29/34 (0 TO)** | 28/34 *(2 SSL · 2 TO)* | 29/34 *(3 TO)* | **−60.2%** input · **−36.1%** wall vs Pi (`p < 1e-6`); **18/18** CRUST |
+| **TB2-16 + CRUST-18 (34)** · `gpt-6.3-astra` | **29/34 (0 TO)** | 28/34 *(2 SSL · 2 TO)* | 29/34 *(3 TO)* | **−60.2%** input · **−36.1%** wall vs Pi (`p < 1e-6`); lower tokens/wall on **18/18** CRUST |
 | **CompileBench-15 (15)** · `deepseek-reasoner` | **15/15 (100%)** | 15/15 (100%) | 13/15 *(2 Alpine)* | **−34.9%** uncached vs Freehand; Pi crashed on 2/2 Alpine `musl` |
 | **TB2-16 (16)** · `kimi-k3p1-pro-ultrafast` | **14/16 (87.5%)** | 12/16 *(2 SSL)* | 14/16 (87.5%) | Tied #1 with Pi; **−6.9%** output vs Pi; **0** SSL crashes |
 
-## 3. Six Harnesses · TB2-16 + CRUST-18 (`34` tasks · DeepSeek)
+## 3. Cook v0.5.2 Interleaved 3-Way DeepSeek Panel (`49` tasks · `147` trials)
+
+Randomized interleaved 3-way trials (`deepseek-reasoner`, seed `20261221`, static `musl` binary `a1f49d6fe347`):
+
+| Cohort / Arm | Passed | TO / Err | Agent Wall | Setup Wall | Total Input | Uncached In | Output |
+| :--- | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| **TB2-16: Cook v0.5.2** | **14/16 (87.5%)** | **0 / 0** | **1,005.5 s** | **4.1 s** | **3.56M** | **107.2k** | 195.2k |
+| TB2-16: Freehand 0.1.3 | 13/16 (81.2%) | 0 / 0 *(2 SSL)* | 1,171.8 s | 67.9 s | 3.98M | 138.3k | 225.1k |
+| TB2-16: Hermes v1.0.6 | 13/16 (81.2%) | 2 / 0 | 2,659.3 s | 3,496.0 s | 4.73M | 169.4k | 161.9k |
+| **Matched TB2+CRUST (29): Cook v0.5.2** | 24/29 | **0 / 0** | **1,825.2 s** | **7.4 s** | **10.58M** | **427.8k** | **450.2k** |
+| Matched TB2+CRUST (29): Freehand | 26/29 | 0 / 0 | 2,442.5 s | 71.1 s | 10.71M | 497.8k | 603.5k |
+| Matched TB2+CRUST (29): Hermes | 25/29 | 0 / 0 | 3,939.6 s | 5,890.1 s | 13.15M | 729.9k | 538.2k |
+| **All 49 Tasks (TB2 + CRUST + Compile): Cook** | **44/49 (89.8%)** | **0 / 0** | **4,864.7 s** | **12.9 s** | 20.22M | 723.0k | 767.3k |
+| All 49 Tasks: Freehand 0.1.3 | 44/49 (89.8%) | 0 / 0 *(2 SSL)* | 4,836.8 s | 216.6 s | 16.89M | 753.6k | 840.9k |
+| All 49 Tasks: Hermes v1.0.6 | 42/49 (85.7%) | 4 / 2 *(Alpine)* | 7,368.9 s | 9,623.2 s | 16.68M | 871.6k | 621.5k |
+
+## 4. Six Harnesses · TB2-16 + CRUST-18 (`34` tasks · DeepSeek)
 
 204 head-to-head container trials on identical Docker images (`deepseek-reasoner`). Passed = honest artifact verification; OpenCode's upstream headless Bun `EPIPE` exit-1 quirk is not penalized.
 

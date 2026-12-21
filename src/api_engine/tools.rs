@@ -27,8 +27,8 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const DEFAULT_BASH_TIMEOUT_SECS: u64 = 60;
-const TURN_TIMEOUT_HEADROOM_SECS: u64 = 15;
+const DEFAULT_BASH_TIMEOUT_SECS: u64 = 120;
+const TURN_TIMEOUT_HEADROOM_SECS: u64 = 2;
 const INLINE_OUTPUT_CAP_BYTES: usize = 64 * 1024;
 const INLINE_HEAD_BYTES: usize = 28 * 1024;
 const INLINE_TAIL_BYTES: usize = 32 * 1024;
@@ -1074,6 +1074,109 @@ fn terminate_process_group(child: &mut Child) -> Option<ExitStatus> {
     child.wait().ok()
 }
 
+/// RAII owner for a Linux `pidfd` descriptor so it is always closed on exit.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PidFd(libc::c_int);
+
+#[cfg(target_os = "linux")]
+impl Drop for PidFd {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned file descriptor returned by `pidfd_open` and closed once.
+        unsafe {
+            libc::close(self.0);
+        }
+    }
+}
+
+/// Wait for `child` to exit, time out at `deadline`, or be cancelled.
+///
+/// Uses Linux `pidfd_open(2)` + `poll(2)` so fast commands wake immediately upon exit with zero
+/// polling sleep overhead, falling back to bounded `try_wait` polling if `pidfd_open` is
+/// unavailable (e.g., restricted seccomp profiles or non-Linux targets).
+fn wait_child_event_driven(
+    child: &mut Child,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> (Option<ExitStatus>, bool, bool) {
+    if let Ok(Some(st)) = child.try_wait() {
+        return (Some(st), false, false);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: `SYS_pidfd_open` takes `(pid_t, unsigned int)` and returns a new fd or -1.
+        let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
+        if raw_fd >= 0 {
+            let pidfd = PidFd(raw_fd as libc::c_int);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => return (Some(st), false, false),
+                    Ok(None) => {}
+                    Err(_) => return (None, false, false),
+                }
+                if cancelled.load(Ordering::Relaxed) {
+                    let st = terminate_process_group(child);
+                    return (st, false, true);
+                }
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    let st = terminate_process_group(child);
+                    return (st, true, false);
+                }
+                let wait_ms = rem
+                    .min(Duration::from_millis(50))
+                    .as_millis()
+                    .clamp(1, i32::MAX as u128) as libc::c_int;
+                let mut pfd = libc::pollfd {
+                    fd: pidfd.0,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `pfd` points to 1 valid `pollfd` struct for the duration of `poll`.
+                let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    wait_child_polling(child, deadline, cancelled)
+}
+
+fn wait_child_polling(
+    child: &mut Child,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> (Option<ExitStatus>, bool, bool) {
+    let mut poll_ms = 1u64;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return (Some(st), false, false),
+            Ok(None) => {
+                if cancelled.load(Ordering::Relaxed) {
+                    let st = terminate_process_group(child);
+                    return (st, false, true);
+                }
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    let st = terminate_process_group(child);
+                    return (st, true, false);
+                }
+                thread::sleep(Duration::from_millis(poll_ms).min(rem));
+                poll_ms = (poll_ms * 2).min(10);
+            }
+            Err(_) => return (None, false, false),
+        }
+    }
+}
+
 fn shell_program() -> &'static Path {
     static SHELL: OnceLock<&'static Path> = OnceLock::new();
     SHELL.get_or_init(|| {
@@ -1143,27 +1246,8 @@ fn run_direct_program(
     );
 
     let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let mut was_cancelled = false;
-    let mut poll_ms = 1u64;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if cancelled.load(Ordering::Relaxed) {
-                    was_cancelled = true;
-                    break terminate_process_group(&mut child);
-                }
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    break terminate_process_group(&mut child);
-                }
-                thread::sleep(Duration::from_millis(poll_ms));
-                poll_ms = (poll_ms * 2).min(10);
-            }
-            Err(_) => break None,
-        }
-    };
+    let (status, timed_out, was_cancelled) =
+        wait_child_event_driven(&mut child, deadline, cancelled);
 
     // Wait against one shared deadline for both pipe readers so a detached background grandchild
     // holding stdout/stderr never blocks longer than `PIPE_DRAIN_GRACE` total.

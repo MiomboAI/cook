@@ -46,6 +46,7 @@ const DEFAULT_HTTP_TIMEOUT_MS: u64 = 600_000;
 const DEFAULT_HTTP_IDLE_TIMEOUT_MS: u64 = 75_000;
 const MIN_AUTO_IDLE_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 900;
+const DEFAULT_WRAP_UP_GRACE_SECS: u64 = 20;
 
 /// Supported direct wire protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +116,9 @@ pub struct ApiConfig {
     pub pre_action_timeout: Option<Duration>,
     /// Wall-clock deadline for one complete user turn (also bounds `bash` `timeout_secs`).
     pub turn_timeout: Duration,
+    /// Grace window for the final tool-disabled wrap-up summary when turn limits expire
+    /// (`Duration::ZERO` disables wrap-up so headless benchmarks preserve full budget for work).
+    pub wrap_up_grace: Duration,
     /// Instance layout (used for `state/sessions/` and the in-process `cook ctl` fast-path).
     pub layout: Layout,
 }
@@ -134,6 +138,7 @@ impl fmt::Debug for ApiConfig {
             .field("http_idle_timeout", &self.http_idle_timeout)
             .field("pre_action_timeout", &self.pre_action_timeout)
             .field("turn_timeout", &self.turn_timeout)
+            .field("wrap_up_grace", &self.wrap_up_grace)
             .field("root", &self.layout.root())
             .finish()
     }
@@ -166,6 +171,7 @@ impl ApiConfig {
             http_idle_timeout: Duration::from_millis(DEFAULT_HTTP_IDLE_TIMEOUT_MS),
             pre_action_timeout: None,
             turn_timeout: Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS),
+            wrap_up_grace: Duration::from_secs(DEFAULT_WRAP_UP_GRACE_SECS),
             layout,
         }
     }
@@ -486,6 +492,10 @@ impl ApiConfig {
         let pre_action_timeout = lookup(&["COOK_PRE_ACTION_TIMEOUT_MS"])
             .and_then(|v| v.parse::<u64>().ok())
             .map(Duration::from_millis);
+        let wrap_up_grace_secs = lookup(&["COOK_WRAP_UP_GRACE_SECS"])
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_WRAP_UP_GRACE_SECS);
+        let wrap_up_grace = Duration::from_secs(wrap_up_grace_secs);
 
         Ok(Self {
             protocol,
@@ -501,6 +511,7 @@ impl ApiConfig {
             http_idle_timeout,
             pre_action_timeout,
             turn_timeout,
+            wrap_up_grace,
             layout: layout.clone(),
         })
     }
@@ -688,6 +699,8 @@ impl Engine for ApiEngine {
         let turn_timeout_override = turn_env_override(req.env, "COOK_TURN_TIMEOUT_SECS")
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v > 0);
+        let wrap_up_grace_override = turn_env_override(req.env, "COOK_WRAP_UP_GRACE_SECS")
+            .and_then(|v| v.parse::<u64>().ok());
         let max_tokens_override = turn_env_override(req.env, "COOK_MAX_TOKENS")
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|&v| v > 0);
@@ -699,6 +712,7 @@ impl Engine for ApiEngine {
             || tier_override.is_some()
             || max_steps_override.is_some()
             || turn_timeout_override.is_some()
+            || wrap_up_grace_override.is_some()
             || max_tokens_override.is_some()
             || max_history_override.is_some();
         let effective_cfg = if has_override {
@@ -728,6 +742,9 @@ impl Engine for ApiEngine {
             }
             if let Some(secs) = turn_timeout_override {
                 cfg.turn_timeout = Duration::from_secs(secs);
+            }
+            if let Some(secs) = wrap_up_grace_override {
+                cfg.wrap_up_grace = Duration::from_secs(secs);
             }
             if let Some(toks) = max_tokens_override {
                 cfg.max_tokens = Some(toks);

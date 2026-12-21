@@ -38,14 +38,13 @@ const MAX_EOF_RETRIES: usize = 2;
 const MAX_ACTIVE_INLINE_IMAGES: usize = 4;
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 const MIN_POSIX_TIMEOUT: Duration = Duration::from_millis(1);
-const LOW_TIME_WARN_SECS: u64 = 90;
+const LOW_TIME_WARN_SECS: u64 = 45;
 const MIN_BUDGET_FOR_TIME_WARN_SECS: u64 = 120;
 const BUDGET_SIGNAL_MIN_STEPS: usize = 4;
 const BUDGET_SIGNAL_MIN_ELAPSED_SECS: u64 = 30;
 const BUDGET_SIGNAL_MIN_CTX_PCT: usize = 70;
 const OUTPUT_ALLOWANCE_CREDIT_BYTES: usize = 8 * 1024;
 const OUTPUT_ALLOWANCE_MAX_BYTES: usize = 64 * 1024;
-const WRAP_UP_GRACE: Duration = Duration::from_secs(20);
 const CANCEL_WATCH_POLL: Duration = Duration::from_millis(25);
 const MAX_STEERS_PER_POLL: usize = 32;
 /// Time-to-live before auto-downgraded per-model API capabilities are re-checked so a transient
@@ -812,6 +811,15 @@ impl TurnRuntime<'_> {
             BudgetStop::MaxSteps(n) => format!("step limit ({n} tool steps) reached"),
             BudgetStop::TurnDeadline(s) => format!("turn time budget ({s}s) reached"),
         };
+        if self.cfg.wrap_up_grace.is_zero() {
+            self.store.save_checkpoint(state.session_id, state.session);
+            return (
+                format!(
+                    "(turn stopped cleanly: {reason}; wrap-up disabled; session state was saved)"
+                ),
+                false,
+            );
+        }
         let prompt = format!(
             "[harness] {reason}; tools are disabled for this final message. Briefly summarize what you completed, what remains, and any file paths or worker names."
         );
@@ -819,7 +827,7 @@ impl TurnRuntime<'_> {
             append_steer_message(self.cfg.protocol, &mut state.session.messages, &prompt);
         self.store.save_checkpoint(state.session_id, state.session);
 
-        let wrap_gov = gov.for_wrap_up(WRAP_UP_GRACE);
+        let wrap_gov = gov.for_wrap_up(self.cfg.wrap_up_grace);
         match self.call_model_step(
             url,
             state.session_id,
@@ -938,7 +946,8 @@ pub(super) fn run_unified_turn(
     let mut steer_undo: Vec<SteerUndo> = Vec::new();
     let mut last_cutoff_note_undo: Option<SteerUndo> = None;
 
-    rt.store.save_checkpoint(state.session_id, state.session);
+    rt.store
+        .save_checkpoint_ephemeral(state.session_id, state.session);
 
     loop {
         // 1) Poll at step entry — honor BOTH Cancel AND Steer (never drop a step-entry steer).
@@ -1313,8 +1322,11 @@ pub(super) fn run_unified_turn(
 
         // 6) Checkpoint assistant tool-call intent BEFORE running tools so crash/SIGKILL mid-tool
         //    is recorded on disk and healed cleanly by `repair_unpaired_tool_calls` on next boot.
+        //    Mid-turn checkpoints use atomic rename without per-step fsync; full fsync runs on
+        //    turn completion, cancellation, error, or budget stop.
         state.session.messages.push(step_out.assistant_message);
-        rt.store.save_checkpoint(state.session_id, state.session);
+        rt.store
+            .save_checkpoint_ephemeral(state.session_id, state.session);
         side_effects_executed = true;
 
         let batch_start_idx = progress.tasks.len();
@@ -1468,7 +1480,7 @@ pub(super) fn run_unified_turn(
             .deadline
             .saturating_duration_since(Instant::now())
             .as_secs();
-        let low_time_warn_secs = (gov.turn_budget_secs / 4).max(LOW_TIME_WARN_SECS);
+        let low_time_warn_secs = (gov.turn_budget_secs / 6).max(LOW_TIME_WARN_SECS);
         if !cancelled_after_tools
             && !time_warned
             && gov.turn_budget_secs >= MIN_BUDGET_FOR_TIME_WARN_SECS
@@ -1521,7 +1533,8 @@ pub(super) fn run_unified_turn(
                 applied_steers,
             });
         }
-        rt.store.save_checkpoint(state.session_id, state.session);
+        rt.store
+            .save_checkpoint_ephemeral(state.session_id, state.session);
     }
 }
 

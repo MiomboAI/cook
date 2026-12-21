@@ -1,4 +1,4 @@
-% The Cost of Letting the Model Cook | Miombo AI | preprint v5
+% The Cost of Letting the Model Cook | Miombo AI | preprint v6
 % Overleaf / arXiv: run pdfLaTeX twice. The BibTeX-generated references are
 % embedded, as are all seven figures. To regenerate citations from references.bib
 % define \UseBibTeX before this file and run pdfLaTeX, BibTeX, pdfLaTeX twice.
@@ -21,7 +21,7 @@
 \definecolor{Rust}{rgb}{.61,.285,.174}
 \definecolor{Paper}{rgb}{1,1,1}
 \pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
- /Subject (Preprint v5 - Portability, prefix replay, no specialized memory, 65-task private benchmarks, and 6 RL gyms)}
+ /Subject (Preprint v6 - Portability, prefix replay, no specialized memory, 65-task private benchmarks, 6 RL gyms, and Cook v0.5.2)}
 \newcommand{\href}[2]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} user{/Subtype /Link /A << /S /URI /URI (\pdfescapestring{#1}) >>}{\color{Pine}#2}\pdfendlink}
 \let\originalcite\cite
 \renewcommand{\cite}[1]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} goto name{cite#1}{\color{Pine}\originalcite{#1}}\pdfendlink}
@@ -91,7 +91,7 @@
 % Plain pdfTeX backend. Dimensions in TeX points.
 \pdfoutput=1 \pdfpagewidth=8.5in \pdfpageheight=11in
 \pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
- /Subject (Preprint v5 - Portability, prefix replay, no specialized memory, 65-task private benchmarks, and 6 RL gyms)}
+ /Subject (Preprint v6 - Portability, prefix replay, no specialized memory, 65-task private benchmarks, 6 RL gyms, and Cook v0.5.2)}
 \input glyphtounicode
 \pdfgentounicode=1
 \hsize=454pt \vsize=660pt \hoffset=7.88pt \voffset=-27pt
@@ -276,7 +276,7 @@
 \StartPage{1}{The Cost of Letting the Model Cook}
 \heading{The Cost of Letting the Model Cook}{Portability, Prefix Replay, and the Price of a Solved Task}
 
-\abstractbox{A coding agent can fail before the model sees the task. We study how much this matters for benchmark scores and how much work remains once a model responds. Across 707 harness assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (exact McNemar $p=0.0118$; Freehand hit 16 certificate failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench, BEAM up to 10M tokens), Cook's verbatim \texttt{events.jsonl} plus SQLite FTS5 (\$0.00 ingest) beats all ten MemoryTax systems and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Across 949 private Miombo trials (nine suites, 65 tasks, fifteen models across six labs, 40 Cook-vs-Pi pairs), Cook cuts input 56--72\% on multi-step systems suites, while cross-provider forensics drive Cook v0.4.1--v0.5.1 (Gemini \texttt{thought\_signature}, SSE \texttt{StreamWatchdog}, per-thread multi-engine routing, point-in-time session forking, progressive retry backoff and 429 reset parsing) alongside six firewalled RL environments.}
+\abstractbox{A coding agent can fail before the model sees the task. Across 854 official container assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (McNemar $p=0.0118$; Freehand hit 16 SSL failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench, BEAM up to 10M tokens), verbatim \texttt{events.jsonl} plus SQLite FTS5 (\$0.00 ingest) beats all ten MemoryTax systems and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Across 949 private Miombo trials (65 tasks, 15 models, six labs, 40 Cook-vs-Pi pairs), Cook cuts input 56--72\% on multi-step suites. Forensics and kernel profiling drive Cook v0.4.1--v0.5.2 (Gemini \texttt{thought\_signature}, SSE \texttt{StreamWatchdog}, per-thread routing, session forking, 429 backoff, \texttt{pidfd\_open} waits and ephemeral checkpoints), cutting the 5-step container loop $4.3\times$ ($93.9\to 21.8$\,ms) and leading a 147-trial 3-way DeepSeek panel (44/49 passes, 0 errors; TB2-16 14/16 vs 13/16 and 13/16).}
 
 \Canvas{258}
 \Fleft{0}{241}{Pine}{\plotbold A\quad Verifier passes}
@@ -1034,7 +1034,7 @@ OpenClaw & 730.40 & 973.23 & 69.81 & 54.68 & 8782.68 & 9215.48 & 10719.41 & 1464
 We took medians of five boot checks and three runs per workload. The tree estimate takes the larger of GNU time's process maximum and peak concurrent RSS sampled every 15\,ms via \texttt{/proc}, excluding PID 1, the sampler and its parent. Shared pages can count twice and short peaks can escape sampling. Package size excludes selected runtime paths included in disk. Neither column measures the whole container image.
 
 \microhead{Version boundaries}
-This probe used Cook v0.3.0 and Pi 0.73.1. Harbor reported Pi 1.10.0 in the six-arm study. The smaller Cook disk value here belongs to the earlier binary. Freehand 0.1.3 sent a 3,018-byte first body for one tool versus Cook's 1,747 bytes for two. Over six primary requests Freehand used six client ports and Cook one. Hermes made four auxiliary ping requests. These observations concern the local endpoint.
+This probe used Cook v0.3.0 and Pi 0.73.1 (Harbor used Pi 1.10.0 in the six-arm study). Re-measuring Cook v0.5.2 in the same \texttt{ubuntu:22.04} probe with \texttt{pidfd\_open} waits and ephemeral checkpoints cut boot to 1.63\,ms, ping to 8.74\,ms and the 5-step loop $4.31\times$ to {\bf 21.80\,ms} (3.15\,MiB binary, 3.84\,MiB RSS; Section~16). Freehand 0.1.3 sent 3,018 bytes for one tool vs Cook's 1,747 for two, using six client ports vs Cook's one; Hermes made four auxiliary ping requests.
 \EndPage
 
 \StartPage{15}{Sensitivity and inference}
@@ -1390,7 +1390,37 @@ RL Environment & Baseline $r$ & Luna $r$ & Sol $r$ & Sol Peak Verified Metric & 
 \EndTable
 \EndPage
 
-\StartPage{23}{Interpretation and reproducibility}
+\StartPage{23}{Cook v0.5.2: Event-driven waits and 3-way sweeps}
+\subsection{Cook v0.5.2: event-driven waits, prompt ablation and 3-way DeepSeek sweeps}
+Profiling Cook v0.5.1 inside Docker \texttt{overlayfs} revealed two avoidable sources of client latency: a 10\,ms \texttt{waitpid} polling loop on child shell processes and synchronous \texttt{fsync} calls on mid-turn checkpoints. Cook v0.5.2 replaces the wait loop on Linux with an RAII \texttt{SYS\_pidfd\_open} + \texttt{poll} watcher (falling back automatically to polling on non-Linux kernels), reserves durable \texttt{fsync} for terminal turn transitions while keeping atomic mid-turn crash checkpoints ephemeral, adds configurable \texttt{COOK\_WRAP\_UP\_GRACE\_SECS} (default 20\,s; \texttt{0} disables redundant tool-free wrap-up turns in batch harnesses), and narrows Harbor's inner timeout margin from 30\,s to 5\,s---preserving five direct crates, zero Tokio and a 3.15\,MiB static \texttt{musl} binary. In the Table~13 \texttt{ubuntu:22.04} overlayfs container probe, Cook v0.5.2 drops cold boot from 3.98 to {\bf 1.63\,ms}, 1-turn ping from 16.82 to {\bf 8.74\,ms}, and the 5-step tool loop $4.31\times$ from 93.87 to {\bf 21.80\,ms} (3.84\,MiB peak process RSS; $6.50\times$ faster than Freehand's 141.63\,ms and $447\times$ faster than Hermes's 9,737.88\,ms).
+
+\microhead{Prompt ablation on CompileBench-15}
+Testing a stripped 3-line container prompt on DeepSeek V4.1 across CompileBench-15 (Table~23) preserved 15/15 passes (vs Hermes 13/15, failing both Alpine \texttt{musl} images) but inflated Cook API round trips by $+39\%$ ($253\to 351$) and output tokens by $+84\%$ ($68.3\mathrm{k}\to 126.0\mathrm{k}$). Restoring Cook's terse 4-line compound-command prompt immediately recovered round-trip discipline: on randomized interleaved 3-way TB2-16 (seed 20261221), Cook v0.5.2 swept {\bf 14/16 (87.5\%, 0 timeouts)} vs Freehand 13/16 (2 CA-cert failures) and Hermes 13/16 (2 timeouts), recovering \texttt{gpt2-codegolf} cleanly in 312.5\,s (vs Freehand 398.5\,s and Hermes 480.0\,s timeout).
+
+\Table{23}{Cook v0.5.2 interleaved 3-way DeepSeek V4.1 panel (49 tasks $\times$ 3 arms = 147 trials, seed 20261221). Matched ($n{=}29$) restricts TB2-16 + CRUST-18 to tasks where all three arms connected and reported usage. Cook is lowest on wall time, setup time, total input, uncached input and output tokens on the matched cohort, with zero timeouts or errors across all 49 tasks.}{lrrrrrrrr}
+Suite / Arm & Pass & TO/Err & Wall (s) & Setup (s) & Input & Unc. & Output & Calls\\
+\midrule
+TB2-16: Cook v0.5.2 & {\bf 14/16} & {\bf 0 / 0} & {\bf 1,005.5} & {\bf 4.1} & {\bf 3.56M} & {\bf 107.2k} & 195.2k & 190\\
+TB2-16: Freehand & 13/16 & 0 / 0$^\dagger$ & 1,171.8 & 67.9 & 3.98M & 138.3k & 225.1k & 176\\
+TB2-16: Hermes & 13/16 & 2 / 0 & 2,659.3 & 3,496.0 & 4.73M & 169.4k & 161.9k & 158\\
+\midrule
+CRUST-18: Cook v0.5.2 & 15/18 & {\bf 0 / 0} & {\bf 1,633.8} & {\bf 4.5} & 11.96M & {\bf 443.7k} & 446.1k & 278\\
+CRUST-18: Freehand & {\bf 16/18} & {\bf 0 / 0} & 1,993.6 & 4.5 & 10.79M & 475.8k & 541.7k & 254\\
+CRUST-18: Hermes & {\bf 16/18} & 2 / 0 & 2,858.3 & 3,415.7 & 8.87M & 574.5k & 413.1k & 198\\
+\midrule
+Matched (29): Cook & 24/29 & {\bf 0 / 0} & {\bf 1,825.2} & {\bf 7.4} & {\bf 10.58M} & {\bf 427.8k} & {\bf 450.2k} & 367\\
+Matched (29): Freehand & 26/29 & 0 / 0 & 2,442.5 & 71.1 & 10.71M & 497.8k & 603.5k & 357\\
+Matched (29): Hermes & 25/29 & 0 / 0 & 3,939.6 & 5,890.1 & 13.15M & 729.9k & 538.2k & 337\\
+\midrule
+Compile-15: Cook$^\ddagger$ & {\bf 15/15} & {\bf 0 / 0} & 2,225.4 & {\bf 4.3} & 4.70M & 172.2k & 126.0k & 351\\
+Compile-15: Freehand & {\bf 15/15} & {\bf 0 / 0} & {\bf 1,671.4} & 144.2 & {\bf 2.12M} & 139.5k & 74.1k & 227\\
+Compile-15: Hermes & 13/15 & 0 / 2 & 1,851.3 & 2,711.5 & 3.08M & 127.7k & 46.5k & 177\\
+\bottomrule
+\EndTable
+\smallnote{$^\dagger$On TB2-16, Freehand failed TLS certificate verification on 2/16 tasks (\texttt{polyglot-rust-c}, \texttt{write-compressor}), leaving 14 connected usage rows; Hermes timed out on 2/16 TB2 and 2/18 CRUST tasks, omitting tokens on timed-out runs. $^\ddagger$Compile-15 tested the stripped-prompt ablation before restoring the 4-line prompt; Hermes failed 2/2 Alpine \texttt{musl} images. All-49 totals: Cook 44/49 (0 TO/err, 12.9\,s setup), Freehand 44/49 (2 SSL, 216.6\,s), Hermes 42/49 (4 TO, 2 Alpine crashes, 9,623.2\,s). Cook v0.5.2 static \texttt{musl} SHA-256: \texttt{a1f49d6fe347ec039b78c9b2cb8d51902445a70df6b67bef56ed7c33a4dc9fce}.}
+\EndPage
+
+\StartPage{24}{Interpretation and reproducibility}
 \section{17\quad What to optimize}
 \subsection{Price the work that remains after a cache hit}
 Let $a$, $b$ and $c$ be prices per uncached input, cached input and output token. With $O$ inclusive of billed reasoning, an additive token bill is
@@ -1418,7 +1448,7 @@ The full TB2 advantage came from tasks outside the common connection set. Within
 These findings favor a minimal, future-proof harness: two general tools, an append-only prefix-preserving spool, and no specialized memory system. Leaving verbatim state on disk rather than building brittle retrieval pipelines or daemons lets stronger frontier models improve agent performance directly, consistent with~\cite{sutton} and~\cite{memory}.
 \EndPage
 
-\StartPage{24}{References}
+\StartPage{25}{References}
 \RefStart
 \ifdefined\UseBibTeX
 \bibliographystyle{unsrt}

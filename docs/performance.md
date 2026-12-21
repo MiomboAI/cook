@@ -2,7 +2,7 @@
 
 # Performance & Footprint
 
-**TL;DR:** Built in synchronous Rust (`5` direct crates, zero Tokio, zero interpreter), Cook boots in **3.98 ms**, peaks at **3.3 MiB RAM** (`441×` less than OpenClaw), ships as a **3.1 MiB** static `musl` binary, and idles at **0.00% CPU**.
+**TL;DR:** Built in synchronous Rust (`5` direct crates, zero Tokio, zero interpreter), Cook `v0.5.2` boots in **1.63 ms**, runs a 5-step container tool loop in **21.8 ms** (`6.5×` faster than Freehand, `447×` faster than Hermes), peaks at **3.84 MiB RAM**, ships as a **3.15 MiB** static `musl` binary, and idles at **0.00% CPU**.
 
 <p align="center">
   <picture>
@@ -17,7 +17,8 @@ Native warm runtime paths (no `nvm.sh` wrapper). **Sockets** = distinct TCP port
 
 | Harness | Disk | Cold Boot | 1-Turn Ping | 5-Step Loop | Proc RSS | Tree RSS | Wire (Tools) | TCP / Aux |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Cook** | **3.0 MiB** | **3.98 ms** | **16.8 ms** | **93.9 ms** | **3.3 MiB** | **7.6 MiB**\* | **1.7 KB** (2) | **1 / 0** |
+| **Cook v0.5.2** | **3.15 MiB** | **1.63 ms** | **8.74 ms** | **21.8 ms** | **3.84 MiB** | **7.6 MiB**\* | **1.7 KB** (2) | **1 / 0** |
+| Cook v0.3.0 (baseline) | 3.0 MiB | 3.98 ms | 16.8 ms | 93.9 ms | 3.3 MiB | 7.6 MiB\* | 1.7 KB (2) | 1 / 0 |
 | Freehand 0.1.3 | 23.0 MiB | 61.4 ms | 84.5 ms | 141.6 ms | 25.3 MiB | 30.2 MiB | 3.0 KB (1) | 6 / 0 |
 | Pi 0.73.1 | 440 MiB | 665 ms | 726 ms | 840 ms | 175 MiB | 179 MiB | 5.6 KB (4) | 1 / 0 |
 | OpenCode 1.19.6 | 648 MiB | 398 ms | 1.72 s | 1.89 s | 638 MiB | 645 MiB | 30.7 KB (10) | 1 / 1 |

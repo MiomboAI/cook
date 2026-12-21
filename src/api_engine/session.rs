@@ -14,7 +14,9 @@
 
 use crate::api_engine::wire::{StepUsage, TokenAccounting};
 use crate::api_engine::ApiProtocol;
-use crate::store::{create_private_dirs, now_ms, write_json_compact_atomic};
+use crate::store::{
+    create_private_dirs, now_ms, write_json_compact_atomic, write_json_compact_atomic_ephemeral,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -442,8 +444,23 @@ impl SessionStore {
     /// Persist `session` synchronously and atomically in compact JSON to disk BEFORE updating the
     /// LRU cache so a failed checkpoint write never diverges RAM from disk.
     pub(super) fn save_checkpoint(&self, session_id: &str, session: &StoredSession) {
+        self.save_checkpoint_inner(session_id, session, true);
+    }
+
+    /// Persist a mid-turn checkpoint atomically (`0600` temp + rename) without per-step `fsync`,
+    /// eliminating redundant overlayfs `fsync` stalls while keeping durable `fsync` at turn end.
+    pub(super) fn save_checkpoint_ephemeral(&self, session_id: &str, session: &StoredSession) {
+        self.save_checkpoint_inner(session_id, session, false);
+    }
+
+    fn save_checkpoint_inner(&self, session_id: &str, session: &StoredSession, synced: bool) {
         let path = self.session_path(session_id);
-        match write_json_compact_atomic(&path, session) {
+        let res = if synced {
+            write_json_compact_atomic(&path, session)
+        } else {
+            write_json_compact_atomic_ephemeral(&path, session)
+        };
+        match res {
             Ok(()) => {
                 let mut guard = self.cache.lock().expect("session cache lock poisoned");
                 guard.put(session_id.to_string(), session.clone());

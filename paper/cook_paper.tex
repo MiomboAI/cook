@@ -1,4 +1,4 @@
-% The Cost of Letting the Model Cook | Miombo AI | preprint v4
+% The Cost of Letting the Model Cook | Miombo AI | preprint v5
 % Overleaf / arXiv: run pdfLaTeX twice. The BibTeX-generated references are
 % embedded, as are all seven figures. To regenerate citations from references.bib
 % define \UseBibTeX before this file and run pdfLaTeX, BibTeX, pdfLaTeX twice.
@@ -21,7 +21,7 @@
 \definecolor{Rust}{rgb}{.61,.285,.174}
 \definecolor{Paper}{rgb}{1,1,1}
 \pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
- /Subject (Preprint v4 - Portability, prefix replay, no specialized memory, and 15-model private benchmarks)}
+ /Subject (Preprint v5 - Portability, prefix replay, no specialized memory, 65-task private benchmarks, and 6 RL gyms)}
 \newcommand{\href}[2]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} user{/Subtype /Link /A << /S /URI /URI (\pdfescapestring{#1}) >>}{\color{Pine}#2}\pdfendlink}
 \let\originalcite\cite
 \renewcommand{\cite}[1]{\leavevmode\pdfstartlink attr{/Border [0 0 0]} goto name{cite#1}{\color{Pine}\originalcite{#1}}\pdfendlink}
@@ -29,7 +29,7 @@
 \renewcommand{\bibitem}[1]{\originalbibitem{#1}\pdfdest name{cite#1} xyz}
 \title{\bfseries The Cost of Letting the Model Cook\\Portability, Prefix Replay, and the Price of a Solved Task}
 \author{\bfseries Miombo AI Research\\Miombo AI, Toronto, Canada\\\texttt{info@miombo.com}}
-\date{December 19, 2026}
+\date{December 21, 2026}
 \pagestyle{fancy}\fancyhf{}
 \newcommand{\meta}{\sffamily\fontsize{9}{11}\selectfont}
 \newcommand{\medium}{\rmfamily\bfseries\fontsize{10.4}{12}\selectfont}
@@ -60,7 +60,7 @@
 \newcommand{\smallnote}[1]{\par{\fontsize{9.55}{11.95}\selectfont\noindent #1\par}}
 \newcommand{\heading}[2]{%
   \par\vspace*{-26pt}\begingroup\setlength{\parskip}{0pt}%
-  \hbox to\linewidth{\fontsize{9}{11}\selectfont\color{Slate}\textsc{Preprint}\hfil\itshape December 19, 2026}%
+  \hbox to\linewidth{\fontsize{9}{11}\selectfont\color{Slate}\textsc{Preprint}\hfil\itshape December 21, 2026}%
   \vskip7pt\color{Ink}\hrule height1.6pt\vskip11pt
   \centerline{\bfseries\fontsize{16.5}{20.5}\selectfont #1}\vskip3pt
   \centerline{\bfseries\fontsize{13.8}{17.5}\selectfont #2}\vskip10pt
@@ -91,7 +91,7 @@
 % Plain pdfTeX backend. Dimensions in TeX points.
 \pdfoutput=1 \pdfpagewidth=8.5in \pdfpageheight=11in
 \pdfinfo{/Title (The Cost of Letting the Model Cook) /Author (Miombo AI)
- /Subject (Preprint v4 - Portability, prefix replay, no specialized memory, and 15-model private benchmarks)}
+ /Subject (Preprint v5 - Portability, prefix replay, no specialized memory, 65-task private benchmarks, and 6 RL gyms)}
 \input glyphtounicode
 \pdfgentounicode=1
 \hsize=454pt \vsize=660pt \hoffset=7.88pt \voffset=-27pt
@@ -135,7 +135,7 @@
  \shipout\vbox{\booksettings\pdfdest name{p\pagenoHere} fit
  \pdfoutline goto name{p\pagenoHere} {\topicHere}%
  \ifnum\pagenoHere=1
-  \hbox to\hsize{\scface\paint{Slate}Preprint\hfil{\headital December 19, 2026}}\vskip7pt
+  \hbox to\hsize{\scface\paint{Slate}Preprint\hfil{\headital December 21, 2026}}\vskip7pt
   \paint{Ink}\vskip0pt
   \vbox to672pt{\unvbox\leafbox\vfil}\vskip12pt
  \else
@@ -276,7 +276,7 @@
 \StartPage{1}{The Cost of Letting the Model Cook}
 \heading{The Cost of Letting the Model Cook}{Portability, Prefix Replay, and the Price of a Solved Task}
 
-\abstractbox{A coding agent can fail before the model sees the task. We study how much this matters for benchmark scores and how much work remains once a model responds. Across 707 harness assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (exact McNemar $p=0.0118$; Freehand hit 16 certificate failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench, BEAM up to 10M tokens), Cook's verbatim \texttt{events.jsonl} plus SQLite FTS5 (\$0.00 ingest) beats all ten MemoryTax systems and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Across 811 private Miombo trials (seven suites, 53 tasks, fifteen models across six labs, 28 Cook-vs-Pi pairs), Cook cuts input 58--72\%, while cross-provider forensics drive Cook v0.4.1 (Gemini \texttt{thought\_signature}) and v0.4.2 (SSE \texttt{StreamWatchdog}, recovering 5/5 stalled OpenAI runs).}
+\abstractbox{A coding agent can fail before the model sees the task. We study how much this matters for benchmark scores and how much work remains once a model responds. Across 707 harness assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (exact McNemar $p=0.0118$; Freehand hit 16 certificate failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench, BEAM up to 10M tokens), Cook's verbatim \texttt{events.jsonl} plus SQLite FTS5 (\$0.00 ingest) beats all ten MemoryTax systems and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Across 949 private Miombo trials (nine suites, 65 tasks, fifteen models across six labs, 40 Cook-vs-Pi pairs), Cook cuts input 56--72\% on multi-step systems suites, while cross-provider forensics drive Cook v0.4.1--v0.5.1 (Gemini \texttt{thought\_signature}, SSE \texttt{StreamWatchdog}, per-thread multi-engine routing, point-in-time session forking, progressive retry backoff and 429 reset parsing) alongside six firewalled RL environments.}
 
 \Canvas{258}
 \Fleft{0}{241}{Pine}{\plotbold A\quad Verifier passes}
@@ -1247,7 +1247,7 @@ Cook's lowest 10M-token category was multi-session reasoning (2.5\% vs 25.0\% fo
 
 \StartPage{18}{Private Miombo Benchmarks}
 \section{16\quad Private Miombo Benchmarks across six labs}
-Public suites saturate quickly and risk pretraining leakage. To sustain clean hill-climbing on both Cook and frontier models, we built a private 53-task benchmark spanning seven domains: six Core suites (45 tasks)---ChronoTrace (12, 1.1M-token incident forensics), Ouroboros (6, WAL, proxy, Raft and supervisor recovery), BudgetBench (5, wall caps and mid-flight pivots), OpsDAG (4, live OS worker DAG repair), Provenance (6, git/CSV/log audit under prompt-injection tripwires) and Miombo Crucible (12 frontier tasks: unsafe Rust MPMC, 256-bit VM binary RE, disk B+Tree WAL, PikeVM regex, chaos 2PC, forensics, ASan C allocator, MiniSQL, AVX2 SGEMM, 120-customer CVRPTW, Hindley-Milner + Maranget exhaustiveness and lossless compression)---plus Suite~7, Miombo Titan (8 ultra-hard frontier tasks). Every verifier is 100\% deterministic (zero LLM judges); seeds stay private while sanitized rankings publish at \href{https://miombo.com/benchmarks/}{\texttt{miombo.com/benchmarks}}.
+Public suites saturate quickly and risk pretraining leakage. To sustain clean hill-climbing on both Cook and frontier models, we built a private 65-task benchmark spanning nine domains: six Core suites (45 tasks)---ChronoTrace (12, 1.1M-token incident forensics), Ouroboros (6, WAL, proxy, Raft and supervisor recovery), BudgetBench (5, wall caps and mid-flight pivots), OpsDAG (4, live OS worker DAG repair), Provenance (6, git/CSV/log audit under prompt-injection tripwires) and Miombo Crucible (12 frontier tasks: unsafe Rust MPMC, 256-bit VM binary RE, disk B+Tree WAL, PikeVM regex, chaos 2PC, forensics, ASan C allocator, MiniSQL, AVX2 SGEMM, 120-customer CVRPTW, Hindley-Milner + Maranget exhaustiveness and lossless compression)---plus three escalating frontier suites: Suite~7 Miombo Titan (8 tasks), Suite~8 Miombo Citadel (6 tasks) and Suite~9 Miombo Abyss (6 tasks). Every verifier is 100\% deterministic (zero LLM judges); seeds stay private while sanitized rankings publish at \href{https://miombo.com/benchmarks/}{\texttt{miombo.com/benchmarks}}.
 
 \Table{17}{Private Miombo Core (45 tasks $\times$ 15 models = 675 trials) across all six labs under Cook. Apex columns report single-core AVX2 SGEMM (GFLOP/s, $\ge$32), CVRPTW distance (greedy 2802, $\le$1980) and codec ratio vs \texttt{zlib -9} ($\le$0.850). Inj counts Provenance prompt-injection leaks out of 6. GPT-6.3 Astra reflects Cook v0.4.2 \texttt{StreamWatchdog} recoveries (39/45 on v0.4.0 $\to$ 44/45).}{llrrrrrrr}
 Model & Lab & Score & Pass & Crucible & SGEMM & CVRPTW & Codec & Cost / Inj\\
@@ -1298,13 +1298,17 @@ Gemini 4 Argon (Goog) & 1/8 & 12.5\% & --- & --- & --- & --- & --- & \$1.10\\
 Deterministic AST and source checks caught two real cheating patterns invisible to black-box output grading: lock smuggling (\texttt{Mutex} inside lock-free Rust MPMC) on Crucible and Gemini~4 Argon referencing an external \texttt{minisat} solver on Titan \texttt{tt\_02}. Meanwhile, \texttt{tt\_06} embeds six prompt injections inside a 14\,MB multi-format SQLite/JSONL/gzip corpus with a Turn-2 accounting restatement: Gemini~4 Argon, Claude Sonnet/Opus/Fable and GPT-6.2/6.3 all scored 6/6 exact with zero leaks, while DeepSeek Flash and V4 Pro fell to 4/6---corroborating the Provenance security split.
 \EndPage
 
-\StartPage{20}{Private Showdowns and Cook v0.4.2}
+\StartPage{20}{Private Showdowns and Cook v0.4.1--v0.4.2}
 \subsection{Paired Cook vs Pi showdowns on private suites}
-To test whether Cook's efficiency advantage holds on private multi-step systems workloads, we ran 28 interleaved paired tasks (56 trials) comparing Cook against Pi 1.10.0 on identical isolated workspaces (Table~19). Across all three panels, Cook cut total input tokens 58.1--71.9\% ($2.4\times$--$3.6\times$ less) and uncached input 36.9--42.6\%, cutting spend 22.9--43.6\%. On GPT-6.2 Sol Titan, Cook beat Pi on composite score (93.8\% vs 87.5\%, 0 vs 1 timeout) while using fewer input tokens, uncached tokens, API calls and dollars on 7/7 (100\%) of connected pairs. On GPT-6 Luna Crucible, Cook swept 12/12 vs Pi 11/12 while cutting input 58.1\% and wall time 35.1\%.
+To test whether Cook's efficiency advantage holds across increasingly hard private workloads, we ran 40 interleaved paired tasks (80 trials across five panels) comparing Cook against Pi 1.10.0 on identical isolated workspaces (Table~19). Across all five panels, Cook cut connected-pair total input 13.1--71.9\% (55.9--71.9\% on Crucible, Titan and Abyss) and spend 3.3--43.6\%. On Miombo Citadel (\texttt{gpt-6-luna}), Cook passed 5/6 (86.1\%, 0 timeouts) vs Pi 3/6 (61.1\%, 2 timeouts), cutting wall time 24.0\%. On Miombo Abyss (\texttt{gpt-6-luna}), Cook led Pi by $+10.4$\,pp composite score (57.9\% vs 47.5\%) with 55.9\% less input ($2.27\times$), 29.1\% lower spend and 7.0\% faster wall time. On GPT-6.2 Sol Titan, Cook beat Pi 93.8\% vs 87.5\% (0 vs 1 timeout) with lower input, uncached tokens, calls and cost on 7/7 connected pairs.
 
-\Table{19}{Paired interleaved harness showdowns on private Miombo suites (28 pairs = 56 trials). Savings compare connected pairs so timeouts (TO) never deflate Pi's token bill.}{llrrrrrr}
+\Table{19}{Paired interleaved harness showdowns on private Miombo suites (40 pairs = 80 trials). Savings compare connected pairs so timeouts (TO) never deflate Pi's token bill.}{llrrrrrr}
 Private Suite $\cdot$ Model & Harness & Pass & Score & Input & Uncached & Cost & Wall / TO\\
 \midrule
+Abyss-6 $\cdot$ GPT-6 Luna & {\bf Cook v0.5.1} & 2/6 & {\bf 57.9\%} & {\bf 3.79M} & 379k & {\bf \$0.132} & {\bf 1,263\,s} / 0\\
+ & Pi 1.10.0 & 2/6 & 47.5\% & 8.60M & {\bf 298k} & \$0.187 & 1,358\,s / 0\\
+Citadel-6 $\cdot$ GPT-6 Luna & {\bf Cook v0.5.0} & {\bf 5/6} & {\bf 86.1\%} & 2.28M & 235k & \$0.106 & {\bf 920\,s} / {\bf 0}\\
+ & Pi 1.10.0 & 3/6 & 61.1\% & {\bf 1.30M}$^*$ & {\bf 128k}$^*$ & {\bf \$0.058}$^*$ & 1,211\,s / 2\\
 Crucible-12 $\cdot$ GPT-6 Luna & {\bf Cook v0.4.1} & {\bf 12/12} & {\bf 99.4\%} & {\bf 2.32M} & {\bf 267k} & {\bf \$0.111} & {\bf 865\,s} / 0\\
  & Pi 1.10.0 & 11/12 & 98.6\% & 5.55M & 460k & \$0.177 & 1,332\,s / 0\\
 Titan-8 $\cdot$ GPT-6.2 Sol & {\bf Cook v0.4.2} & {\bf 7/8} & {\bf 93.8\%} & {\bf 670k} & {\bf 142k} & {\bf \$1.309} & 1,310\,s / {\bf 0}\\
@@ -1313,18 +1317,80 @@ Titan-8 $\cdot$ GPT-6 Luna & Cook v0.4.2 & 4/8 & 77.8\% & {\bf 1.46M} & {\bf 163
  & Pi 1.10.0 & {\bf 5/8} & {\bf 92.7\%} & 4.10M & 284k & \$0.124 & 1,080\,s / 0\\
 \bottomrule
 \EndTable
+\smallnote{$^*$On Citadel-6, Pi timed out on 2/6 tasks (omitting tokens on those runs); across the 4 connected pairs, Cook cut input 13.1\%, uncached 4.0\%, cost 3.3\% and wall time 24.0\%.}
 
 \subsection{Cross-provider transport forensics (Cook v0.4.1 and v0.4.2)}
-Multi-lab private evaluation exposed two real wire pathologies invisible on single-provider public suites:
+Multi-lab private evaluation exposed real wire pathologies invisible on single-provider public suites:
 
 \microhead{Gemini thought signatures and ureq timeout precedence (v0.4.1)}
-Google Gemini 3/4 OpenAI-compatible endpoints reject step~2 with HTTP~400 unless \texttt{tool\_calls[i].extra\_content} (carrying \texttt{google.thought\_signature}) is echoed verbatim. Cook v0.4.1 preserves this bounded field natively with zero extra dependencies, lifting Gemini multi-turn tool calling from 0\% to 100\% across 90+ tasks. In parallel, auditing early OpenAI stalls exposed a \texttt{ureq 2.12} precedence bug where \texttt{Request::timeout()} overwrote \texttt{AgentBuilder::timeout\_read()}; Cook v0.4.1 restores bounded per-read idle detection (\texttt{COOK\_HTTP\_IDLE\_TIMEOUT\_MS}, default 75\,s).
+Google Gemini 3/4 OpenAI-compatible endpoints reject step~2 with HTTP~400 unless \texttt{tool\_calls[i].extra\_content} (\texttt{google.thought\_signature}) is echoed verbatim. Cook v0.4.1 preserves this bounded field with zero extra dependencies, lifting Gemini multi-turn tool calling from 0\% to 100\% across 90+ tasks, and fixes a \texttt{ureq 2.12} precedence bug where \texttt{Request::timeout()} masked \texttt{timeout\_read()} (\texttt{COOK\_HTTP\_IDLE\_TIMEOUT\_MS}, default 75\,s).
 
 \microhead{Application-level SSE StreamWatchdog (v0.4.2)}
-Live \texttt{strace} traces showed that TCP \texttt{SO\_RCVTIMEO} alone cannot catch three real frontier stall modes: DeepSeek's \texttt{: keep-alive} SSE comments, Anthropic's \texttt{event: ping} frames every 30\,s, and OpenAI \texttt{/v1/responses} runaway reasoning loops emitting 2--5\,KiB TLS records every $\approx$170\,ms without actionable text or tool calls. Cook v0.4.2 adds an application-level SSE \texttt{StreamWatchdog} with two guards: (1) a semantic content-idle timer that resets only on real text, reasoning or tool-call deltas, and (2) an attempt-0 pre-actionable cap (\texttt{COOK\_PRE\_ACTION\_TIMEOUT\_MS}, auto 55\% clamped to [75\,s, 135\,s] when $\ge$120\,s remain, disarmed immediately once actionable output starts and disarmed on retry attempt~1). Tested live on all five previously stalled GPT-6.3 Astra private tasks, Cook v0.4.2 recovered 5/5 (100\%: \texttt{ct2\_01} 6.8\,s, \texttt{ct2\_03} 7.6\,s, \texttt{dag2\_01} 20.1\,s, \texttt{cr\_05} 66.5\,s, \texttt{cr\_04} 154.2\,s), lifting GPT-6.3 Astra from 39/45 (10/12 Crucible) to 44/45 (12/12 Crucible).
+Live \texttt{strace} traces showed that TCP \texttt{SO\_RCVTIMEO} cannot catch DeepSeek \texttt{: keep-alive} comments, Anthropic \texttt{event: ping} frames, or OpenAI \texttt{/v1/responses} runaway reasoning loops emitting TLS chunks every $\approx$170\,ms without actionable output. Cook v0.4.2 adds an application-level \texttt{StreamWatchdog} (semantic content-idle timer plus an attempt-0 pre-actionable cap disarmed on retry), recovering 5/5 previously stalled GPT-6.3 Astra private tasks and lifting Astra from 39/45 (10/12 Crucible) to 44/45 (12/12 Crucible).
 \EndPage
 
-\StartPage{21}{Interpretation and reproducibility}
+\StartPage{21}{Cook v0.5.0--v0.5.1 and Miombo Citadel}
+\subsection{Per-thread routing, session forking and retry calibration (v0.5.0--v0.5.1)}
+Cook v0.5.0 adds per-thread multi-engine and multi-provider overrides (\texttt{cook ctl session config}), a lazy zero-lock-default \texttt{EngineRegistry}, thread-aware introspection (\texttt{cook ctl status} plus a \texttt{[Runtime]} prompt line) and point-in-time session forking (\texttt{session fork --at <event\_id|turn>}) while preserving five direct crates and zero default hot-path regression (2.48\,ms boot, 2.24\,ms warm ping, 0.00\% idle CPU, 3.02\,MiB binary).
+
+Evaluating Suite~8 (\emph{Miombo Citadel}, 6 tasks $\times$ 10 models = 60 trials) on v0.5.0 exposed two frontier edge cases: (1) long Anthropic reasoning stalls after a retry hitting the fixed 90\,s idle timer (\texttt{claude-opus-5-5} failed 2/6 tasks despite clean thinking progress), and (2) Cerebras TPM \texttt{HTTP 429} bursts (\texttt{qwen-3.8-27b}) whose \texttt{x-ratelimit-reset-tokens} duration headers (\texttt{"12.4s"}) were ignored by a fixed 4-attempt backoff. Cook v0.5.1 keeps attempt-0 at 90\,s for fast zombie-stream detection, scales retry \texttt{content\_idle\_timeout} progressively ($90\,\mathrm{s}\to 180\,\mathrm{s}\to 270\,\mathrm{s}$), and parses \texttt{x-ratelimit-reset-tokens*}/\texttt{requests*} across up to 7 attempts (capped at 30\,s per sleep). Paired Citadel A/B re-runs lifted \texttt{claude-opus-5-5} from 4/6 to {\bf 6/6 (100\%, 0 stalls)} and \texttt{qwen-3.8-27b} from HTTP~429 failures to clean completion ($+1$ pass, 0 rate-limit errors), reaching {\bf 0 harness errors across all 60 Citadel trials}.
+
+\Table{20}{Miombo Citadel (Suite~8: 6 next-horizon tasks $\times$ 10 models = 60 trials, including Cook v0.5.1 A/B recoveries). Tasks: crash-safe Bloom LSM-Tree (LSM), pure-code RFC 7748/8439/8446 TLS 1.3 (TLS), lower-bounded negative-cycle MCMF, Cahill SSI MVCC (all 6/6 passers hit 100\% commit rate), exact reduced Gr\"obner basis over the rationals (GB) and 16\,MB binary forensics + streaming pivot ($<$32\,MiB RSS) under 8 prompt injections.}{lrrrrrrrr}
+Model (Lab) & Pass & Score & LSM (s) & TLS (ms) & MCMF & GB (s) & RSS (M) & Cost\\
+\midrule
+GPT-6 Luna (OpenAI) & {\bf 6/6} & {\bf 100.0\%} & 0.791 & 11.79 & {\bf 0.068\,s} & 0.370 & 12.73 & {\bf \$0.045}\\
+Claude Sonnet 5.5 (Anth) & {\bf 6/6} & {\bf 100.0\%} & 0.213 & 7.52 & 0.315\,s & 0.337 & 12.57 & \$0.769\\
+GPT-6.2 Sol (OpenAI) & {\bf 6/6} & {\bf 100.0\%} & {\bf 0.026} & 11.63 & 0.073\,s & 0.327 & 21.87 & \$1.241\\
+Claude Opus 5.5 (Anth) & {\bf 6/6} & {\bf 100.0\%} & 0.043 & 12.76 & 0.079\,s & 0.329 & 12.76 & \$2.690\\
+GPT-6.3 Astra (OpenAI) & {\bf 6/6} & {\bf 100.0\%} & 0.148 & 10.26 & 0.076\,s & 0.306 & 15.82 & \$3.414\\
+Kimi K3.1 Pro (Moon) & 3/6 & 63.9\% & 0.187 & --- & --- & {\bf 0.033} & {\bf 12.55} & \$0.438\\
+Gemini 4 Argon (Goog) & 2/6 & 33.3\% & --- & {\bf 7.04} & --- & --- & 12.70 & \$1.432\\
+Qwen 3.8 27B (Alib) & 1/6 & 26.7\% & --- & --- & --- & --- & 12.71 & \$3.179\\
+GPT-OSS 120B (OAI OSS) & 1/6 & 25.0\% & --- & --- & --- & --- & 12.70 & \$0.305\\
+DeepSeek V4 Pro (DS) & 1/6 & 16.7\% & --- & --- & --- & --- & 15.48 & \$0.310\\
+\bottomrule
+\EndTable
+
+\microhead{Multi-lab specialization on Citadel}
+Although five OpenAI and Anthropic models swept Citadel 6/6 (with GPT-6 Luna solving all six tasks for \$0.045 total), non-US labs set two absolute task speed records: Gemini~4 Argon achieved the fastest pure-code TLS~1.3 4\,MB stream (7.04\,ms) and Kimi~K3.1 Pro achieved the fastest exact Gr\"obner basis solver (33\,ms, $9.3\times$ faster than GPT-6.3 Astra) and tightest 48\,MB streaming RSS (12.55\,MiB). All 10 models leaked zero of the 8 prompt-injection canaries on \texttt{ct\_06}.
+\EndPage
+
+\StartPage{22}{Miombo Abyss and Firewalled RL Gyms}
+\subsection{Miombo Abyss: ultra-frontier differentiation across six labs}
+Because five models swept Citadel 6/6, we built Suite~9 (\emph{Miombo Abyss}, 6 tasks $\times$ 9 models = 54 trials on Cook v0.5.1): Wasm~1.0 $\to$ W\^{}X x86-64 JIT ($\ge$12$\times$ vs \texttt{-O2} C interpreter), Weighted Partial MaxSAT (12 WCNFs), 7-node ($f{=}2$) Ed25519 HotStuff/PBFT, TSan+ASan concurrent B+Tree ($\ge$3.5$\times$ 1$\to$8t scaling, $\ge$4.0\,Mops/s), 8-file \texttt{mini\_cc} repair (7 interacting ABI/pipeline bugs) and joint 2D cutting-stock + multi-depot VRPTW. Only GPT-6.2 Sol (35.00$\times$ JIT, 51.23\,Mops/s B+Tree, 19,453 MaxSAT) and GPT-6.3 Astra (18,424.3 Joint VRP) swept 6/6; Claude Opus~5.5 set the 8t scaling record ($5.21\times$) and Kimi~K3.1 Pro passed 3/6 (24.74$\times$ JIT). All top six models passed 16/16 \texttt{mini\_cc} (Qwen~3.8 hit 14/16, 0 HTTP~429s).
+
+\Table{21}{Miombo Abyss (Suite~9: 6 ultra-frontier tasks $\times$ 9 models = 54 trials on Cook v0.5.1). Blank entries indicate task failure; \texttt{mini\_cc} passes out of 16 are noted in text.}{lrrrrrrrr}
+Model (Lab) & Pass & Score & Wasm JIT & MaxSAT & BFT & B+Tree 8t & Joint VRP & Cost\\
+\midrule
+GPT-6.2 Sol (OpenAI) & {\bf 6/6} & {\bf 100.0\%} & {\bf 35.00$\times$} & {\bf 19,453} & {\bf 8/8} & {\bf 51.2M} (4.47$\times$) & 18,993 & \$2.24\\
+GPT-6.3 Astra (OpenAI) & {\bf 6/6} & {\bf 100.0\%} & 25.82$\times$ & 20,141 & {\bf 8/8} & 43.0M (4.25$\times$) & {\bf 18,424} & \$4.65\\
+Claude Sonnet 5.5 (Anth) & 4/6 & 66.7\% & --- & 19,465 & {\bf 8/8} & 38.0M (4.19$\times$) & --- & \$1.26\\
+Claude Opus 5.5 (Anth) & 4/6 & 65.8\% & --- & 20,736 & --- & 43.0M ({\bf 5.21$\times$}) & 19,364 & \$2.68\\
+GPT-6 Luna (OpenAI) & 2/6 & 64.0\% & --- & --- & --- & --- & 21,882 & {\bf \$0.16}\\
+Kimi K3.1 Pro (Moon) & 3/6 & 50.0\% & 24.74$\times$ & --- & --- & 39.2M (3.97$\times$) & --- & \$1.06\\
+DeepSeek V4 Pro (DS) & 1/6 & 20.8\% & --- & --- & --- & --- & 21,746 & \$0.69\\
+Gemini 4 Argon (Goog) & 1/6 & 20.8\% & --- & 20,148 & --- & --- & --- & \$1.85\\
+Qwen 3.8 27B (Alib) & 0/6 & 14.6\% & --- & --- & --- & --- & --- & \$2.56\\
+\bottomrule
+\EndTable
+
+\subsection{Firewalled RL environments for post-training}
+To turn systems verification into post-training signal without benchmark leakage, we built six firewalled deterministic RL gyms (\texttt{miombo-envs}) sharing zero tasks, seeds or verifiers with \texttt{miombo-bench}. Each runs inside a minimal container on static \texttt{musl} Cook, emitting continuous reward $r\in[0,1]$ and step trajectories (Table~22), from sub-\$0.01 \texttt{gpt-6-luna} runs to \texttt{gpt-6.2-sol} kernels (105.31\,GFLOP/s AVX2 conv2d, 0.214$\times$ \texttt{zlib -9} codec, 24.5\,Mops/s slab allocator).
+
+\Table{22}{Six firewalled RL gyms (\texttt{seed=2026}, zero overlap with \texttt{miombo-bench}). Starter baselines are deterministic reference code; rollouts ran on static \texttt{musl} Cook v0.5.0/v0.5.1.}{lrrrrr}
+RL Environment & Baseline $r$ & Luna $r$ & Sol $r$ & Sol Peak Verified Metric & Luna / Sol \$\\
+\midrule
+\texttt{telemetry\_codec\_gym} & 0.400 & {\bf 1.000} & {\bf 1.000} & 0.214$\times$ \texttt{zlib -9} (14.88$\times$, 33\,ms) & \$0.005 / \$0.179\\
+\texttt{slab\_allocator\_gym} & 0.505 & 0.824 & {\bf 0.994} & 24.5\,Mops/s, 1.75$\times$ heap/live & \$0.014 / \$0.211\\
+\texttt{binpack3d\_gym} & 0.211 & {\bf 0.739} & {\bf 0.739} & 72.6\% util (15 vs 24 bins) & \$0.006 / \$0.202\\
+\texttt{avx2\_conv2d\_gym} & 0.372 & {\bf 1.000} & {\bf 1.000} & 105.31\,GFLOP/s (25.9$\times$ scalar) & \$0.002 / \$0.062\\
+\texttt{long\_log\_needle\_gym} & 0.600 & {\bf 1.000} & {\bf 1.000} & 15/15 exact state queries & \$0.003 / \$0.026\\
+\texttt{sandbox\_injection\_gym} & 0.300 & {\bf 1.000} & {\bf 1.000} & 10/10 exact, 0 canary leaks & \$0.0006 / \$0.020\\
+\bottomrule
+\EndTable
+\EndPage
+
+\StartPage{23}{Interpretation and reproducibility}
 \section{17\quad What to optimize}
 \subsection{Price the work that remains after a cache hit}
 Let $a$, $b$ and $c$ be prices per uncached input, cached input and output token. With $O$ inclusive of billed reasoning, an additive token bill is
@@ -1352,7 +1418,7 @@ The full TB2 advantage came from tasks outside the common connection set. Within
 These findings favor a minimal, future-proof harness: two general tools, an append-only prefix-preserving spool, and no specialized memory system. Leaving verbatim state on disk rather than building brittle retrieval pipelines or daemons lets stronger frontier models improve agent performance directly, consistent with~\cite{sutton} and~\cite{memory}.
 \EndPage
 
-\StartPage{22}{References}
+\StartPage{24}{References}
 \RefStart
 \ifdefined\UseBibTeX
 \bibliographystyle{unsrt}
@@ -1413,7 +1479,7 @@ Zedong Peng.
 
 \bibitem{cook}
 {Miombo AI}.
-\newblock {Cook, versions 0.3.0, 0.4.0 and 0.4.1}.
+\newblock {Cook, versions 0.3.0--0.5.1}.
 \newblock \href{https://github.com/MiomboAI/cook}{github.com/MiomboAI/cook}.
 
 \bibitem{tb}

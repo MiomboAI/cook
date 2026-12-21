@@ -4801,3 +4801,213 @@ fn openai_responses_pre_action_runaway_reasoning_recovers_on_retry() {
     assert!(elapsed < Duration::from_secs(2), "elapsed={elapsed:?}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn anthropic_ping_only_thinking_widens_content_idle_on_retry() {
+    let dir = temp_dir("anthropic-ping-widen");
+    let layout = cook::store::Layout::new(dir.clone());
+    layout.ensure_dirs().expect("ensure");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+
+    let srv = thread::spawn(move || {
+        for idx in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let mut content_len = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body);
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
+
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(
+                format!(
+                    "event: message_start\ndata: {}\n\n",
+                    json!({"type": "message_start", "message": {"model": "claude-opus-5-5"}})
+                )
+                .as_bytes(),
+            );
+            let _ = stream.flush();
+
+            if idx == 0 {
+                // Attempt 0: ping-only longer than http_idle_timeout (120ms) trips watchdog promptly.
+                for _ in 0..40 {
+                    if stream
+                        .write_all(b"event: ping\ndata: {\"type\":\"ping\"}\n\n")
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(20));
+                }
+            } else {
+                // Attempt 1: 180ms of pings (> 120ms attempt-0 timeout, < 240ms widened 2x window),
+                // then delivers the answer cleanly.
+                for _ in 0..9 {
+                    let _ = stream.write_all(b"event: ping\ndata: {\"type\":\"ping\"}\n\n");
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let _ = stream.write_all(
+                    format!(
+                        "event: content_block_start\ndata: {}\n\n",
+                        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "WIDENED_OK"}})
+                    )
+                    .as_bytes(),
+                );
+                let _ =
+                    stream.write_all(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let mut cfg = ApiConfig::new(
+        ApiProtocol::Anthropic,
+        format!("http://{addr}/v1"),
+        "k",
+        "claude-opus-5-5",
+        layout,
+    );
+    cfg.http_idle_timeout = Duration::from_millis(120);
+    cfg.http_timeout = Duration::from_secs(5);
+    cfg.turn_timeout = Duration::from_secs(5);
+    let engine = ApiEngine::new(cfg);
+
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: None,
+            prompt: "think deep",
+            session_id: Some("opus-widen"),
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("attempt 1 widened content_idle_timeout must recover deep thinking");
+    srv.join().expect("server");
+
+    assert_eq!(res.response, "WIDENED_OK");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_429_honors_ratelimit_reset_headers_and_six_retries() {
+    let dir = temp_dir("http-429-tpm");
+    let layout = cook::store::Layout::new(dir.clone());
+    layout.ensure_dirs().expect("ensure");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+
+    let srv = thread::spawn(move || {
+        for idx in 0..7 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let mut content_len = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body);
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
+
+            if idx < 6 {
+                let hdr = match idx {
+                    0 => "x-ratelimit-reset-tokens: 20ms\r\n",
+                    1 => "x-ratelimit-reset-tokens-minute: 0.02\r\n",
+                    _ => "retry-after-ms: 15\r\n",
+                };
+                let payload = r#"{"code":"token_quota_exceeded","message":"TPM exceeded"}"#;
+                let resp = format!(
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n{hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            } else {
+                let head =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes());
+                let f1 = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "model": "qwen-3.8-27b",
+                        "choices": [{"delta": {"role": "assistant", "content": "TPM_RECOVERED"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 3}
+                    })
+                );
+                let _ = stream.write_all(f1.as_bytes());
+                let _ = stream.write_all(b"data: [DONE]\n\n");
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let mut cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        format!("http://{addr}/v1"),
+        "k",
+        "qwen-3.8-27b",
+        layout,
+    );
+    cfg.http_timeout = Duration::from_secs(5);
+    cfg.turn_timeout = Duration::from_secs(5);
+    let engine = ApiEngine::new(cfg);
+
+    let t0 = Instant::now();
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: None,
+            prompt: "hi",
+            session_id: Some("tpm-sess"),
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("6 consecutive 429s with reset headers must recover");
+    let elapsed = t0.elapsed();
+    srv.join().expect("server");
+
+    assert_eq!(res.response, "TPM_RECOVERED");
+    assert_eq!(attempts.load(Ordering::SeqCst), 7);
+    assert!(elapsed < Duration::from_secs(2), "elapsed={elapsed:?}");
+    let _ = fs::remove_dir_all(&dir);
+}

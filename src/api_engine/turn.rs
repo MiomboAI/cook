@@ -28,8 +28,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_RETRY_AFTER_MS: u64 = 15_000;
+const MAX_RETRY_AFTER_MS: u64 = 30_000;
 const MAX_HTTP_ATTEMPTS: usize = 5;
+const MAX_RATE_LIMIT_ATTEMPTS: usize = 7;
 const MAX_COMPAT_RETRIES: usize = 8;
 const MAX_EMPTY_RETRIES: usize = 2;
 const MAX_TRUNCATED_RETRIES: usize = 3;
@@ -256,7 +257,9 @@ impl TurnRuntime<'_> {
     ) -> std::result::Result<ureq::Response, ApiCallError> {
         let payload = serde_json::to_string(body).map_err(|e| ApiCallError::Other(e.into()))?;
         let mut backoff_ms = 500u64;
-        for attempt in 0..MAX_HTTP_ATTEMPTS {
+        let mut general_attempts = 0usize;
+        let mut rate_limit_attempts = 0usize;
+        loop {
             gov.poll_cancel_only();
             if gov.is_cancelled() {
                 return Err(ApiCallError::Cancelled);
@@ -324,13 +327,22 @@ impl TurnRuntime<'_> {
                     if gov.is_cancelled() {
                         return Err(ApiCallError::Cancelled);
                     }
-                    let retryable = matches!(
-                        code,
-                        408 | 429 | 500 | 502 | 503 | 504 | 520 | 522 | 524 | 529
-                    );
-                    if retryable && attempt + 1 < MAX_HTTP_ATTEMPTS {
+                    if code == 429 && rate_limit_attempts + 1 < MAX_RATE_LIMIT_ATTEMPTS {
+                        rate_limit_attempts += 1;
+                        let floor_ms = backoff_ms.max(1_000);
                         let wait_ms = retry_after
-                            .unwrap_or_else(|| jitter_backoff_ms(backoff_ms, attempt))
+                            .unwrap_or_else(|| jitter_backoff_ms(floor_ms, rate_limit_attempts))
+                            .min(MAX_RETRY_AFTER_MS);
+                        Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov)?;
+                        backoff_ms = (floor_ms * 2).min(MAX_RETRY_AFTER_MS);
+                        continue;
+                    }
+                    let retryable =
+                        matches!(code, 408 | 500 | 502 | 503 | 504 | 520 | 522 | 524 | 529);
+                    if retryable && general_attempts + 1 < MAX_HTTP_ATTEMPTS {
+                        general_attempts += 1;
+                        let wait_ms = retry_after
+                            .unwrap_or_else(|| jitter_backoff_ms(backoff_ms, general_attempts))
                             .min(MAX_RETRY_AFTER_MS);
                         Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov)?;
                         backoff_ms = (backoff_ms * 2).min(MAX_RETRY_AFTER_MS);
@@ -349,9 +361,10 @@ impl TurnRuntime<'_> {
                     if Instant::now() >= gov.deadline {
                         return Err(ApiCallError::Other(Error::timeout("turn deadline reached")));
                     }
-                    if is_transient_transport(&tr) && attempt + 1 < MAX_HTTP_ATTEMPTS {
+                    if is_transient_transport(&tr) && general_attempts + 1 < MAX_HTTP_ATTEMPTS {
+                        general_attempts += 1;
                         let wait_ms =
-                            jitter_backoff_ms(backoff_ms, attempt).min(MAX_RETRY_AFTER_MS);
+                            jitter_backoff_ms(backoff_ms, general_attempts).min(MAX_RETRY_AFTER_MS);
                         Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov)?;
                         backoff_ms = (backoff_ms * 2).min(MAX_RETRY_AFTER_MS);
                         continue;
@@ -368,9 +381,6 @@ impl TurnRuntime<'_> {
                 }
             }
         }
-        Err(ApiCallError::Other(Error::msg(
-            "LLM API request retries exhausted",
-        )))
     }
 
     /// Execute one pure model API call with automatic HTTP 400/422 capability negotiation
@@ -605,8 +615,26 @@ impl TurnRuntime<'_> {
             } else {
                 None
             };
+            let content_idle_timeout = if eof_retries == 0 {
+                self.cfg.http_idle_timeout
+            } else {
+                // Widen the semantic-progress window progressively on retries (2x, 3x, bounded by
+                // http_timeout and remaining turn budget) so legitimately long provider thinking
+                // phases (e.g. Anthropic adaptive thinking sending only SSE pings for >90s) finish
+                // cleanly without sacrificing attempt-0 fast stall recovery.
+                let scaled = self
+                    .cfg
+                    .http_idle_timeout
+                    .saturating_mul((eof_retries + 1) as u32)
+                    .min(self.cfg.http_timeout);
+                if remaining_for_step.is_zero() {
+                    scaled
+                } else {
+                    scaled.min(remaining_for_step)
+                }
+            };
             let watchdog_cfg = StreamWatchdogConfig {
-                content_idle_timeout: self.cfg.http_idle_timeout,
+                content_idle_timeout,
                 pre_action_timeout,
             };
             let abort_check = || {
@@ -1584,6 +1612,56 @@ fn read_bounded_error_body(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Parse numeric seconds (`"12.5"`) or Go-style durations (`"500ms"`, `"14.2s"`, `"1m5s"`)
+/// into milliseconds, rejecting invalid or epoch-sized (> 1h) numeric values.
+fn parse_duration_header_ms(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = s.parse::<f64>() {
+        if secs.is_finite() && (0.0..=3_600.0).contains(&secs) {
+            return Some((secs * 1_000.0).ceil() as u64);
+        }
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut total_ms = 0.0f64;
+    let mut any = false;
+    while i < bytes.len() {
+        let num_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        if i == num_start {
+            return None;
+        }
+        let val: f64 = s[num_start..i].parse().ok()?;
+        if !val.is_finite() || val < 0.0 {
+            return None;
+        }
+        let unit_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let mult = match &s[unit_start..i] {
+            "ms" => 1.0,
+            "s" => 1_000.0,
+            "m" => 60_000.0,
+            "h" => 3_600_000.0,
+            _ => return None,
+        };
+        total_ms += val * mult;
+        any = true;
+    }
+    if any && total_ms.is_finite() && total_ms <= 3_600_000.0 {
+        Some(total_ms.ceil() as u64)
+    } else {
+        None
+    }
+}
+
 fn parse_retry_after_ms(resp: &ureq::Response) -> Option<u64> {
     if let Some(ms) = resp
         .header("retry-after-ms")
@@ -1592,10 +1670,21 @@ fn parse_retry_after_ms(resp: &ureq::Response) -> Option<u64> {
     {
         return Some(ms.round() as u64);
     }
-    resp.header("retry-after")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|s| (s * 1_000.0).round() as u64)
+    if let Some(ms) = resp
+        .header("retry-after")
+        .and_then(parse_duration_header_ms)
+    {
+        return Some(ms);
+    }
+    [
+        "x-ratelimit-reset-tokens-minute",
+        "x-ratelimit-reset-tokens",
+        "x-ratelimit-reset-requests-minute",
+        "x-ratelimit-reset-requests",
+    ]
+    .into_iter()
+    .filter_map(|hdr| resp.header(hdr).and_then(parse_duration_header_ms))
+    .max()
 }
 
 /// Apply ±25% deterministic jitter to exponential backoff waits to prevent thundering herds.

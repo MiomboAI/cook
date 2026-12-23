@@ -53,6 +53,7 @@ Inspect relevant state before changing it; preserve evidence before irreversible
 Satisfy the full request, including requirements not exercised by examples.
 Verify the result independently, testing meaningful edge cases and failure modes.
 If verification reveals gaps, correct them and verify again.
+Leave the workspace clean: remove temporary scratch files and test binaries created during verification.
 Use your available budget where it improves correctness. Do not stop at partial success.
 Keep communication concise; report results and any genuine remaining limitations."""
 

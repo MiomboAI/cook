@@ -3579,6 +3579,15 @@ class TestWave3Hardening(unittest.TestCase):
                 env=env, text=True,
             ))
             self.assertEqual([m["seq"] for m in res_in["matches"]], [101])
+
+            # `sessions` returns a concise opening inbound preview per thread/session.
+            sess_out = json.loads(subprocess.check_output(
+                [ctl, "sessions", "--limit", "10"],
+                env=env, text=True,
+            ))
+            by_addr = {s["addr"]: s for s in sess_out["sessions"]}
+            self.assertIn("cli:dir", by_addr)
+            self.assertIn("brass lantern for the cabin", by_addr["cli:dir"]["preview"])
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

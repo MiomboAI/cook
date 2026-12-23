@@ -1043,15 +1043,19 @@ def cmd_sessions(db_path: Path, args: list[str]) -> dict[str, Any]:
     con = open_readonly(db_path)
     try:
         sql = (
-            "SELECT addr, COUNT(*) AS event_count, MIN(seq) AS first_seq, MAX(seq) AS last_seq, "
-            "MIN(iso_utc) AS first_utc, MAX(iso_utc) AS last_utc "
-            "FROM events "
+            "SELECT e.addr, COUNT(*) AS event_count, MIN(e.seq) AS first_seq, MAX(e.seq) AS last_seq, "
+            "MIN(e.iso_utc) AS first_utc, MAX(e.iso_utc) AS last_utc, "
+            "COALESCE("
+            "  (SELECT substr(i.text, 1, 180) FROM events i WHERE i.addr = e.addr AND i.direction = 'in' ORDER BY i.seq ASC LIMIT 1), "
+            "  (SELECT substr(a.text, 1, 180) FROM events a WHERE a.addr = e.addr ORDER BY a.seq ASC LIMIT 1)"
+            ") AS preview "
+            "FROM events e "
         )
         params: list[object] = []
         if since:
-            sql += "WHERE iso_utc >= ? "
+            sql += "WHERE e.iso_utc >= ? "
             params.append(since)
-        sql += "GROUP BY addr ORDER BY last_seq DESC LIMIT ?"
+        sql += "GROUP BY e.addr ORDER BY last_seq DESC LIMIT ?"
         params.append(limit)
         rows = [dict(r) for r in con.execute(sql, params).fetchall()]
         return {"count": len(rows), "sessions": rows}

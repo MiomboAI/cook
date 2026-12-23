@@ -11,11 +11,11 @@
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Install v0.5.2</strong></a> &nbsp;·&nbsp;
+  <a href="#install"><strong>Install v0.6.0</strong></a> &nbsp;·&nbsp;
   <a href="docs/benchmarks.md"><strong>Benchmarks</strong></a> &nbsp;·&nbsp;
   <a href="paper/cook_paper.pdf"><strong>Paper v6 (PDF)</strong></a> &nbsp;·&nbsp;
-  <a href="https://miombo.com/benchmarks/"><strong>Miombo Evals</strong></a> &nbsp;·&nbsp;
-  <a href="https://miombo.com/cook/#launch-film">48s film</a> &nbsp;·&nbsp;
+  <a href="https://miombo.com/benchmarks/apex-12/"><strong>Miombo Apex-12</strong></a> &nbsp;·&nbsp;
+  <a href="https://miombo.com/cook/#harness-compare"><strong>2D/3D Explorer</strong></a> &nbsp;·&nbsp;
   <a href="https://miombo.com/cook/">Web</a> &nbsp;·&nbsp;
   <a href="LICENSE">MIT</a>
 </p>
@@ -33,26 +33,21 @@ Cook follows [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterL
 
 ## Results at a Glance
 
-Across **854 official container trials**, **13,760 public memory trials**, and **949 private deterministic Miombo trials** (`65` tasks · `9` suites · `15` models · `40` Cook-vs-Pi pairs), Cook finishes **#1** on pass rate, token efficiency, container portability, long-horizon recall, and bare-metal footprint.
+Across three flagship benchmarks—**Terminal-Bench 2.0** (full `89`-task official GPT-6.3 Astra showdown plus `768` uniform 8-model × 6-harness trials), **Long-Horizon Memory** (LongMemEval-S 6-harness showdown, Full 500 vs Full Context/RAG, and BEAM up to `10M` tokens), and **Miombo Apex-12** (uncontaminated offline frontier stress test)—Cook finishes **#1** while using **3.84 MiB RAM** and **21.8 ms** per 5-step loop.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-tb2-89-dark.svg">
-    <img src="charts/cook-tb2-89-light.svg" width="396" alt="Full Official Terminal-Bench 2.0 (89 tasks, GPT-6.3-Astra): Cook v0.4 passed 73/89 (82.0%, 0 SSL failures) vs Freehand 61/89 (68.5%, 16 SSL failures, p=0.0118), with 38.0% less total input and 34.1% fewer API calls.">
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-baremetal-dark.svg">
-    <img src="charts/cook-baremetal-light.svg" width="396" alt="Bare-metal memory and runtime across 6 harnesses: Cook uses 3.3 MiB peak RAM (441x less than OpenClaw), 16.8 ms 1-turn ping (637x faster than Hermes), and 3.0 MiB disk (1,102x smaller than Hermes).">
+    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-flagship-3suite-dark.svg">
+    <img src="charts/cook-flagship-3suite-light.svg" width="840" alt="Cook Flagship Three-Suite Benchmark Summary: Terminal-Bench 2.0 (#1 across 8 models x 6 harnesses), LongMemEval-S (90.2% Full 500 beating Full Context at 8.3x lower spend & $0 ingest), and Miombo Apex-12 frontier stress test.">
   </picture>
 </p>
 
-| Dimension | Headline Result | Deep Dive |
+| Flagship Suite | Headline Result | Deep Dive |
 | :--- | :--- | :--- |
-| **Terminal-Bench 2.0 (`89` · Astra)** | **73/89 (82.0%, 0 SSL)** vs Freehand `61/89` (`+13.5 pp`, `p=0.0118`) · **−38.0%** input · **−34.1%** calls | [Benchmarks →](docs/benchmarks.md) |
-| **7-Harness Public Suites (`854` trials)** | **#1** on TB2-16 3-way (`14/16`, `0` TO), CRUST-18 Astra (`16/18`, lower tokens/wall on `18/18`), CompileBench (`15/15` incl. Alpine `musl`), 6-harness DeepSeek (`29/34`) | [Benchmarks →](docs/benchmarks.md) |
-| **Long-Horizon Memory (`13,760` trials)** | **86.0%** LongMemEval (`#1` over all 10 *MemoryTax* systems, `$0` ingest) · **84.5%** MAB · **73.6%** BEAM `10M` | [Memory →](docs/memory.md) |
-| **Private Frontier Evals (`65` · `9` suites)** | **+10.4 pp** score / **−55.9%** input vs Pi on Abyss (`v0.5.1`) · **5/6 vs 3/6** Citadel · **0** errors across `60` Citadel trials | [Private Evals →](docs/private-evals.md) |
-| **Footprint & Speed (`ubuntu:22.04`)** | **3.15 MiB** binary · **1.63 ms** boot · **21.8 ms** 5-step loop (`6.5×` < Freehand, `447×` < Hermes) · **3.84 MiB** RAM | [Performance →](docs/performance.md) |
+| **01 · Terminal-Bench 2.0** | **#1 across 8 models × 6 harnesses (`103/128 = 80.5%`, `768` trials)** · **73/89 (82.0%, 0 SSL)** vs FreeHand `61/89` (`+13.5 pp`, `−38%` input) on full GPT-6.3 Astra | [Benchmarks →](docs/benchmarks.md) · [2D/3D Explorer →](https://miombo.com/cook/#harness-compare) |
+| **02 · Long-Horizon Memory** | **Full 500 `90.2%` (`451/500`)** beating Full Context (`88.4%`) at **8.3× lower spend** · **LongMemEval-S 6-Harness `#1` (`91.0%`, `3.4s` med — `17.6×` faster than Hermes)** · **BEAM `10M` `73.6%`** (`0` overflows) · `$0` ingest | [Memory →](docs/memory.md) |
+| **03 · Miombo Apex-12** | **Uncontaminated offline zero-judge frontier benchmark** (4 prose/legal/spec judgment + 8 C11/compiler/SAT/storage tasks) calibrated near `~60%` for frontier models | [Miombo Apex-12 →](https://miombo.com/benchmarks/apex-12/) |
+| **Footprint & Speed (`ubuntu:22.04`)** | **3.15 MiB** static musl binary · **1.63 ms** cold boot · **21.8 ms** 5-step loop (`6.5×` < FreeHand, `447×` < Hermes) · **3.84 MiB** RAM (`381×` < OpenClaw) | [Performance →](docs/performance.md) |
 
 ## Install
 

@@ -1016,15 +1016,17 @@ pub(super) fn spool_text_to_cap(
         return None;
     }
     drop(f);
-    let head_len = ((max_inline_bytes * 45) / 100).min(bytes.len());
-    let tail_len = ((max_inline_bytes * 55) / 100).min(bytes.len().saturating_sub(head_len));
+    let head_len = ((max_inline_bytes * 40) / 100).min(bytes.len());
+    let tail_len = ((max_inline_bytes * 60) / 100).min(bytes.len().saturating_sub(head_len));
+    let omitted = bytes
+        .len()
+        .saturating_sub(head_len.saturating_add(tail_len));
     let head = String::from_utf8_lossy(snap_utf8_head(&bytes[..head_len]));
     let tail = String::from_utf8_lossy(snap_utf8_tail(&bytes[bytes.len() - tail_len..]));
     Some(format!(
-        "{head}\n…(spooled {} bytes to {}; showing head+tail within {} B allowance)…\n{tail}",
+        "{head}\n…[{omitted} bytes omitted of {} total; full output: {}]…\n{tail}",
         bytes.len(),
         path.display(),
-        max_inline_bytes
     ))
 }
 

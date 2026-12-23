@@ -1,7 +1,7 @@
 //! Offline integration tests for the native Rust OpenAI & Anthropic SSE direct-API engine
 //! and in-process `cook ctl` fast-path.
 
-use cook::api_engine::{ApiConfig, ApiEngine, ApiProtocol};
+use cook::api_engine::{ApiConfig, ApiEngine, ApiProtocol, CompletionCheck};
 use cook::ctl::{dispatch_ctl, CtlDispatch};
 use cook::engine::{
     Engine, InterruptCallback, InterruptMask, StreamCallback, TurnInterrupt, TurnRequest,
@@ -1545,7 +1545,7 @@ fn resource_budget_clock_appended_only_on_longer_turns() {
     let step_bg = Arc::clone(&step);
     let sse = |v: Value| format!("data: {v}\n\n");
     let (base_url, recorded, server) = spawn_mock_http(
-        5,
+        7,
         Box::new(move |_path, _headers, body| {
             let n = step_bg.fetch_add(1, Ordering::SeqCst);
             let msgs = body["messages"].as_array().expect("messages");
@@ -1554,26 +1554,26 @@ fn resource_budget_clock_appended_only_on_longer_turns() {
                     body.get("max_tokens").is_none(),
                     "OpenAI default should omit max_tokens so provider uses native limit: {body}"
                 );
-            } else if n < 4 {
-                // Steps 1-3: quick turns stay zero-overhead (no [budget: ...] suffix).
+            } else if n < 6 {
+                // Steps 1-5: quick turns stay zero-overhead (no [remaining: ...] suffix).
                 let last_tool = msgs.last().expect("last msg");
                 assert_eq!(last_tool["role"], "tool");
                 let txt = last_tool["content"].as_str().unwrap_or("");
                 assert!(
-                    !txt.contains("[budget:"),
-                    "unexpected budget clock on step {n}: {txt}"
+                    !txt.contains("[remaining:"),
+                    "unexpected remaining-budget notice on step {n}: {txt}"
                 );
             } else {
-                // Step 4: compact budget/clock appended directly to tool output, no extra user msg.
+                // Step 6: descriptive remaining-budget notice appended directly to tool output.
                 let last_tool = msgs.last().expect("last msg");
                 assert_eq!(last_tool["role"], "tool");
                 let txt = last_tool["content"].as_str().unwrap_or("");
                 assert!(
-                    txt.contains("[budget: step 4/10 | elapsed ") && txt.contains("/900s]"),
-                    "missing budget clock on step 4: {txt}"
+                    txt.contains("[remaining: ") && txt.contains("s | 4 tool rounds]"),
+                    "missing remaining-budget notice on step 6: {txt}"
                 );
             }
-            if n < 4 {
+            if n < 6 {
                 MockReply::Sse(vec![
                     sse(json!({
                         "model": "ds-test",
@@ -1612,7 +1612,7 @@ fn resource_budget_clock_appended_only_on_longer_turns() {
     let r = engine
         .run_turn(&TurnRequest {
             system: Some("Sys"),
-            prompt: "Run four quick commands",
+            prompt: "Run six quick commands",
             session_id: None,
             workdir: &dir,
             env: &[],
@@ -1623,7 +1623,237 @@ fn resource_budget_clock_appended_only_on_longer_turns() {
         .expect("budget clock turn");
     assert_eq!(r.response, "BUDGET_OK");
     server.join().expect("server");
-    assert_eq!(recorded.lock().expect("rec").len(), 5);
+    assert_eq!(recorded.lock().expect("rec").len(), 7);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
+    let dir = temp_dir("turn1-allowance");
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_bg = Arc::clone(&step);
+    let sse = |v: Value| format!("data: {v}\n\n");
+    let (base_url, _recorded, server) = spawn_mock_http(
+        3,
+        Box::new(move |_path, _headers, body| {
+            let n = step_bg.fetch_add(1, Ordering::SeqCst);
+            let msgs = body["messages"].as_array().expect("messages");
+            if n == 0 {
+                // Step 1: emit 20 KiB -> must NOT be spooled under 32 KiB Turn-1 allowance!
+                MockReply::Sse(vec![
+                    sse(json!({
+                        "model": "ds-test",
+                        "choices": [{"delta": {
+                            "role": "assistant",
+                            "tool_calls": [{"index": 0, "id": "t1", "type": "function",
+                                            "function": {"name": "bash", "arguments": r#"{"command":"python3 -c 'print(\"H1_\" + \"A\"*20000 + \"_T1\")'"}"#}}]
+                        }}]
+                    })),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                    "data: [DONE]\n\n".into(),
+                ])
+            } else if n == 1 {
+                let txt = msgs.last().unwrap()["content"].as_str().unwrap_or("");
+                assert!(txt.contains("H1_") && txt.contains("_T1"), "lost markers");
+                assert!(
+                    !txt.contains("bytes omitted"),
+                    "20 KiB Turn-1 output should remain verbatim under 32 KiB initial credit: {txt}"
+                );
+                // Step 2: emit 50 KiB -> exceeds remaining allowance, must spool with 40/60 head+tail!
+                MockReply::Sse(vec![
+                    sse(json!({
+                        "model": "ds-test",
+                        "choices": [{"delta": {
+                            "role": "assistant",
+                            "tool_calls": [{"index": 0, "id": "t2", "type": "function",
+                                            "function": {"name": "bash", "arguments": r#"{"command":"python3 -c 'print(\"H2_\" + \"B\"*50000 + \"_T2\")'"}"#}}]
+                        }}]
+                    })),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                    "data: [DONE]\n\n".into(),
+                ])
+            } else {
+                let txt = msgs.last().unwrap()["content"].as_str().unwrap_or("");
+                assert!(
+                    txt.contains("H2_") && txt.contains("_T2") && txt.contains("bytes omitted"),
+                    "50 KiB output should spool preserving head, tail, and omitted count: {}",
+                    &txt[..300.min(txt.len())]
+                );
+                MockReply::Sse(vec![
+                    sse(
+                        json!({"model": "ds-test", "choices": [{"delta": {"content": "ALLOW_OK"}}]}),
+                    ),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                    "data: [DONE]\n\n".into(),
+                ])
+            }
+        }),
+    );
+
+    let cfg = ApiConfig::new(ApiProtocol::OpenAi, base_url, "k", "ds-test", layout);
+    let engine = ApiEngine::new(cfg);
+    let r = engine
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Inspect large output",
+            session_id: None,
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("turn1 allowance");
+    assert_eq!(r.response, "ALLOW_OK");
+    server.join().expect("server");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn completion_check_once_resumes_tools_and_falls_back_on_checkpoint_error() {
+    let dir = temp_dir("completion-check");
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+
+    // Case 1: Model produces provisional answer -> checkpoint fires ONCE -> model runs one more
+    // bash tool -> finalizes cleanly without triggering a second checkpoint.
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_bg = Arc::clone(&step);
+    let sse = |v: Value| format!("data: {v}\n\n");
+    let (base_url, recorded, server) = spawn_mock_http(
+        4,
+        Box::new(move |_path, _headers, body| {
+            let n = step_bg.fetch_add(1, Ordering::SeqCst);
+            let msgs = body["messages"].as_array().expect("messages");
+            match n {
+                0 => MockReply::Sse(vec![
+                    sse(json!({
+                        "model": "ds-test",
+                        "choices": [{"delta": {
+                            "role": "assistant",
+                            "tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                                            "function": {"name": "bash", "arguments": r#"{"command":"echo initial"}"#}}]
+                        }}]
+                    })),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                    "data: [DONE]\n\n".into(),
+                ]),
+                1 => MockReply::Sse(vec![
+                    sse(
+                        json!({"model": "ds-test", "choices": [{"delta": {"content": "PROVISIONAL"}}]}),
+                    ),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                    "data: [DONE]\n\n".into(),
+                ]),
+                2 => {
+                    let last = msgs.last().unwrap()["content"].as_str().unwrap_or("");
+                    assert!(
+                        last.contains("Before finishing, compare the actual result"),
+                        "expected completion checkpoint prompt, got: {last}"
+                    );
+                    MockReply::Sse(vec![
+                        sse(json!({
+                            "model": "ds-test",
+                            "choices": [{"delta": {
+                                "role": "assistant",
+                                "tool_calls": [{"index": 0, "id": "c2", "type": "function",
+                                                "function": {"name": "bash", "arguments": r#"{"command":"echo verified"}"#}}]
+                            }}]
+                        })),
+                        sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                        "data: [DONE]\n\n".into(),
+                    ])
+                }
+                _ => MockReply::Sse(vec![
+                    sse(
+                        json!({"model": "ds-test", "choices": [{"delta": {"content": "VERIFIED_FINAL"}}]}),
+                    ),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                    "data: [DONE]\n\n".into(),
+                ]),
+            }
+        }),
+    );
+
+    let mut cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        base_url,
+        "k",
+        "ds-test",
+        layout.clone(),
+    );
+    cfg.completion_check = CompletionCheck::Once;
+    let engine = ApiEngine::new(cfg);
+    let r = engine
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Build and verify",
+            session_id: None,
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("completion check resume");
+    assert_eq!(r.response, "VERIFIED_FINAL");
+    server.join().expect("server");
+    assert_eq!(recorded.lock().expect("rec").len(), 4);
+
+    // Case 2: Checkpoint HTTP call fails with 400 -> must preserve PROVISIONAL_SAFE cleanly!
+    let step2 = Arc::new(AtomicUsize::new(0));
+    let step2_bg = Arc::clone(&step2);
+    let (base_url2, _rec2, server2) = spawn_mock_http(
+        3,
+        Box::new(move |_path, _headers, _body| {
+            let n = step2_bg.fetch_add(1, Ordering::SeqCst);
+            match n {
+                0 => MockReply::Sse(vec![
+                    sse(json!({
+                        "model": "ds-test",
+                        "choices": [{"delta": {
+                            "role": "assistant",
+                            "tool_calls": [{"index": 0, "id": "e1", "type": "function",
+                                            "function": {"name": "bash", "arguments": r#"{"command":"echo work"}"#}}]
+                        }}]
+                    })),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
+                    "data: [DONE]\n\n".into(),
+                ]),
+                1 => MockReply::Sse(vec![
+                    sse(
+                        json!({"model": "ds-test", "choices": [{"delta": {"content": "PROVISIONAL_SAFE"}}]}),
+                    ),
+                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                    "data: [DONE]\n\n".into(),
+                ]),
+                _ => MockReply::Status(
+                    400,
+                    json!({"error": {"message": "synthetic checkpoint error"}}),
+                ),
+            }
+        }),
+    );
+    let mut cfg2 = ApiConfig::new(ApiProtocol::OpenAi, base_url2, "k", "ds-test", layout);
+    cfg2.completion_check = CompletionCheck::Once;
+    let engine2 = ApiEngine::new(cfg2);
+    let r2 = engine2
+        .run_turn(&TurnRequest {
+            system: Some("Sys"),
+            prompt: "Do work",
+            session_id: None,
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("checkpoint error must fall back to provisional answer");
+    assert_eq!(r2.response, "PROVISIONAL_SAFE");
+    server2.join().expect("server2");
     let _ = fs::remove_dir_all(&dir);
 }
 

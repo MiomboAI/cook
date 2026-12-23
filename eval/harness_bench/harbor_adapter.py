@@ -47,10 +47,14 @@ DEFAULT_MUSL_BIN = Path(
 )
 
 CONTAINER_SYSTEM_PROMPT = """\
-You are an autonomous coding and systems agent in a Linux container (cwd: {workdir}, user: {user}).
-- Be terse and direct: output NO text before or between tool calls; write minimal, concise code (no docstrings, boilerplate, or unrequested comments); keep reasoning crisp and finish in 1-2 sentences.
-- Minimal turns: inspect the layout once, read needed files in parallel/compound `bash` calls, write all new/changed files in one compound heredoc chained with tests/checks, and use targeted small patches (`python3`/`sed`) for fixes instead of rewriting whole files (pass explicit `timeout_secs` for slow builds/tests).
-- Verify end-to-end: treat requirements and tests as authoritative (never cheat or rationalize failures); verify the actual deliverable (service response, output file contents, test runtime) without redundant scratch probes."""
+Complete the user's task autonomously in the provided Linux container (cwd: {workdir}, user: {user}).
+You have bash and view_image. Use them as needed.
+Inspect relevant state before changing it; preserve evidence before irreversible actions.
+Satisfy the full request, including requirements not exercised by examples.
+Verify the result independently, testing meaningful edge cases and failure modes.
+If verification reveals gaps, correct them and verify again.
+Use your available budget where it improves correctness. Do not stop at partial success.
+Keep communication concise; report results and any genuine remaining limitations."""
 
 
 class CookHarborAgent(BaseAgent):
@@ -102,6 +106,12 @@ class CookHarborAgent(BaseAgent):
         )
         self.http_timeout_ms = int(self.overrides.pop("http_timeout_ms", 600_000))
         self.max_history_chars = int(self.overrides.pop("max_history_chars", 480_000))
+        raw_cc = self.overrides.pop("completion_check", None)
+        self.completion_check: str | None = (
+            str(raw_cc).strip().lower()
+            if raw_cc not in (None, "")
+            else None
+        )
         self._user = "root"
         self._workdir = "/app"
         self._t0 = 0.0
@@ -112,7 +122,7 @@ class CookHarborAgent(BaseAgent):
         return "cook"
 
     def version(self) -> str | None:
-        return "0.5.2"
+        return "0.6.0"
 
     def _resolved_model(self) -> str:
         if self.model_name:
@@ -230,6 +240,13 @@ class CookHarborAgent(BaseAgent):
         )
         if self.max_output_tokens is not None:
             run_env["COOK_MAX_TOKENS"] = str(self.max_output_tokens)
+        cc_mode = (
+            self.completion_check
+            or extra_env.get("COOK_COMPLETION_CHECK")
+            or os.environ.get("COOK_COMPLETION_CHECK")
+        )
+        if cc_mode:
+            run_env["COOK_COMPLETION_CHECK"] = str(cc_mode).strip().lower()
         if api_key and "OPENAI_API_KEY" not in run_env and "COOK_API_KEY" not in run_env:
             run_env["OPENAI_API_KEY"] = api_key
         cmd = f"{q_root}/cook turn {shlex.quote(self.protocol)} < {q_root}/task.md > {q_root}/result.json 2> {q_root}/stderr.log"

@@ -84,6 +84,37 @@ impl ApiProtocol {
     }
 }
 
+/// Optional one-shot self-verification checkpoint before accepting the first terminal reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompletionCheck {
+    /// Accept the model's first terminal reply immediately (default).
+    #[default]
+    Off,
+    /// Prompt the model once after side-effecting tool work to verify nothing was missed.
+    Once,
+}
+
+impl CompletionCheck {
+    /// Parse a CLI/env setting (`"off"`, `"once"`, `"0"`, `"1"`, `"false"`, `"true"`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" | "false" | "none" => Some(Self::Off),
+            "once" | "1" | "true" => Some(Self::Once),
+            _ => None,
+        }
+    }
+
+    /// Canonical identifier for config introspection and logs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Once => "once",
+        }
+    }
+}
+
 /// Static configuration for [`ApiEngine`].
 #[derive(Clone)]
 pub struct ApiConfig {
@@ -119,6 +150,8 @@ pub struct ApiConfig {
     /// Grace window for the final tool-disabled wrap-up summary when turn limits expire
     /// (`Duration::ZERO` disables wrap-up so headless benchmarks preserve full budget for work).
     pub wrap_up_grace: Duration,
+    /// Optional one-shot completion verification checkpoint before finalizing a tool-using turn.
+    pub completion_check: CompletionCheck,
     /// Instance layout (used for `state/sessions/` and the in-process `cook ctl` fast-path).
     pub layout: Layout,
 }
@@ -139,6 +172,7 @@ impl fmt::Debug for ApiConfig {
             .field("pre_action_timeout", &self.pre_action_timeout)
             .field("turn_timeout", &self.turn_timeout)
             .field("wrap_up_grace", &self.wrap_up_grace)
+            .field("completion_check", &self.completion_check)
             .field("root", &self.layout.root())
             .finish()
     }
@@ -172,6 +206,7 @@ impl ApiConfig {
             pre_action_timeout: None,
             turn_timeout: Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS),
             wrap_up_grace: Duration::from_secs(DEFAULT_WRAP_UP_GRACE_SECS),
+            completion_check: CompletionCheck::Off,
             layout,
         }
     }
@@ -496,6 +531,9 @@ impl ApiConfig {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(DEFAULT_WRAP_UP_GRACE_SECS);
         let wrap_up_grace = Duration::from_secs(wrap_up_grace_secs);
+        let completion_check = lookup(&["COOK_COMPLETION_CHECK"])
+            .and_then(|v| CompletionCheck::parse(&v))
+            .unwrap_or(CompletionCheck::Off);
 
         Ok(Self {
             protocol,
@@ -512,6 +550,7 @@ impl ApiConfig {
             pre_action_timeout,
             turn_timeout,
             wrap_up_grace,
+            completion_check,
             layout: layout.clone(),
         })
     }
@@ -707,6 +746,8 @@ impl Engine for ApiEngine {
         let max_history_override = turn_env_override(req.env, "COOK_MAX_HISTORY_CHARS")
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&v| v >= MIN_MAX_HISTORY_CHARS);
+        let completion_check_override =
+            turn_env_override(req.env, "COOK_COMPLETION_CHECK").and_then(CompletionCheck::parse);
         let has_override = model_override.is_some()
             || effort_override.is_some()
             || tier_override.is_some()
@@ -714,7 +755,8 @@ impl Engine for ApiEngine {
             || turn_timeout_override.is_some()
             || wrap_up_grace_override.is_some()
             || max_tokens_override.is_some()
-            || max_history_override.is_some();
+            || max_history_override.is_some()
+            || completion_check_override.is_some();
         let effective_cfg = if has_override {
             let mut cfg = self.cfg.clone();
             if let Some(m) = model_override {
@@ -751,6 +793,9 @@ impl Engine for ApiEngine {
             }
             if let Some(hist) = max_history_override {
                 cfg.max_history_chars = hist;
+            }
+            if let Some(cc) = completion_check_override {
+                cfg.completion_check = cc;
             }
             Some(cfg)
         } else {
@@ -861,6 +906,7 @@ impl Engine for ApiEngine {
             "max_tool_steps": self.cfg.max_tool_steps,
             "turn_timeout_secs": self.cfg.turn_timeout.as_secs(),
             "max_history_chars": self.cfg.max_history_chars,
+            "completion_check": self.cfg.completion_check.as_str(),
             "tools": ["bash", "view_image"],
         })
     }

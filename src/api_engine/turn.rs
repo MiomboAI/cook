@@ -15,8 +15,8 @@ use crate::api_engine::wire::{
     StepOutput, StopReason, StreamAbort, StreamWatchdogConfig, ToolMode,
 };
 use crate::api_engine::{
-    ApiConfig, ApiProtocol, ModelCaps, ModelCapsCache, DEFAULT_ANTHROPIC_MAX_TOKENS,
-    FALLBACK_ANTHROPIC_MAX_TOKENS, MIN_MAX_HISTORY_CHARS,
+    ApiConfig, ApiProtocol, CompletionCheck, ModelCaps, ModelCapsCache,
+    DEFAULT_ANTHROPIC_MAX_TOKENS, FALLBACK_ANTHROPIC_MAX_TOKENS, MIN_MAX_HISTORY_CHARS,
 };
 use crate::engine::{InterruptMask, StreamCallback, TurnInterrupt, TurnOutcome, TurnRequest};
 use crate::error::{Error, ErrorKind, Result};
@@ -40,11 +40,18 @@ const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 const MIN_POSIX_TIMEOUT: Duration = Duration::from_millis(1);
 const LOW_TIME_WARN_SECS: u64 = 45;
 const MIN_BUDGET_FOR_TIME_WARN_SECS: u64 = 120;
-const BUDGET_SIGNAL_MIN_STEPS: usize = 4;
-const BUDGET_SIGNAL_MIN_ELAPSED_SECS: u64 = 30;
+const BUDGET_SIGNAL_MIN_STEPS: usize = 6;
+const BUDGET_SIGNAL_MIN_ELAPSED_SECS: u64 = 60;
 const BUDGET_SIGNAL_MIN_CTX_PCT: usize = 70;
+const OUTPUT_ALLOWANCE_INITIAL_BYTES: usize = 32 * 1024;
 const OUTPUT_ALLOWANCE_CREDIT_BYTES: usize = 8 * 1024;
 const OUTPUT_ALLOWANCE_MAX_BYTES: usize = 64 * 1024;
+const COMPLETION_CHECK_MIN_REMAINING_SECS: u64 = 30;
+const COMPLETION_CHECK_PROMPT: &str = "\
+Before finishing, compare the actual result against the complete original request.
+What remains unverified, incomplete, or dependent on an assumption?
+If further work could materially improve correctness, do it now.
+Otherwise finalize concisely.";
 const CANCEL_WATCH_POLL: Duration = Duration::from_millis(25);
 const MAX_STEERS_PER_POLL: usize = 32;
 /// Time-to-live before auto-downgraded per-model API capabilities are re-checked so a transient
@@ -936,11 +943,14 @@ pub(super) fn run_unified_turn(
     let mut max_tokens_retries = 0usize;
     let mut overflow_retries = 0usize;
     let mut time_warned = false;
-    let mut output_allowance: usize = 0;
+    let mut output_allowance: usize = OUTPUT_ALLOWANCE_INITIAL_BYTES;
     let mut progress = TurnProgress::default();
     let mut completed_steps = 0usize;
     let mut reply_prefix = String::new();
     let mut side_effects_executed = false;
+    let mut completion_checked = false;
+    let mut provisional_answer: Option<String> = None;
+    let mut checkpoint_prompt_undo: Option<SteerUndo> = None;
     let mut applied_steers = 0usize;
     let mut unapplied_steers = 0usize;
     let mut steer_undo: Vec<SteerUndo> = Vec::new();
@@ -954,6 +964,10 @@ pub(super) fn run_unified_turn(
         gov.poll_all();
         if gov.is_cancelled() {
             rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
+            if let Some(op) = checkpoint_prompt_undo.take() {
+                let mut u = vec![op];
+                rollback_steer_edits(&mut state.session.messages, &mut u);
+            }
             rt.store.save_checkpoint(state.session_id, state.session);
             return Ok(UnifiedTurnOutput {
                 response: "(turn cancelled)".to_string(),
@@ -966,6 +980,8 @@ pub(super) fn run_unified_turn(
         let entry_steers = gov.take_steers();
         if !entry_steers.is_empty() {
             last_cutoff_note_undo = None;
+            provisional_answer = None;
+            checkpoint_prompt_undo = None;
             for s in entry_steers {
                 if let Some(op) =
                     append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s)
@@ -977,8 +993,24 @@ pub(super) fn run_unified_turn(
             rt.store.save_checkpoint(state.session_id, state.session);
         }
 
-        // 2) Check turn step & wall-clock budgets -> graceful wrap-up instead of fatal discard.
+        // 2) Check turn step & wall-clock budgets -> retain provisional answer if checkpointing,
+        //    otherwise run graceful wrap-up instead of fatal discard.
         if let Some(stop) = gov.check_budget(completed_steps) {
+            if let Some(prev) = provisional_answer.take() {
+                rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
+                if let Some(op) = checkpoint_prompt_undo.take() {
+                    let mut u = vec![op];
+                    rollback_steer_edits(&mut state.session.messages, &mut u);
+                }
+                rt.store.save_checkpoint(state.session_id, state.session);
+                return Ok(UnifiedTurnOutput {
+                    response: prev,
+                    served_model: state.served_model,
+                    stats: state.stats,
+                    outcome: TurnOutcome::Completed,
+                    applied_steers,
+                });
+            }
             let (reply, wrap_ok) = rt.graceful_wrap_up(&url, &mut state, stop, req, &gov);
             if gov.is_cancelled() {
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
@@ -1061,16 +1093,37 @@ pub(super) fn run_unified_turn(
                 applied_steers += unapplied_steers;
                 unapplied_steers = 0;
                 steer_undo.clear();
+                checkpoint_prompt_undo = None;
                 out
             }
             Err(err) if err.is_cancelled() && gov.is_cancelled() => {
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
+                if let Some(op) = checkpoint_prompt_undo.take() {
+                    let mut u = vec![op];
+                    rollback_steer_edits(&mut state.session.messages, &mut u);
+                }
                 rt.store.save_checkpoint(state.session_id, state.session);
                 return Ok(UnifiedTurnOutput {
                     response: "(turn cancelled)".to_string(),
                     served_model: state.served_model,
                     stats: state.stats,
                     outcome: TurnOutcome::Cancelled,
+                    applied_steers,
+                });
+            }
+            Err(_err) if provisional_answer.is_some() => {
+                let prev = provisional_answer.take().unwrap_or_default();
+                rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
+                if let Some(op) = checkpoint_prompt_undo.take() {
+                    let mut u = vec![op];
+                    rollback_steer_edits(&mut state.session.messages, &mut u);
+                }
+                rt.store.save_checkpoint(state.session_id, state.session);
+                return Ok(UnifiedTurnOutput {
+                    response: prev,
+                    served_model: state.served_model,
+                    stats: state.stats,
+                    outcome: TurnOutcome::Completed,
                     applied_steers,
                 });
             }
@@ -1267,6 +1320,7 @@ pub(super) fn run_unified_turn(
             if !gov.is_cancelled() {
                 let trailing_steers = gov.take_steers();
                 if !trailing_steers.is_empty() {
+                    provisional_answer = None;
                     for s in trailing_steers {
                         if let Some(op) =
                             append_steer_message(rt.cfg.protocol, &mut state.session.messages, &s)
@@ -1280,6 +1334,36 @@ pub(super) fn run_unified_turn(
                     continue;
                 }
             }
+            // Optional one-shot completion checkpoint: let the model review its own work once
+            // before making the terminal reply irrevocable, preserving the provisional answer
+            // if the review step fails or runs out of budget.
+            let rem_for_check = gov.deadline.saturating_duration_since(Instant::now());
+            let steps_left = rt.cfg.max_tool_steps.saturating_sub(completed_steps);
+            if rt.cfg.completion_check == CompletionCheck::Once
+                && !completion_checked
+                && side_effects_executed
+                && final_outcome == TurnOutcome::Completed
+                && !reply.trim().is_empty()
+                && !gov.is_cancelled()
+                && steps_left > 0
+                && rem_for_check >= Duration::from_secs(COMPLETION_CHECK_MIN_REMAINING_SECS)
+            {
+                completion_checked = true;
+                provisional_answer = Some(reply);
+                checkpoint_prompt_undo = append_steer_message(
+                    rt.cfg.protocol,
+                    &mut state.session.messages,
+                    COMPLETION_CHECK_PROMPT,
+                );
+                rt.store.save_checkpoint(state.session_id, state.session);
+                reply_prefix.clear();
+                continue;
+            }
+            if reply.trim().is_empty() {
+                if let Some(prev) = provisional_answer.take() {
+                    reply = prev;
+                }
+            }
             return Ok(UnifiedTurnOutput {
                 response: reply,
                 served_model: state.served_model,
@@ -1291,6 +1375,7 @@ pub(super) fn run_unified_turn(
         max_tokens_retries = 0;
         last_cutoff_note_undo = None;
         reply_prefix.clear();
+        provisional_answer = None;
 
         // Check for user cancel OR urgent live steer before spawning any side-effecting tools.
         // If an owner steer arrived while the model was thinking/streaming this tool call,
@@ -1366,14 +1451,11 @@ pub(super) fn run_unified_turn(
         let mut outputs =
             run_tools_with_cancel_watch(&step_out.tool_calls, req, &rt.cfg.layout, &tool_ctx, &gov);
 
-        // Carry-forward token-bucket output allowance (isolated single-factor mechanism):
-        // credit +8 KiB per successful text result up to 64 KiB and spool overflow to private 0600
-        // disk files on the live tail without ever mutating prior turns (100% KV-cache safe).
+        // Carry-forward token-bucket output allowance: start at 32 KiB so Turn-1 exploration
+        // sees full command output, then refill +8 KiB per successful text result up to 64 KiB
+        // and spool overflow to private 0600 disk files (100% KV-cache safe).
         for out in &mut outputs {
             if !out.is_error && out.image.is_none() && out.text.starts_with("exit_code: 0\n") {
-                output_allowance = output_allowance
-                    .saturating_add(OUTPUT_ALLOWANCE_CREDIT_BYTES)
-                    .min(OUTPUT_ALLOWANCE_MAX_BYTES);
                 let cap = output_allowance.max(OUTPUT_ALLOWANCE_CREDIT_BYTES);
                 if out.text.len() > cap {
                     if let Some(spooled) =
@@ -1382,7 +1464,10 @@ pub(super) fn run_unified_turn(
                         out.text = spooled;
                     }
                 }
-                output_allowance = output_allowance.saturating_sub(out.text.len());
+                output_allowance = output_allowance
+                    .saturating_sub(out.text.len())
+                    .saturating_add(OUTPUT_ALLOWANCE_CREDIT_BYTES)
+                    .min(OUTPUT_ALLOWANCE_MAX_BYTES);
             }
         }
 
@@ -1442,6 +1527,11 @@ pub(super) fn run_unified_turn(
             .sum();
         let cur_chars = existing_chars.saturating_add(new_out_chars);
         let ctx_pct = (cur_chars.saturating_mul(100)) / eff_budget.max(1);
+        let remaining_steps = rt.cfg.max_tool_steps.saturating_sub(completed_steps);
+        let rem_secs = gov
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs();
         if !cancelled_after_tools
             && (completed_steps >= BUDGET_SIGNAL_MIN_STEPS
                 || elapsed_secs >= BUDGET_SIGNAL_MIN_ELAPSED_SECS
@@ -1453,13 +1543,11 @@ pub(super) fn run_unified_turn(
                 }
                 if ctx_pct >= BUDGET_SIGNAL_MIN_CTX_PCT {
                     last_out.text.push_str(&format!(
-                        "[budget: step {completed_steps}/{} | elapsed {elapsed_secs}s/{}s | ctx {ctx_pct}%]",
-                        rt.cfg.max_tool_steps, gov.turn_budget_secs
+                        "[remaining: {rem_secs}s | {remaining_steps} tool rounds | ctx {ctx_pct}%]"
                     ));
                 } else {
                     last_out.text.push_str(&format!(
-                        "[budget: step {completed_steps}/{} | elapsed {elapsed_secs}s/{}s]",
-                        rt.cfg.max_tool_steps, gov.turn_budget_secs
+                        "[remaining: {rem_secs}s | {remaining_steps} tool rounds]"
                     ));
                 }
             }
@@ -1470,16 +1558,11 @@ pub(super) fn run_unified_turn(
             note_parts
                 .push("[harness] previous assistant response was cut off at max_tokens".into());
         }
-        let remaining_steps = rt.cfg.max_tool_steps.saturating_sub(completed_steps);
         if !cancelled_after_tools && remaining_steps > 0 && remaining_steps <= 2 {
             note_parts.push(format!(
                 "[harness] {remaining_steps} tool step(s) left before wrap-up"
             ));
         }
-        let rem_secs = gov
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_secs();
         let low_time_warn_secs = (gov.turn_budget_secs / 6).max(LOW_TIME_WARN_SECS);
         if !cancelled_after_tools
             && !time_warned

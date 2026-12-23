@@ -3595,6 +3595,34 @@ class TestWave3Hardening(unittest.TestCase):
             ))
             self.assertEqual(res_exact_phrase["match_mode"], "fts5")
             self.assertEqual([m["seq"] for m in res_exact_phrase["matches"]], [8])
+
+            # Neighborhood diversity + `--direction` filter: a dense 6-turn thread must not crowd out
+            # a distinct session when `--limit 3` is requested.
+            with (mem_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+                for off in range(6):
+                    fh.write(json.dumps({
+                        "seq": 100 + off, "ts_ms": 1700000100000 + off * 1000,
+                        "iso_utc": f"2026-01-05T00:00:0{off}Z", "addr": "cli:dense",
+                        "direction": "out", "kind": "reply", "sender": "bot",
+                        "text": f"lantern lantern lantern verbose reply {off}",
+                    }) + "\n")
+                fh.write(json.dumps({
+                    "seq": 205, "ts_ms": 1700000205000, "iso_utc": "2026-01-06T00:00:00Z",
+                    "addr": "cli:dense", "direction": "in", "kind": "message",
+                    "sender": "u", "text": "I packed one brass lantern for the cabin",
+                }) + "\n")
+
+            res_div = json.loads(subprocess.check_output(
+                [ctl, "search", "lantern", "--limit", "3"],
+                env=env, text=True,
+            ))
+            self.assertIn(205, [m["seq"] for m in res_div["matches"]], f"dense bucket crowded out seq 205: {res_div}")
+
+            res_in = json.loads(subprocess.check_output(
+                [ctl, "search", "lantern", "--direction", "in", "--limit", "5"],
+                env=env, text=True,
+            ))
+            self.assertEqual([m["seq"] for m in res_in["matches"]], [205])
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

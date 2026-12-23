@@ -713,6 +713,7 @@ def _run_fts(
     fts_expr: str,
     *,
     addr: str | None,
+    direction: str | None,
     sender: str | None,
     trust: str | None,
     since: str | None,
@@ -722,7 +723,7 @@ def _run_fts(
 ) -> list[dict[str, Any]]:
     sql = (
         "SELECT e.seq, e.iso_utc, e.addr, e.direction, e.kind, e.sender, e.trust, "
-        "snippet(events_fts, 0, '[', ']', '...', 24) AS snippet, "
+        "snippet(events_fts, 0, '[', ']', '...', 48) AS snippet, "
         "bm25(events_fts) AS rank "
         "FROM events_fts JOIN events e ON e.seq = events_fts.rowid "
         "WHERE events_fts MATCH ?"
@@ -734,6 +735,9 @@ def _run_fts(
     if addr:
         sql += " AND e.addr = ?"
         params.append(addr)
+    if direction:
+        sql += " AND lower(COALESCE(e.direction, '')) = lower(?)"
+        params.append(direction)
     if sender:
         sql += " AND lower(e.sender) = lower(?)"
         params.append(sender)
@@ -751,6 +755,36 @@ def _run_fts(
     return [dict(r) for r in con.execute(sql, params).fetchall()]
 
 
+def _diversify_hits(
+    candidates: list[dict[str, Any]],
+    limit: int,
+    *,
+    bucket_span: int = 10,
+    max_per_bucket: int = 2,
+) -> list[dict[str, Any]]:
+    """Prevent a single dense conversation from crowding out distinct sessions in top-N hits."""
+    if len(candidates) <= limit:
+        return candidates[:limit]
+    chosen: list[dict[str, Any]] = []
+    overflow: list[dict[str, Any]] = []
+    bucket_counts: dict[tuple[str, int], int] = {}
+    for row in candidates:
+        key = (str(row.get("addr", "")), int(row["seq"]) // bucket_span)
+        cnt = bucket_counts.get(key, 0)
+        if cnt < max_per_bucket:
+            chosen.append(row)
+            bucket_counts[key] = cnt + 1
+            if len(chosen) >= limit:
+                return chosen
+        else:
+            overflow.append(row)
+    for row in overflow:
+        if len(chosen) >= limit:
+            break
+        chosen.append(row)
+    return chosen
+
+
 def _escape_like(token: str) -> str:
     return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -760,6 +794,7 @@ def _run_substring(
     tokens: list[str],
     *,
     addr: str | None,
+    direction: str | None,
     sender: str | None,
     trust: str | None,
     since: str | None,
@@ -772,7 +807,7 @@ def _run_substring(
     conds = ["lower(text) LIKE ? ESCAPE '\\'" for _ in tokens]
     params: list[object] = [f"%{_escape_like(t.lower())}%" for t in tokens]
     sql = (
-        "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 240) AS snippet "
+        "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 320) AS snippet "
         "FROM events WHERE (" + " OR ".join(conds) + ")"
     )
     if exclude_seq is not None:
@@ -781,6 +816,9 @@ def _run_substring(
     if addr:
         sql += " AND addr = ?"
         params.append(addr)
+    if direction:
+        sql += " AND lower(COALESCE(direction, '')) = lower(?)"
+        params.append(direction)
     if sender:
         sql += " AND lower(sender) = lower(?)"
         params.append(sender)
@@ -799,7 +837,7 @@ def _run_substring(
 
 
 def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
-    addr = sender = trust = since = until = None
+    addr = direction = sender = trust = since = until = None
     limit = 20
     context = 0
     include_active = False
@@ -808,6 +846,9 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
     while i < len(args):
         if args[i] == "--addr" and i + 1 < len(args):
             addr = args[i + 1]
+            i += 2
+        elif args[i] == "--direction" and i + 1 < len(args):
+            direction = args[i + 1]
             i += 2
         elif args[i] == "--sender" and i + 1 < len(args):
             sender = args[i + 1]
@@ -836,7 +877,7 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
     query = " ".join(terms).strip()
     if not query:
         raise ValueError(
-            "usage: cook ctl memory search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K] [--include-active]"
+            "usage: cook ctl memory search <query> [--addr A] [--direction in|out] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K] [--include-active]"
         )
 
     con = open_readonly(db_path)
@@ -854,24 +895,27 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             if latest_in is not None:
                 cur_in_seq = int(latest_in[0])
 
+        cand_limit = min(max(limit * 4, 40), 200)
         filters = {
             "addr": addr,
+            "direction": direction,
             "sender": sender,
             "trust": trust,
             "since": since,
             "until": until,
-            "limit": limit,
+            "limit": cand_limit,
             "exclude_seq": cur_in_seq,
         }
 
         match_mode = "fts5"
         try:
-            rows = _run_fts(con, query, **filters)
+            raw_rows = _run_fts(con, query, **filters)
         except sqlite3.OperationalError:
             # Stage 2: quote each whitespace token so punctuated queries (`ORBIT-7741 Alex`) work.
             match_mode = "fts5_quoted"
             q_tokens = [_quote_fts_token(t) for t in query.split() if t]
-            rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
+            raw_rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
+        rows = _diversify_hits(raw_rows, limit)
 
         # Stage 3: multi-word natural-language BM25 OR fallback & multi-session backfill.
         # - If strict AND returned 0 hits, fall back directly to BM25 OR (`match_mode = "bm25_or"`).
@@ -883,7 +927,7 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         if not rows and len(content_tokens) >= 2:
             or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
             try:
-                or_rows = _run_fts(con, or_expr, **filters)
+                or_rows = _diversify_hits(_run_fts(con, or_expr, **filters), limit)
                 if or_rows:
                     rows = or_rows
                     match_mode = "bm25_or"
@@ -892,18 +936,13 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         elif rows and len(rows) < min(limit, 6) and len(content_tokens) >= 2 and not has_explicit_fts_ops:
             or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
             try:
-                or_rows = _run_fts(con, or_expr, **filters)
+                or_cands = _run_fts(con, or_expr, **filters)
                 seen_seqs = {int(r["seq"]) for r in rows}
-                added = 0
-                for cand in or_rows:
-                    if len(rows) >= limit:
-                        break
-                    cseq = int(cand["seq"])
-                    if cseq not in seen_seqs:
-                        seen_seqs.add(cseq)
-                        rows.append(cand)
-                        added += 1
-                if added > 0:
+                # Preserve exact AND hits at the top, then diversify across remaining neighborhoods.
+                combined = list(rows) + [c for c in or_cands if int(c["seq"]) not in seen_seqs]
+                merged = _diversify_hits(combined, limit)
+                if len(merged) > len(rows):
+                    rows = merged
                     match_mode = f"{match_mode}+bm25_or"
             except sqlite3.OperationalError:
                 pass
@@ -911,7 +950,7 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         # Stage 4: substring fallback for partial codes/IDs not split by FTS tokenization.
         if not rows:
             sub_tokens = content_tokens or [t for t in query.split() if len(t) >= 2]
-            sub_rows = _run_substring(con, sub_tokens[:6], **filters)
+            sub_rows = _run_substring(con, sub_tokens[:6], **{**filters, "limit": limit})
             if sub_rows:
                 rows = sub_rows
                 match_mode = "substring"
@@ -1119,7 +1158,7 @@ def cmd_describe(root: Path, db_path: Path) -> dict[str, Any]:
 
 USAGE_TEXT = (
     "Usage: cook ctl memory <search|read|sessions|sql|describe|rebuild> [args...]\n"
-    "  search <query> [--addr A] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K] [--include-active]\n"
+    "  search <query> [--addr A] [--direction in|out] [--sender S] [--trust T] [--since ISO] [--until ISO] [--limit N] [--context K] [--include-active]\n"
     "  read [--from S --to E | <seq> [to] | --around S [--window W] | --tail N] [--addr A]\n"
     "  sessions [--limit N] [--since ISO]\n"
     '  sql "<read-only SELECT query>"\n'

@@ -3559,6 +3559,42 @@ class TestWave3Hardening(unittest.TestCase):
             help_out = subprocess.check_output([ctl, "search", "--help"], env=env, text=True)
             self.assertIn("Usage: cook ctl memory", help_out)
             self.assertIn("--trust", help_out)
+
+            # Sparse multi-word AND backfill (`fts5+bm25_or`) finds cross-session events
+            # sharing partial terms without overriding explicit FTS5 boolean queries.
+            with (mem_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "seq": 8, "ts_ms": 1700000008000, "iso_utc": "2026-01-02T00:00:01Z",
+                    "addr": "cli:s1", "direction": "in", "kind": "message",
+                    "sender": "u", "text": "Bought espresso grinder and ceramic mug at market",
+                }) + "\n")
+                fh.write(json.dumps({
+                    "seq": 9, "ts_ms": 1700000009000, "iso_utc": "2026-01-03T00:00:01Z",
+                    "addr": "cli:s2", "direction": "in", "kind": "message",
+                    "sender": "u", "text": "Returned cracked ceramic pitcher to downtown shop",
+                }) + "\n")
+                fh.write(json.dumps({
+                    "seq": 10, "ts_ms": 1700000010000, "iso_utc": "2026-01-04T00:00:01Z",
+                    "addr": "cli:s3", "direction": "in", "kind": "message",
+                    "sender": "u", "text": "Picked up spare espresso filter basket",
+                }) + "\n")
+
+            res_backfill = json.loads(subprocess.check_output(
+                [ctl, "search", "espresso ceramic", "--limit", "10"],
+                env=env, text=True,
+            ))
+            self.assertEqual(res_backfill["match_mode"], "fts5+bm25_or")
+            seqs = [m["seq"] for m in res_backfill["matches"]]
+            self.assertEqual(seqs[0], 8, "exact AND match must remain ranked first")
+            self.assertEqual(set(seqs), {8, 9, 10}, f"expected BM25 OR backfill across sessions: {seqs}")
+
+            # Explicit FTS5 operators (`"..."`, `*`, `NOT`, `OR`) must NOT trigger OR backfill.
+            res_exact_phrase = json.loads(subprocess.check_output(
+                [ctl, "search", '"espresso grinder"', "--limit", "10"],
+                env=env, text=True,
+            ))
+            self.assertEqual(res_exact_phrase["match_mode"], "fts5")
+            self.assertEqual([m["seq"] for m in res_exact_phrase["matches"]], [8])
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

@@ -873,9 +873,13 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             q_tokens = [_quote_fts_token(t) for t in query.split() if t]
             rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
 
-        # Stage 3: if strict AND returned 0 historical hits on a multi-word natural-language query,
-        # retry with BM25-ranked OR over non-stop-word tokens!
+        # Stage 3: multi-word natural-language BM25 OR fallback & multi-session backfill.
+        # - If strict AND returned 0 hits, fall back directly to BM25 OR (`match_mode = "bm25_or"`).
+        # - If strict AND returned sparse hits (< min(limit, 6)) and the query has no explicit FTS
+        #   boolean operators, append deduplicated BM25-ranked OR hits after the exact AND hits so
+        #   multi-session facts spanning different phrasing aren't hidden behind 1 exact match.
         content_tokens = [t for t in _TOKEN_RE.findall(query) if t.lower() not in _STOP_WORDS]
+        has_explicit_fts_ops = any(op in query for op in ('"', "*", " OR ", " NOT ", " NEAR"))
         if not rows and len(content_tokens) >= 2:
             or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
             try:
@@ -883,6 +887,24 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
                 if or_rows:
                     rows = or_rows
                     match_mode = "bm25_or"
+            except sqlite3.OperationalError:
+                pass
+        elif rows and len(rows) < min(limit, 6) and len(content_tokens) >= 2 and not has_explicit_fts_ops:
+            or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
+            try:
+                or_rows = _run_fts(con, or_expr, **filters)
+                seen_seqs = {int(r["seq"]) for r in rows}
+                added = 0
+                for cand in or_rows:
+                    if len(rows) >= limit:
+                        break
+                    cseq = int(cand["seq"])
+                    if cseq not in seen_seqs:
+                        seen_seqs.add(cseq)
+                        rows.append(cand)
+                        added += 1
+                if added > 0:
+                    match_mode = f"{match_mode}+bm25_or"
             except sqlite3.OperationalError:
                 pass
 
@@ -902,7 +924,7 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         degraded = source_status != "ok" or seq_collisions > 0
 
         if context > 0 and rows:
-            for row in rows[:10]:
+            for row in rows[:12]:
                 seq = int(row["seq"])
                 excl_clause = " AND seq != ?" if cur_in_seq is not None else ""
                 b_params: list[object] = [row["addr"], seq]
@@ -915,14 +937,14 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
                 before_rows = list(
                     reversed(
                         con.execute(
-                            "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
+                            "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 1200) AS text "
                             f"FROM events WHERE addr = ? AND seq < ?{excl_clause} ORDER BY seq DESC LIMIT ?",
                             b_params,
                         ).fetchall()
                     )
                 )
                 after_rows = con.execute(
-                    "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
+                    "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 1200) AS text "
                     f"FROM events WHERE addr = ? AND seq >= ?{excl_clause} ORDER BY seq ASC LIMIT ?",
                     a_params,
                 ).fetchall()

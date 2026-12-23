@@ -723,7 +723,7 @@ def _run_fts(
 ) -> list[dict[str, Any]]:
     sql = (
         "SELECT e.seq, e.iso_utc, e.addr, e.direction, e.kind, e.sender, e.trust, "
-        "snippet(events_fts, 0, '[', ']', '...', 48) AS snippet, "
+        "snippet(events_fts, 0, '[', ']', '...', 24) AS snippet, "
         "bm25(events_fts) AS rank "
         "FROM events_fts JOIN events e ON e.seq = events_fts.rowid "
         "WHERE events_fts MATCH ?"
@@ -755,36 +755,6 @@ def _run_fts(
     return [dict(r) for r in con.execute(sql, params).fetchall()]
 
 
-def _diversify_hits(
-    candidates: list[dict[str, Any]],
-    limit: int,
-    *,
-    bucket_span: int = 10,
-    max_per_bucket: int = 2,
-) -> list[dict[str, Any]]:
-    """Prevent a single dense conversation from crowding out distinct sessions in top-N hits."""
-    if len(candidates) <= limit:
-        return candidates[:limit]
-    chosen: list[dict[str, Any]] = []
-    overflow: list[dict[str, Any]] = []
-    bucket_counts: dict[tuple[str, int], int] = {}
-    for row in candidates:
-        key = (str(row.get("addr", "")), int(row["seq"]) // bucket_span)
-        cnt = bucket_counts.get(key, 0)
-        if cnt < max_per_bucket:
-            chosen.append(row)
-            bucket_counts[key] = cnt + 1
-            if len(chosen) >= limit:
-                return chosen
-        else:
-            overflow.append(row)
-    for row in overflow:
-        if len(chosen) >= limit:
-            break
-        chosen.append(row)
-    return chosen
-
-
 def _escape_like(token: str) -> str:
     return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -807,7 +777,7 @@ def _run_substring(
     conds = ["lower(text) LIKE ? ESCAPE '\\'" for _ in tokens]
     params: list[object] = [f"%{_escape_like(t.lower())}%" for t in tokens]
     sql = (
-        "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 320) AS snippet "
+        "SELECT seq, iso_utc, addr, direction, kind, sender, trust, substr(text, 1, 240) AS snippet "
         "FROM events WHERE (" + " OR ".join(conds) + ")"
     )
     if exclude_seq is not None:
@@ -895,7 +865,6 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             if latest_in is not None:
                 cur_in_seq = int(latest_in[0])
 
-        cand_limit = min(max(limit * 4, 40), 200)
         filters = {
             "addr": addr,
             "direction": direction,
@@ -903,54 +872,36 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             "trust": trust,
             "since": since,
             "until": until,
-            "limit": cand_limit,
+            "limit": limit,
             "exclude_seq": cur_in_seq,
         }
 
         match_mode = "fts5"
         try:
-            raw_rows = _run_fts(con, query, **filters)
+            rows = _run_fts(con, query, **filters)
         except sqlite3.OperationalError:
             # Stage 2: quote each whitespace token so punctuated queries (`ORBIT-7741 Alex`) work.
             match_mode = "fts5_quoted"
             q_tokens = [_quote_fts_token(t) for t in query.split() if t]
-            raw_rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
-        rows = _diversify_hits(raw_rows, limit)
+            rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
 
-        # Stage 3: multi-word natural-language BM25 OR fallback & multi-session backfill.
-        # - If strict AND returned 0 hits, fall back directly to BM25 OR (`match_mode = "bm25_or"`).
-        # - If strict AND returned sparse hits (< min(limit, 6)) and the query has no explicit FTS
-        #   boolean operators, append deduplicated BM25-ranked OR hits after the exact AND hits so
-        #   multi-session facts spanning different phrasing aren't hidden behind 1 exact match.
+        # Stage 3: if strict AND returned 0 historical hits on a multi-word natural-language query,
+        # retry with BM25-ranked OR over non-stop-word tokens.
         content_tokens = [t for t in _TOKEN_RE.findall(query) if t.lower() not in _STOP_WORDS]
-        has_explicit_fts_ops = any(op in query for op in ('"', "*", " OR ", " NOT ", " NEAR"))
         if not rows and len(content_tokens) >= 2:
             or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
             try:
-                or_rows = _diversify_hits(_run_fts(con, or_expr, **filters), limit)
+                or_rows = _run_fts(con, or_expr, **filters)
                 if or_rows:
                     rows = or_rows
                     match_mode = "bm25_or"
-            except sqlite3.OperationalError:
-                pass
-        elif rows and len(rows) < min(limit, 6) and len(content_tokens) >= 2 and not has_explicit_fts_ops:
-            or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
-            try:
-                or_cands = _run_fts(con, or_expr, **filters)
-                seen_seqs = {int(r["seq"]) for r in rows}
-                # Preserve exact AND hits at the top, then diversify across remaining neighborhoods.
-                combined = list(rows) + [c for c in or_cands if int(c["seq"]) not in seen_seqs]
-                merged = _diversify_hits(combined, limit)
-                if len(merged) > len(rows):
-                    rows = merged
-                    match_mode = f"{match_mode}+bm25_or"
             except sqlite3.OperationalError:
                 pass
 
         # Stage 4: substring fallback for partial codes/IDs not split by FTS tokenization.
         if not rows:
             sub_tokens = content_tokens or [t for t in query.split() if len(t) >= 2]
-            sub_rows = _run_substring(con, sub_tokens[:6], **{**filters, "limit": limit})
+            sub_rows = _run_substring(con, sub_tokens[:6], **filters)
             if sub_rows:
                 rows = sub_rows
                 match_mode = "substring"
@@ -963,7 +914,7 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
         degraded = source_status != "ok" or seq_collisions > 0
 
         if context > 0 and rows:
-            for row in rows[:12]:
+            for row in rows[:10]:
                 seq = int(row["seq"])
                 excl_clause = " AND seq != ?" if cur_in_seq is not None else ""
                 b_params: list[object] = [row["addr"], seq]
@@ -976,14 +927,14 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
                 before_rows = list(
                     reversed(
                         con.execute(
-                            "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 1200) AS text "
+                            "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
                             f"FROM events WHERE addr = ? AND seq < ?{excl_clause} ORDER BY seq DESC LIMIT ?",
                             b_params,
                         ).fetchall()
                     )
                 )
                 after_rows = con.execute(
-                    "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 1200) AS text "
+                    "SELECT seq, iso_utc, direction, sender, trust, substr(text, 1, 500) AS text "
                     f"FROM events WHERE addr = ? AND seq >= ?{excl_clause} ORDER BY seq ASC LIMIT ?",
                     a_params,
                 ).fetchall()

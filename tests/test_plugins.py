@@ -3559,70 +3559,26 @@ class TestWave3Hardening(unittest.TestCase):
             help_out = subprocess.check_output([ctl, "search", "--help"], env=env, text=True)
             self.assertIn("Usage: cook ctl memory", help_out)
             self.assertIn("--trust", help_out)
+            self.assertIn("--direction", help_out)
 
-            # Sparse multi-word AND backfill (`fts5+bm25_or`) finds cross-session events
-            # sharing partial terms without overriding explicit FTS5 boolean queries.
+            # `--direction in|out` cleanly filters inbound vs outbound events.
             with (mem_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({
-                    "seq": 8, "ts_ms": 1700000008000, "iso_utc": "2026-01-02T00:00:01Z",
-                    "addr": "cli:s1", "direction": "in", "kind": "message",
-                    "sender": "u", "text": "Bought espresso grinder and ceramic mug at market",
+                    "seq": 100, "ts_ms": 1700000100000, "iso_utc": "2026-01-05T00:00:00Z",
+                    "addr": "cli:dir", "direction": "out", "kind": "reply",
+                    "sender": "bot", "text": "brass lantern checklist reply",
                 }) + "\n")
                 fh.write(json.dumps({
-                    "seq": 9, "ts_ms": 1700000009000, "iso_utc": "2026-01-03T00:00:01Z",
-                    "addr": "cli:s2", "direction": "in", "kind": "message",
-                    "sender": "u", "text": "Returned cracked ceramic pitcher to downtown shop",
-                }) + "\n")
-                fh.write(json.dumps({
-                    "seq": 10, "ts_ms": 1700000010000, "iso_utc": "2026-01-04T00:00:01Z",
-                    "addr": "cli:s3", "direction": "in", "kind": "message",
-                    "sender": "u", "text": "Picked up spare espresso filter basket",
-                }) + "\n")
-
-            res_backfill = json.loads(subprocess.check_output(
-                [ctl, "search", "espresso ceramic", "--limit", "10"],
-                env=env, text=True,
-            ))
-            self.assertEqual(res_backfill["match_mode"], "fts5+bm25_or")
-            seqs = [m["seq"] for m in res_backfill["matches"]]
-            self.assertEqual(seqs[0], 8, "exact AND match must remain ranked first")
-            self.assertEqual(set(seqs), {8, 9, 10}, f"expected BM25 OR backfill across sessions: {seqs}")
-
-            # Explicit FTS5 operators (`"..."`, `*`, `NOT`, `OR`) must NOT trigger OR backfill.
-            res_exact_phrase = json.loads(subprocess.check_output(
-                [ctl, "search", '"espresso grinder"', "--limit", "10"],
-                env=env, text=True,
-            ))
-            self.assertEqual(res_exact_phrase["match_mode"], "fts5")
-            self.assertEqual([m["seq"] for m in res_exact_phrase["matches"]], [8])
-
-            # Neighborhood diversity + `--direction` filter: a dense 6-turn thread must not crowd out
-            # a distinct session when `--limit 3` is requested.
-            with (mem_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
-                for off in range(6):
-                    fh.write(json.dumps({
-                        "seq": 100 + off, "ts_ms": 1700000100000 + off * 1000,
-                        "iso_utc": f"2026-01-05T00:00:0{off}Z", "addr": "cli:dense",
-                        "direction": "out", "kind": "reply", "sender": "bot",
-                        "text": f"lantern lantern lantern verbose reply {off}",
-                    }) + "\n")
-                fh.write(json.dumps({
-                    "seq": 205, "ts_ms": 1700000205000, "iso_utc": "2026-01-06T00:00:00Z",
-                    "addr": "cli:dense", "direction": "in", "kind": "message",
+                    "seq": 101, "ts_ms": 1700000101000, "iso_utc": "2026-01-06T00:00:00Z",
+                    "addr": "cli:dir", "direction": "in", "kind": "message",
                     "sender": "u", "text": "I packed one brass lantern for the cabin",
                 }) + "\n")
-
-            res_div = json.loads(subprocess.check_output(
-                [ctl, "search", "lantern", "--limit", "3"],
-                env=env, text=True,
-            ))
-            self.assertIn(205, [m["seq"] for m in res_div["matches"]], f"dense bucket crowded out seq 205: {res_div}")
 
             res_in = json.loads(subprocess.check_output(
                 [ctl, "search", "lantern", "--direction", "in", "--limit", "5"],
                 env=env, text=True,
             ))
-            self.assertEqual([m["seq"] for m in res_in["matches"]], [205])
+            self.assertEqual([m["seq"] for m in res_in["matches"]], [101])
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

@@ -7,11 +7,11 @@
 
 <p align="center">
   <strong>A minimal Rust harness for AI agents that can modify their own code.</strong><br>
-  Two tools &middot; No specialized memory system &middot; 3.15 MiB static binary &middot; 1.63 ms cold boot &middot; 21.8 ms 5-step loop
+  Two tools &middot; No specialized memory system &middot; 3.2 MiB static binary &middot; 1.63 ms cold boot &middot; 21.8 ms 5-step loop
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Install v0.6.0</strong></a> &nbsp;·&nbsp;
+  <a href="#install"><strong>Install v0.6.1</strong></a> &nbsp;·&nbsp;
   <a href="docs/benchmarks.md"><strong>Benchmarks</strong></a> &nbsp;·&nbsp;
   <a href="paper/cook_paper.pdf"><strong>Paper v6 (PDF)</strong></a> &nbsp;·&nbsp;
   <a href="https://miombo.com/benchmarks/apex-12/"><strong>Miombo Apex-12</strong></a> &nbsp;·&nbsp;
@@ -33,21 +33,21 @@ Cook follows [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterL
 
 ## Results at a Glance
 
-Across three flagship benchmarks—**Terminal-Bench 2.0** (full `89`-task official GPT-6.3 Astra showdown plus `768` uniform 8-model × 6-harness trials), **Long-Horizon Memory** (LongMemEval-S 6-harness showdown, Full 500 vs Full Context/RAG, and BEAM up to `10M` tokens), and **Miombo Apex-12** (uncontaminated offline frontier stress test)—Cook finishes **#1** while using **3.84 MiB RAM** and **21.8 ms** per 5-step loop.
+Across three flagship benchmarks—**Terminal-Bench 2.0** (full `89`-task official GPT-6.3 Astra showdown plus `864` uniform 9-model × 6-harness trials), **Long-Horizon Memory** (LongMemEval-S 6-harness showdown, Full 500 vs Full Context/RAG, and BEAM up to `10M` tokens), and **Miombo Apex-12** (uncontaminated offline frontier stress test)—Cook finishes **#1** while using **3.84 MiB RAM** and **21.8 ms** per 5-step loop.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="charts/cook-flagship-3suite-dark.svg">
-    <img src="charts/cook-flagship-3suite-light.svg" width="840" alt="Cook Flagship Three-Suite Benchmark Summary: Terminal-Bench 2.0 (#1 across 8 models x 6 harnesses), LongMemEval-S (90.2% Full 500 beating Full Context at 8.3x lower spend & $0 ingest), and Miombo Apex-12 frontier stress test.">
+    <img src="charts/cook-flagship-3suite-light.svg" width="840" alt="Cook Flagship Three-Suite Benchmark Summary: Terminal-Bench 2.0 (#1 across 9 models x 6 harnesses, 88.9% vs #2 Hermes 79.2%), LongMemEval-S (90.2% Full 500 beating Full Context at 8.4x lower spend & $0 ingest), and Miombo Apex-12 frontier stress test.">
   </picture>
 </p>
 
 | Flagship Suite | Headline Result | Deep Dive |
 | :--- | :--- | :--- |
-| **01 · Terminal-Bench 2.0** | **#1 across 8 models × 6 harnesses (`112/128 = 87.5%`, `+9.4 pp` over #2 Hermes, `16/16` on DeepSeek V4.1, `768` trials)** · **73/89 (82.0%, 0 SSL)** vs FreeHand `61/89` (`+13.5 pp`, `−38%` input) on full GPT-6.3 Astra | [Benchmarks →](docs/benchmarks.md) · [2D/3D Explorer →](https://miombo.com/cook/#harness-compare) |
+| **01 · Terminal-Bench 2.0** | **#1 across 9 models × 6 harnesses (`128/144 = 88.9%`, `+9.7 pp` over #2 Hermes `79.2%`, `864` trials — Solo `#1` on GPT-6.3 Astra `13/16` `+12.5 pp`, DeepSeek V4.1 `16/16`, Kimi K3.2 Flash `15/16`, Kimi K3.1 Pro `15/16`, Mistral Large 4 `14/16`, GLM 5.4 `14/16`, `#1` on Opus 5.6 `15/16`)** · **73/89 (82.0%, 0 SSL)** vs FreeHand `61/89` (`+13.5 pp`, `−38%` input) on full GPT-6.3 Astra | [Benchmarks →](docs/benchmarks.md) · [2D/3D Explorer →](https://miombo.com/cook/#harness-compare) |
 | **02 · Long-Horizon Memory** | **Full 500 `90.2%` (`451/500`)** beating Full Context (`88.4%`) at **8.4× lower spend** · **BEAM `10M` 6-Harness `#1` (`66.1%` / `76%` pass**, beating every peer `1.4×`–`7.0×` faster) · **LongMemEval-S 6-Harness `#1` (`91.0%`, `3.4s` med — `17.6×` faster than Hermes)** · `$0` ingest | [Memory →](docs/memory.md) |
-| **03 · Miombo Apex-12** | **Uncontaminated offline zero-judge frontier benchmark** (`144` 6-harness trials across DeepSeek V4.1 + GPT-6 Luna): **Cook `#1` at `66.7%` (`16/24`, `0` timeouts)** vs FreeHand `16/24` (`3` TO), OpenClaw/OpenCode `13/24`, Pi/Hermes `12/24` · `GPT-6.3 Astra 9/12` (`8/8` systems, `1/4` judgment) | [Miombo Apex-12 →](https://miombo.com/benchmarks/apex-12/) |
-| **Footprint & Speed (`ubuntu:22.04`)** | **3.15 MiB** static musl binary · **1.63 ms** cold boot · **21.8 ms** 5-step loop (`6.5×` < FreeHand, `447×` < Hermes) · **3.84 MiB** RAM (`381×` < OpenClaw) | [Performance →](docs/performance.md) |
+| **03 · Miombo Apex-12** | **Uncontaminated offline zero-judge frontier benchmark** (`144` 6-harness trials across DeepSeek V4.1 + GPT-6 Luna): **Cook `#1` at `66.7%` (`16/24`, `0` timeouts)** vs FreeHand `16/24` (`3` TO), OpenClaw/OpenCode `13/24`, Pi/Hermes `12/24` · `GPT-6.3 Astra 9/12` (`8/8` systems) & `Claude Opus 5.6 9/12` (`75.0%`, `0` TO) | [Miombo Apex-12 →](https://miombo.com/benchmarks/apex-12/) |
+| **Footprint & Speed (`ubuntu:22.04`)** | **3.2 MiB** static musl binary · **1.63 ms** cold boot · **21.8 ms** 5-step loop (`6.5×` < FreeHand, `447×` < Hermes) · **3.84 MiB** RAM (`381×` < OpenClaw) | [Performance →](docs/performance.md) |
 
 ## Install
 

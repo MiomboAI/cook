@@ -101,9 +101,9 @@ class CookHarborAgent(BaseAgent):
                 else None
             )
         else:
-            # Match Anthropic / FreeHand / Pi / OpenCode 32K per-step output cap so reasoning
-            # models cannot burn an entire turn deadline inside one 65K-token unrecovered call.
-            self.max_output_tokens = 32_768
+            # Leave output tokens uncapped by default (Bitter Lesson): artificial 32K caps
+            # truncated reasoning CoT on DeepSeek V4.1 and GPT-6 Luna in A/B Apex-12 tests.
+            self.max_output_tokens = None
         raw_timeout = self.overrides.pop("turn_timeout_s", None)
         self.turn_timeout_s: int | None = (
             int(raw_timeout)

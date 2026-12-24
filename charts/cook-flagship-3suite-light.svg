@@ -1,15 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 356" width="900" height="356" role="img" aria-label="Cook Flagship 3-Suite Benchmark Results">
 <rect width="900" height="356" rx="8" fill="#FAF8F4"/>
 <text x="20" y="29" font-family="Georgia, 'Times New Roman', serif" font-size="18" font-weight="600" fill="#193536">Cook — Flagship Three-Suite Benchmark Summary</text>
-<text x="20" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#596A69">Fixed-model harness comparisons &amp; uncontaminated frontier stress test · 3.15 MiB static Rust binary · 3.84 MiB RAM · Updated 2026-12-23</text>
+<text x="20" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#596A69">Fixed-model harness comparisons &amp; uncontaminated frontier stress test · 3.15 MiB static Rust binary · 3.84 MiB RAM · Updated 2026-12-24</text>
 <rect x="20.0" y="62" width="276.0" height="260" rx="6" fill="#F5F3ED" stroke="#DCDDD6" stroke-width="1"/>
 <text x="34.0" y="84" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="#963E24">01 · TERMINAL-BENCH 2.0</text>
 <text x="34.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#596A69">6 Harnesses · 8 Models (768 Trials)</text>
 <line x1="34.0" y1="111" x2="282.0" y2="111" stroke="#DCDDD6" stroke-width="1"/>
 <text x="34.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#963E24">Cook</text>
-<text x="282.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#963E24">80.5% (103/128)</text>
+<text x="282.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#963E24">87.5% (112/128)</text>
 <rect x="34.0" y="138.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
-<rect x="34.0" y="138.0" width="199.6" height="7" rx="2" fill="#963E24"/>
+<rect x="34.0" y="138.0" width="217.0" height="7" rx="2" fill="#963E24"/>
 <text x="34.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#193536">Hermes</text>
 <text x="282.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#193536">78.1% (100/128)</text>
 <rect x="34.0" y="169.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
@@ -54,13 +54,29 @@
 <text x="618.0" y="84" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="#963E24">03 · MIOMBO APEX-12</text>
 <text x="618.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#596A69">12 Offline Zero-Judge Frontier Tasks</text>
 <line x1="618.0" y1="111" x2="866.0" y2="111" stroke="#DCDDD6" stroke-width="1"/>
-<text x="618.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#963E24">GPT-6.3 Astra</text>
-<text x="866.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#963E24">75.0% (9/12)</text>
+<text x="618.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#963E24">Cook</text>
+<text x="866.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#963E24">66.7% (8/12)</text>
 <rect x="618.0" y="138.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
-<rect x="618.0" y="138.0" width="186.0" height="7" rx="2" fill="#963E24"/>
-<text x="618.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#193536">DeepSeek V4.1</text>
+<rect x="618.0" y="138.0" width="165.4" height="7" rx="2" fill="#963E24"/>
+<text x="618.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#193536">FreeHand</text>
 <text x="866.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#193536">66.7% (8/12)</text>
 <rect x="618.0" y="169.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
 <rect x="618.0" y="169.0" width="165.4" height="7" rx="2" fill="#889A99"/>
+<text x="618.0" y="194.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#193536">Pi</text>
+<text x="866.0" y="194.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#193536">66.7% (8/12)</text>
+<rect x="618.0" y="200.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
+<rect x="618.0" y="200.0" width="165.4" height="7" rx="2" fill="#889A99"/>
+<text x="618.0" y="225.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#193536">OpenCode</text>
+<text x="866.0" y="225.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#193536">66.7% (8/12)</text>
+<rect x="618.0" y="231.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
+<rect x="618.0" y="231.0" width="165.4" height="7" rx="2" fill="#889A99"/>
+<text x="618.0" y="256.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#193536">OpenClaw</text>
+<text x="866.0" y="256.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#193536">58.3% (7/12)</text>
+<rect x="618.0" y="262.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
+<rect x="618.0" y="262.0" width="144.6" height="7" rx="2" fill="#889A99"/>
+<text x="618.0" y="287.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#193536">Hermes</text>
+<text x="866.0" y="287.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#193536">50.0% (6/12)</text>
+<rect x="618.0" y="293.0" width="248.0" height="7" rx="2" fill="#E6E4DC"/>
+<rect x="618.0" y="293.0" width="124.0" height="7" rx="2" fill="#889A99"/>
 <text x="20" y="344" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" fill="#596A69">Source: miombo.com/cook/data/flagship_three.json · Full 11-model × 6-harness 2D/3D explorer at miombo.com/cook/#harness-compare</text>
 </svg>

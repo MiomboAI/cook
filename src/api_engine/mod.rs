@@ -597,6 +597,7 @@ pub(super) struct ModelCaps {
     pub(super) effort: bool,
     pub(super) adaptive_thinking: bool,
     pub(super) anthropic_max_tokens_fallback: bool,
+    pub(super) omit_max_tokens: bool,
     pub(super) tool_choice_none: bool,
 }
 
@@ -611,6 +612,7 @@ impl Default for ModelCaps {
             effort: true,
             adaptive_thinking: true,
             anthropic_max_tokens_fallback: false,
+            omit_max_tokens: false,
             tool_choice_none: true,
         }
     }
@@ -1136,6 +1138,7 @@ mod tests {
                 send_effort: true,
                 send_adaptive_thinking: true,
                 max_tokens_override: None,
+                omit_max_tokens: false,
             },
         );
         let wire_off = body_off["messages"].as_array().expect("messages");
@@ -1159,6 +1162,7 @@ mod tests {
                 send_effort: true,
                 send_adaptive_thinking: true,
                 max_tokens_override: None,
+                omit_max_tokens: false,
             },
         );
         let wire_turn = body_turn["messages"].as_array().expect("messages");
@@ -1729,6 +1733,7 @@ mod tests {
                 send_effort: true,
                 send_adaptive_thinking: false,
                 max_tokens_override: None,
+                omit_max_tokens: false,
             },
         );
         assert_eq!(body["instructions"], "Be terse.");

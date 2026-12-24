@@ -444,6 +444,8 @@ pub(super) struct RequestOptions<'a> {
     pub(super) send_adaptive_thinking: bool,
     /// Optional per-call `max_tokens` cap override (used on 400/422 fallback for endpoints below 32k).
     pub(super) max_tokens_override: Option<u32>,
+    /// Omit `max_tokens` / `max_output_tokens` on OpenAI-compatible endpoints after a 400 limit rejection.
+    pub(super) omit_max_tokens: bool,
 }
 
 /// Build the wire JSON body for OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages.
@@ -474,13 +476,15 @@ pub(super) fn build_request_body(
                 "stream": true,
             });
             if let Some(obj) = body.as_object_mut() {
-                if let Some(max_tok) = cfg.max_tokens {
-                    let key = if opts.use_max_completion_tokens {
-                        "max_completion_tokens"
-                    } else {
-                        "max_tokens"
-                    };
-                    obj.insert(key.into(), json!(max_tok));
+                if !opts.omit_max_tokens {
+                    if let Some(max_tok) = opts.max_tokens_override.or(cfg.max_tokens) {
+                        let key = if opts.use_max_completion_tokens {
+                            "max_completion_tokens"
+                        } else {
+                            "max_tokens"
+                        };
+                        obj.insert(key.into(), json!(max_tok));
+                    }
                 }
                 match opts.tool_mode {
                     ToolMode::Auto => {
@@ -575,8 +579,10 @@ pub(super) fn build_request_body(
                 if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
                     obj.insert("instructions".into(), json!(sys));
                 }
-                if let Some(max_tok) = cfg.max_tokens {
-                    obj.insert("max_output_tokens".into(), json!(max_tok));
+                if !opts.omit_max_tokens {
+                    if let Some(max_tok) = opts.max_tokens_override.or(cfg.max_tokens) {
+                        obj.insert("max_output_tokens".into(), json!(max_tok));
+                    }
                 }
                 match opts.tool_mode {
                     ToolMode::Auto => {

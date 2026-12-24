@@ -438,6 +438,8 @@ impl TurnRuntime<'_> {
             } else {
                 opts.max_tokens_override
             };
+            effective_opts.omit_max_tokens = opts.omit_max_tokens
+                || (self.cfg.protocol != ApiProtocol::Anthropic && caps.omit_max_tokens);
             if effective_opts.tool_mode == ToolMode::DisabledKeepSchema && !caps.tool_choice_none {
                 effective_opts.tool_mode = ToolMode::OmitTools;
             }
@@ -488,6 +490,28 @@ impl TurnRuntime<'_> {
                         self.update_model_caps(|c| c.max_completion_tokens = true);
                         eprintln!(
                             "api_engine: switching to max_completion_tokens for {} after HTTP {status}",
+                            self.cfg.model
+                        );
+                        compat_retries += 1;
+                        continue;
+                    }
+                    if self.cfg.protocol != ApiProtocol::Anthropic
+                        && self.cfg.max_tokens.is_some()
+                        && !effective_opts.omit_max_tokens
+                        && (lower.contains("max_tokens")
+                            || lower.contains("max_completion_tokens")
+                            || lower.contains("max_output_tokens"))
+                        && (lower.contains("exceed")
+                            || lower.contains("maximum")
+                            || lower.contains("too large")
+                            || lower.contains("at most")
+                            || lower.contains("less than")
+                            || lower.contains("limit")
+                            || lower.contains("range"))
+                    {
+                        self.update_model_caps(|c| c.omit_max_tokens = true);
+                        eprintln!(
+                            "api_engine: omitting max_tokens cap for {} after HTTP {status}",
                             self.cfg.model
                         );
                         compat_retries += 1;
@@ -851,6 +875,7 @@ impl TurnRuntime<'_> {
                 send_effort: true,
                 send_adaptive_thinking: true,
                 max_tokens_override: None,
+                omit_max_tokens: false,
             },
             req.on_delta,
             &wrap_gov,
@@ -1085,6 +1110,7 @@ pub(super) fn run_unified_turn(
                 send_effort: true,
                 send_adaptive_thinking: true,
                 max_tokens_override: None,
+                omit_max_tokens: false,
             },
             step_on_delta,
             &gov,
@@ -1563,7 +1589,7 @@ pub(super) fn run_unified_turn(
                 "[harness] {remaining_steps} tool step(s) left before wrap-up"
             ));
         }
-        let low_time_warn_secs = (gov.turn_budget_secs / 6).max(LOW_TIME_WARN_SECS);
+        let low_time_warn_secs = (gov.turn_budget_secs / 12).clamp(20, LOW_TIME_WARN_SECS);
         if !cancelled_after_tools
             && !time_warned
             && gov.turn_budget_secs >= MIN_BUDGET_FOR_TIME_WARN_SECS
@@ -1572,7 +1598,7 @@ pub(super) fn run_unified_turn(
         {
             time_warned = true;
             note_parts.push(format!(
-                "[harness] ~{rem_secs}s left in turn budget; finalize required files and verification now"
+                "[harness] ~{rem_secs}s remaining; ensure required outputs are written to disk and verified."
             ));
         }
         // Inline harness warnings directly into the last tool output rather than pushing a

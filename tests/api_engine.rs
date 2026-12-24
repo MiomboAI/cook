@@ -5241,3 +5241,104 @@ fn http_429_honors_ratelimit_reset_headers_and_six_retries() {
     assert!(elapsed < Duration::from_secs(2), "elapsed={elapsed:?}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn openai_max_tokens_400_limit_omits_cap_and_retries() {
+    let dir = temp_dir("openai-max-tok-400");
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_bg = Arc::clone(&seen_bodies);
+
+    let srv = thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&raw[..hdr_end]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= hdr_end + 4 + content_len {
+                        let body_slice = &raw[hdr_end + 4..hdr_end + 4 + content_len];
+                        if let Ok(v) = serde_json::from_slice::<Value>(body_slice) {
+                            seen_bg.lock().expect("seen").push(v);
+                        }
+                        break;
+                    }
+                }
+            }
+            if attempt == 0 {
+                let err = r#"{"error":{"message":"max_tokens (32768) exceeds model maximum limit of 16384"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    err.len(),
+                    err
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            } else {
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes());
+                let f1 = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "model": "small-cap-model",
+                        "choices": [{"delta": {"role": "assistant", "content": "CAP_OMITTED_OK"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 4}
+                    })
+                );
+                let _ = stream.write_all(f1.as_bytes());
+                let _ = stream.write_all(b"data: [DONE]\n\n");
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let mut cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        format!("http://{addr}/v1"),
+        "k",
+        "small-cap-model",
+        layout,
+    );
+    cfg.max_tokens = Some(32_768);
+    let engine = ApiEngine::new(cfg);
+
+    let res = engine
+        .run_turn(&TurnRequest {
+            system: None,
+            prompt: "hi",
+            session_id: Some("max-tok-sess"),
+            workdir: &dir,
+            env: &[],
+            on_delta: None,
+            on_progress: None,
+            poll_interrupt: None,
+        })
+        .expect("should omit max_tokens on 400 limit error and retry");
+    srv.join().expect("server");
+
+    assert_eq!(res.response, "CAP_OMITTED_OK");
+    let bodies = seen_bodies.lock().expect("seen");
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["max_tokens"], 32_768);
+    assert!(bodies[1].get("max_tokens").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -93,12 +93,17 @@ class CookHarborAgent(BaseAgent):
         self.protocol = str(self.overrides.pop("protocol", "openai")).strip().lower()
         self.api_base = str(self.overrides.pop("api_base", "https://api.fireworks.ai/inference/v1"))
         self.max_turns = int(self.overrides.pop("max_turns", 250))
-        raw_max_tok = self.overrides.pop("max_output_tokens", None)
-        self.max_output_tokens: int | None = (
-            int(raw_max_tok)
-            if raw_max_tok not in (None, "", "auto", "none", 0, "0")
-            else None
-        )
+        if "max_output_tokens" in self.overrides:
+            raw_max_tok = self.overrides.pop("max_output_tokens")
+            self.max_output_tokens: int | None = (
+                int(raw_max_tok)
+                if raw_max_tok not in (None, "", "auto", "none", 0, "0")
+                else None
+            )
+        else:
+            # Match Anthropic / FreeHand / Pi / OpenCode 32K per-step output cap so reasoning
+            # models cannot burn an entire turn deadline inside one 65K-token unrecovered call.
+            self.max_output_tokens = 32_768
         raw_timeout = self.overrides.pop("turn_timeout_s", None)
         self.turn_timeout_s: int | None = (
             int(raw_timeout)
@@ -123,7 +128,7 @@ class CookHarborAgent(BaseAgent):
         return "cook"
 
     def version(self) -> str | None:
-        return "0.6.0"
+        return "0.6.1"
 
     def _resolved_model(self) -> str:
         if self.model_name:

@@ -430,6 +430,30 @@ def run_freehand_warm(
         shutil.rmtree(sess, ignore_errors=True)
 
 
+def verify_spool(tool_msg: str, expected: bytes, sessions: Path) -> dict[str, int | bool]:
+    """Require a directly accessible, complete private copy, independent of timing."""
+    paths = re.findall(r"full output saved at (.+?)\)…", tool_msg)
+    if len(paths) != 1:
+        raise AssertionError(f"expected one direct stdout reference, got {len(paths)}")
+    path = Path(paths[0])
+    if path.is_symlink() or path.resolve().parent != sessions.resolve() or not path.is_file():
+        raise AssertionError("stdout spool must be a regular file in the session directory")
+    if path.stat().st_mode & 0o777 != 0o600:
+        raise AssertionError("stdout spool must be private (0600)")
+    saved = path.read_bytes()
+    if saved != expected:
+        raise AssertionError("stdout spool does not contain the original command bytes")
+    if not all(marker in tool_msg for marker in ("HEAD_MARKER", "NEEDLE_AT_VERY_END_4242")):
+        raise AssertionError("stdout preview lost its head or true tail")
+    if "HIDDEN_MIDDLE" in tool_msg or len(tool_msg.encode()) > 32 * 1024:
+        raise AssertionError("stdout preview exceeded the initial output allowance")
+    return {
+        "model_saw_end_needle": "NEEDLE_AT_VERY_END_4242" in tool_msg,
+        "spool_file_has_end_needle": b"NEEDLE_AT_VERY_END_4242" in saved,
+        "verified_spool_bytes": len(saved),
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Deterministic $0 Cook system & loop micro-benchmark suite")
     ap.add_argument("--cook-bin", type=Path, default=DEFAULT_COOK_BIN, help="Path to cook binary")
@@ -547,9 +571,15 @@ def main() -> None:
             results["E_4parallel_200ms_stream50ms"]["freehand_warm_ms"] = round(fh_par_ms, 1)
             results["E_4parallel_200ms_stream50ms"]["speedup"] = round(fh_par_ms / k_par_ms, 2)
 
-        # F. 1.5 MB stdout spool + end-needle preservation
-        needle = "NEEDLE_AT_VERY_END_4242"
-        big_cmd = f"python3 -c 'print(\"HEAD_MARKER\\n\" + (\"x\"*99 + \"\\n\")*15000 + \"{needle}\")'"
+        # F. The hidden middle distinguishes the original file from a second preview.
+        row = b"x" * 99 + b"\n"
+        expected = b"HEAD_MARKER\n" + row * 7500 + b"HIDDEN_MIDDLE\n" + row * 7500 + b"NEEDLE_AT_VERY_END_4242\n"
+        big_cmd = (
+            "python3 -c 'row = \"x\" * 99 + chr(10); "
+            "print(\"HEAD_MARKER\"); print(row * 7500, end=\"\"); "
+            "print(\"HIDDEN_MIDDLE\"); print(row * 7500, end=\"\"); "
+            "print(\"NEEDLE_AT_VERY_END_4242\")'"
+        )
 
         def big_out_handler(idx: int, _body: dict[str, Any]) -> list[Any]:
             if idx == 0:
@@ -558,17 +588,17 @@ def main() -> None:
 
         srv.reset(big_out_handler)
         kr = CookBenchRunner(args.cook_bin, srv.url)
-        _, k_big_ms, k_big_hwm = kr.run_turn("run big output")
-        tool_msg = [m for m in srv.requests[1]["body"]["messages"] if m.get("role") == "tool"][-1]["content"]
-        m_path = re.search(r"saved at ([^\s\])]+)", tool_msg)
-        saved_has_needle = bool(m_path and Path(m_path.group(1)).is_file() and needle in Path(m_path.group(1)).read_text(errors="replace"))
-        kr.close()
+        try:
+            _, k_big_ms, k_big_hwm = kr.run_turn("run big output")
+            tool_msg = [m for m in srv.requests[1]["body"]["messages"] if m.get("role") == "tool"][-1]["content"]
+            evidence = verify_spool(tool_msg, expected, kr.tmp / "state" / "sessions")
+        finally:
+            kr.close()
         results["F_1_5MB_stdout_spool"] = {
             "cook_ms": round(k_big_ms, 1),
             "cook_hwm_mb": round(k_big_hwm / 1024.0, 2),
             "tool_result_chars": len(tool_msg),
-            "model_saw_end_needle": needle in tool_msg,
-            "spool_file_has_end_needle": saved_has_needle,
+            **evidence,
         }
 
         # G. 150-turn / ~340 KB history + 5 tool steps (compact checkpoint I/O)

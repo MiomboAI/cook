@@ -8,7 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -110,6 +110,59 @@ def load_fireworks_key() -> str:
     return load_provider_credentials("fireworks")[0]
 
 
+@dataclass
+class _ResponseEvidence:
+    """Accumulate provider-supplied labels across one JSON reply or SSE stream."""
+
+    models: set[str] = field(default_factory=set)
+    refusal: bool | None = None
+    connected: bool = False
+
+    def observe(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        error = payload.get("error")
+        if isinstance(error, dict):
+            if any(error.get(k) in ("content_filter", "content_policy_violation", "refusal")
+                   for k in ("type", "code")):
+                self.refusal = True
+                self.connected = True
+            return
+        model = payload.get("model")
+        if isinstance(model, str) and model.strip():
+            self.models.add(model.strip())
+        for choice in payload.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            self.connected = True
+            message = choice.get("delta") or choice.get("message") or {}
+            reason = choice.get("finish_reason")
+            if reason in ("content_filter", "refusal") or (isinstance(message, dict) and message.get("refusal")):
+                self.refusal = True
+            elif reason and self.refusal is None:
+                self.refusal = False
+
+
+def _usage_counts(usage: Any) -> tuple[int | None, int | None, int | None, int | None]:
+    """Invalid provider fields must never abort recording a request or inflate coverage."""
+    def count(value: Any) -> int | None:
+        return value if type(value) is int and 0 <= value < 2**64 else None
+
+    if not isinstance(usage, dict):
+        return None, None, None, None
+    pt = count(usage.get("prompt_tokens"))
+    ct = count(usage.get("completion_tokens"))
+    prompt = usage.get("prompt_tokens_details") or {}
+    output = usage.get("completion_tokens_details") or {}
+    if not isinstance(prompt, dict) or not isinstance(output, dict):
+        return pt, ct, None, None
+    cached = count(prompt.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0)))
+    reasoning = count(output.get("reasoning_tokens", 0))
+    return (pt, ct,
+            cached if pt is not None and cached is not None and cached <= pt else None,
+            reasoning if ct is not None and reasoning is not None and reasoning <= ct else None)
+
+
 class LoggingApiProxy:
     """Transparent SSE/JSON proxy recording per-call tokens, cache, TTFT, and tool traces."""
 
@@ -127,6 +180,10 @@ class LoggingApiProxy:
                 pass
 
             def do_POST(self) -> None:
+                # A late response belongs to the arm that sent the request.
+                with outer.lock:
+                    attempt_calls = outer.calls
+                evidence = _ResponseEvidence()
                 length = int(self.headers.get("Content-Length", "0"))
                 raw_req = self.rfile.read(length)
                 req_json = json.loads(raw_req.decode("utf-8"))
@@ -177,6 +234,9 @@ class LoggingApiProxy:
                                     ch = json.loads(payload)
                                 except Exception:
                                     continue
+                                if not isinstance(ch, dict):
+                                    continue
+                                evidence.observe(ch)
                                 if ch.get("usage"):
                                     usage = ch["usage"]
                                 for choice in ch.get("choices") or []:
@@ -202,6 +262,7 @@ class LoggingApiProxy:
                             ttft_ms = (time.perf_counter() - t0) * 1000
                             try:
                                 parsed = json.loads(body_bytes.decode("utf-8", errors="replace"))
+                                evidence.observe(parsed)
                                 usage = parsed.get("usage") or {}
                                 ch0 = (parsed.get("choices") or [{}])[0]
                                 finish_reason = ch0.get("finish_reason")
@@ -213,6 +274,13 @@ class LoggingApiProxy:
                 except urllib.error.HTTPError as exc:
                     status_code = exc.code
                     err_bytes = exc.read()
+                    try:
+                        payload = json.loads(err_bytes)
+                        evidence.observe(payload)
+                        if isinstance(payload, dict):
+                            usage = payload.get("usage") or {}
+                    except ValueError:
+                        pass
                     err_body = err_bytes.decode("utf-8", errors="replace")[:400]
                     self.send_response(status_code)
                     self.send_header("Content-Type", exc.headers.get("Content-Type", "application/json"))
@@ -239,34 +307,21 @@ class LoggingApiProxy:
                         pass
 
                 dt_ms = (time.perf_counter() - t0) * 1000
-                has_pt = isinstance(usage, dict) and ("prompt_tokens" in usage) and (usage.get("prompt_tokens") is not None)
-                has_ct = isinstance(usage, dict) and ("completion_tokens" in usage) and (usage.get("completion_tokens") is not None)
-                usage_known = bool(has_pt and has_ct)
-                pt: int | None = int(usage["prompt_tokens"]) if has_pt else None
-                ct: int | None = int(usage["completion_tokens"]) if has_ct else None
-                raw_cached = (
-                    (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-                    if isinstance(usage, dict)
-                    else None
-                )
-                if raw_cached is None and isinstance(usage, dict):
-                    raw_cached = usage.get("prompt_cache_hit_tokens")
-                cached: int | None = int(raw_cached) if raw_cached is not None else (0 if usage_known else None)
-                raw_rtok = (
-                    (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-                    if isinstance(usage, dict)
-                    else None
-                )
-                rtok: int | None = int(raw_rtok) if raw_rtok is not None else (0 if usage_known else None)
+                pt, ct, cached, rtok = _usage_counts(usage)
+                usage_known = None not in (pt, ct, cached, rtok)
                 tools_summary = [
                     {"name": name, "args_preview": args[:100]}
                     for _, (name, args) in sorted(tc_acc.items())
                     if name
                 ]
                 with outer.lock:
-                    outer.calls.append(
+                    attempt_calls.append(
                         {
                             "status": status_code,
+                            "connected": evidence.connected or pt is not None,
+                            "served_model": next(iter(evidence.models)) if len(evidence.models) == 1 else None,
+                            "served_models": sorted(evidence.models),
+                            "policy_refusal": evidence.refusal,
                             "req_bytes": len(raw_req),
                             "msg_count": len(msgs),
                             "rc_sent_msgs": rc_sent,
@@ -292,7 +347,7 @@ class LoggingApiProxy:
 
     def reset(self) -> None:
         with self.lock:
-            self.calls.clear()
+            self.calls = []
 
     def snapshot(self) -> list[dict[str, Any]]:
         with self.lock:
@@ -359,6 +414,11 @@ def summarize_calls(calls: list[dict[str, Any]], wall_ms: float) -> dict[str, An
         "http_errors": len(errs),
         "step_trace": [
             {
+                "status": c.get("status"),
+                "served_model": c.get("served_model"),
+                "served_models": c.get("served_models"),
+                "policy_refusal": c.get("policy_refusal"),
+                "finish_reason": c.get("finish_reason"),
                 "pt": c["prompt_tokens"],
                 "cached": c["cached_tokens"],
                 "ct": c["completion_tokens"],

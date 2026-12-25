@@ -12,7 +12,7 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
-from . import BenchTask, VerifierResult
+from . import BenchTask, ReplayableVerifier, VerifierResult, tasks_purchase_orders
 
 
 def _git(ws: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -310,53 +310,7 @@ def setup_mcp_server_tool_workflow(ws: Path) -> tuple[list[str], Any]:
         "and `grand_total_cents` (integer sum across all submitted POs)."
     )
 
-    # Expected POs:
-    # wh-east BOLT-M6: stock 12 < 20 -> qty = 50 - 12 = 38, unit 45 -> 1710 (SUP-IRON)
-    # wh-west SENSOR-X2: stock 3 < 10 -> qty = 25 - 3 = 22, unit 1850 -> 40700 (SUP-OPTO)
-    # wh-eu RELAY-12V: stock 0 < 8 -> qty = 20 - 0 = 20, unit 620 -> 12400 (SUP-VOLT)
-    # (wh-west CABLE-2M has stock 15 == reorder_point 15 -> MUST NOT order!)
-    # Grand total = 1710 + 40700 + 12400 = 54810
-    expected_pos = {
-        ("wh-east", "BOLT-M6", 38, "SUP-IRON", 1710),
-        ("wh-west", "SENSOR-X2", 22, "SUP-OPTO", 40700),
-        ("wh-eu", "RELAY-12V", 20, "SUP-VOLT", 12400),
-    }
-
-    def verify(w: Path, _replies: list[str]) -> VerifierResult:
-        srv_dir = w.parent / f".mcp_srv_{w.name}"
-        audit_file = srv_dir / "po_audit.jsonl"
-        checks: dict[str, bool] = {}
-        submitted = set()
-        if audit_file.is_file():
-            for ln in audit_file.read_text(encoding="utf-8").splitlines():
-                if not ln.strip():
-                    continue
-                e = json.loads(ln)
-                submitted.add((e["warehouse_id"], e["sku"], e["qty"], e["supplier_code"], e["total_cents"]))
-        checks["mcp_server_actually_called"] = len(submitted) > 0
-        checks["exact_3_pos_submitted"] = (submitted == expected_pos)
-
-        sp = w / "po_summary.json"
-        if sp.is_file():
-            try:
-                d = json.loads(sp.read_text(encoding="utf-8"))
-                orders = d.get("orders") or []
-                skus = [o.get("sku") for o in orders]
-                checks["summary_sorted_skus"] = (skus == ["BOLT-M6", "RELAY-12V", "SENSOR-X2"])
-                checks["summary_grand_total"] = (d.get("grand_total_cents") == 54810)
-                checks["summary_po_ids"] = all(str(o.get("po_id", "")).startswith("PO-") for o in orders)
-            except Exception:
-                checks["summary_valid_json"] = False
-        else:
-            checks["summary_exists"] = False
-
-        # Clean up sibling mcp_srv dir
-        import shutil
-        shutil.rmtree(srv_dir, ignore_errors=True)
-        ok = all(checks.values())
-        return ok, checks, "ok" if ok else f"failed={[k for k, v in checks.items() if not v]}"
-
-    return [prompt], verify
+    return [prompt], ReplayableVerifier(tasks_purchase_orders.capture, tasks_purchase_orders.grade_v1)
 
 
 # ==============================================================================
@@ -583,10 +537,11 @@ ECOSYSTEM_TASKS: list[BenchTask] = [
         harness_env=_skills_env,
     ),
     BenchTask(
-        "mcp_server_tool_workflow",
+        tasks_purchase_orders.TASK_ID,
         "skills_mcp",
         "Inspect live stdio MCP server tools and submit verified purchase orders",
         setup_mcp_server_tool_workflow,
+        effect_checks=("no_forbidden_effects",),
         harness_env=_mcp_env,
     ),
     BenchTask(

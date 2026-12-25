@@ -4,7 +4,7 @@
 
 use cook::api_engine::{ApiConfig, ApiEngine, ApiProtocol};
 use cook::ctl::{dispatch_ctl, CtlDispatch};
-use cook::engine::{Engine, MockEngine, TurnRequest, TurnResult};
+use cook::engine::{Engine, MockEngine, TurnInterrupt, TurnRequest, TurnResult};
 use cook::kernel::run_kernel;
 use cook::store::{
     create_private_dirs, next_id, now_ms, Address, Event, EventKind, InboxSpool, Layout, Outbound,
@@ -799,6 +799,13 @@ struct HttpCapture {
 fn spawn_api_mock(
     expected_requests: usize,
 ) -> (String, Arc<Mutex<Vec<HttpCapture>>>, thread::JoinHandle<()>) {
+    spawn_api_mock_with_reply(expected_requests, None)
+}
+
+fn spawn_api_mock_with_reply(
+    expected_requests: usize,
+    fixed_reply: Option<&'static str>,
+) -> (String, Arc<Mutex<Vec<HttpCapture>>>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     let captures = Arc::new(Mutex::new(Vec::new()));
@@ -855,14 +862,29 @@ fn spawn_api_mock(
                     .and_then(Value::as_str)
                     .unwrap_or("unknown")
                     .to_string();
-                let reply_text = format!("api-reply:{}:{model}", handled + 1);
+                let reply_text = fixed_reply
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("api-reply:{}:{model}", handled + 1));
                 cap_bg.lock().expect("cap").push(HttpCapture {
                     path: path.clone(),
                     auth,
                     body,
                 });
 
-                let sse = if path.ends_with("/responses") {
+                let sse = if path.ends_with("/messages") {
+                    [
+                        json!({"type":"message_start", "message":{"model":model}}),
+                        json!({"type":"content_block_start", "index":0,
+                            "content_block":{"type":"text", "text":""}}),
+                        json!({"type":"content_block_delta", "index":0,
+                            "delta":{"type":"text_delta", "text":reply_text}}),
+                        json!({"type":"content_block_stop", "index":0}),
+                        json!({"type":"message_stop"}),
+                    ]
+                    .into_iter()
+                    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                    .collect::<String>()
+                } else if path.ends_with("/responses") {
                     format!(
                         "event: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
                         json!({"type": "response.output_text.delta", "delta": reply_text}),
@@ -911,6 +933,288 @@ fn spawn_api_mock(
         }
     });
     (format!("http://{addr}/v1"), captures, handle)
+}
+
+#[test]
+fn same_protocol_route_switch_preserves_correction_on_return_and_reload() {
+    const CORRECTION: &str = "Correction from B: use fixture-7779, replacing fixture-1111.";
+    let layout = temp_layout("warm-route-switch");
+    let addr = Address::try_new("cli:warm-route").unwrap();
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    let (url_a, requests_a, server_a) = spawn_api_mock(3);
+    let (url_b, requests_b, server_b) = spawn_api_mock_with_reply(1, Some(CORRECTION));
+    fs::write(
+        layout.env_path(),
+        format!("COOK_TEST_ROUTE_A=mock-a\nCOOK_TEST_ROUTE_B=mock-b\nCOOK_THREAD_API_URLS={url_a} {url_b}\n"),
+    )
+    .unwrap();
+
+    let start_kernel = || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let root = layout.clone();
+        let default = Arc::new(MockEngine::fixed("unexpected default route"));
+        let kernel = thread::spawn(move || run_kernel(root, default, stop_bg));
+        wait_ready(&layout);
+        (stop, kernel)
+    };
+    let set_route = |url: &str, key: &str| {
+        run_ctl_json(
+            &layout,
+            &[
+                "session",
+                "config",
+                addr.as_str(),
+                "--engine",
+                "openai",
+                "--model",
+                "test-model",
+                "--api-url",
+                url,
+                "--api-key-env",
+                key,
+            ],
+        );
+    };
+    let turn = |count: usize, id: &str, prompt: &str| {
+        push_msg(&inbox, &addr, id, prompt);
+        let replies = wait_outbox_finals(&layout, "cli", count, Duration::from_secs(10));
+        assert_eq!(replies.len(), count, "missing reply to {id}");
+        replies
+            .into_iter()
+            .find(|reply| reply.in_reply_to.as_deref() == Some(id))
+            .expect("correlated reply")
+    };
+    let inspect = || run_ctl_json(&layout, &["session", addr.as_str()]);
+    let assert_correction = |messages: &Value| {
+        assert_eq!(messages.to_string().matches(CORRECTION).count(), 1);
+        assert!(messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|msg| { msg["role"] == "assistant" && msg["content"] == CORRECTION }));
+    };
+
+    // Both endpoints resolve through the registry with identical protocol and model.
+    // Only B's assistant reply contains the correction. Never repeat it in a prompt.
+    let (stop, kernel) = start_kernel();
+    set_route(&url_a, "COOK_TEST_ROUTE_A");
+    assert_eq!(
+        turn(1, "warm-a", "Start with fixture-1111").text,
+        "api-reply:1:test-model"
+    );
+    let sid = inspect()["session_id"].as_str().unwrap().to_owned();
+    set_route(&url_b, "COOK_TEST_ROUTE_B");
+    assert_eq!(turn(2, "warm-b", "Check the fixture").text, CORRECTION);
+    assert_eq!(inspect()["session_id"], sid);
+    set_route(&url_a, "COOK_TEST_ROUTE_A");
+    assert_eq!(
+        turn(3, "return-a", "Use the corrected fixture").text,
+        "api-reply:2:test-model"
+    );
+    stop.store(true, Ordering::SeqCst);
+    kernel.join().unwrap().unwrap();
+
+    let stored = inspect();
+    assert_eq!(stored["session_id"], sid);
+    assert_correction(&stored["transcript"]);
+    let (stop, kernel) = start_kernel();
+    assert_eq!(
+        turn(4, "cold-a", "Continue after restart").text,
+        "api-reply:3:test-model"
+    );
+    assert_eq!(inspect()["session_id"], sid);
+
+    // A known credential must not grant permission to forward a transcript elsewhere.
+    let rejected = TcpListener::bind("127.0.0.1:0").unwrap();
+    rejected.set_nonblocking(true).unwrap();
+    let rejected_url = format!("http://{}/v1", rejected.local_addr().unwrap());
+    set_route(&rejected_url, "COOK_TEST_ROUTE_A");
+    let denied = turn(5, "denied", "Do not forward this turn");
+    assert_eq!(denied.disposition.as_deref(), Some("failed"));
+    assert!(denied.text.contains("COOK_THREAD_API_URLS"));
+
+    // A permitted URL still needs a valid credential.
+    set_route(&url_a, "COOK_TEST_MISSING_ROUTE_KEY_7779");
+    let failed = turn(6, "invalid", "Do not forward this turn");
+    stop.store(true, Ordering::SeqCst);
+    kernel.join().unwrap().unwrap();
+    assert_eq!(failed.disposition.as_deref(), Some("failed"));
+    assert!(failed.text.contains("thread configuration error"));
+    assert!(failed.text.contains("COOK_TEST_MISSING_ROUTE_KEY_7779"));
+    assert!(matches!(rejected.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    assert_eq!(inspect()["session_id"], sid);
+
+    server_a.join().unwrap();
+    server_b.join().unwrap();
+    let a = requests_a.lock().unwrap();
+    let b = requests_b.lock().unwrap();
+    assert_eq!((a.len(), b.len()), (3, 1));
+    for (requests, auth) in [
+        (a.as_slice(), "Bearer mock-a"),
+        (b.as_slice(), "Bearer mock-b"),
+    ] {
+        for request in requests {
+            assert_eq!(request.auth.as_deref(), Some(auth));
+            assert_eq!(request.path, "/v1/chat/completions");
+            assert_eq!(request.body["model"], "test-model");
+        }
+    }
+    assert!(b[0].body["messages"]
+        .to_string()
+        .contains("api-reply:1:test-model"));
+    assert!(!b[0].body.to_string().contains(CORRECTION));
+    assert_correction(&a[1].body["messages"]);
+    assert_correction(&a[2].body["messages"]);
+    assert_correction(&inspect()["transcript"]);
+    let _ = fs::remove_dir_all(layout.root());
+}
+
+#[test]
+fn historical_fork_isolates_merged_blocks_and_later_fallback_on_first_request_and_reload() {
+    let layout = temp_layout("fork-cancel");
+    layout.ensure_dirs().expect("dirs");
+    let (base_url, captures, http_handle) = spawn_api_mock(1);
+    let engine = || {
+        ApiEngine::new(ApiConfig::new(
+            ApiProtocol::Anthropic,
+            &base_url,
+            "mock-key",
+            "claude-sonnet-5-5",
+            layout.clone(),
+        ))
+    };
+
+    // Cancel at step entry twice. The second prompt shares the first message on disk.
+    let source = engine();
+    let mut source_sid = None;
+    for (event_id, prompt) in [("cancel-1", "keep-first"), ("cancel-2", "future-block")] {
+        let result = source
+            .run_turn(&TurnRequest {
+                system: Some("source-only-prompt"),
+                prompt,
+                session_id: source_sid.as_deref(),
+                workdir: layout.root(),
+                env: &[("COOK_EVENT_ID".into(), event_id.into())],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: Some(&|_| Some(TurnInterrupt::Cancel)),
+            })
+            .expect("cancel before model call");
+        assert_eq!(result.response, "(turn cancelled)");
+        source_sid = result.session_id;
+    }
+    let source_sid = source_sid.expect("saved session");
+    drop(source);
+
+    let store = ThreadStore::new(layout.threads_dir());
+    let parent = Address::try_new("cli:parent").unwrap();
+    store
+        .save(&ThreadRecord {
+            addr: parent.clone(),
+            session_id: Some(source_sid.clone()),
+            last_model: None,
+            updated_ms: now_ms(),
+            usage: None,
+            revision: 0,
+            engine: Some("anthropic".into()),
+            prompt_hash: None,
+            fallback_catchup: Some("future-catchup".into()),
+            config: None,
+        })
+        .expect("save parent");
+    let original = run_ctl_json(&layout, &["session", parent.as_str()]);
+    assert_eq!(original["transcript_total"], 1);
+    assert_eq!(original["turn_marks"][0]["end_block_idx"], 1);
+    assert_eq!(original["turn_marks"][1]["end_block_idx"], 2);
+
+    let child = Address::try_new("cli:child").unwrap();
+    let fork = run_ctl_json(
+        &layout,
+        &[
+            "session",
+            "fork",
+            parent.as_str(),
+            child.as_str(),
+            "--at",
+            "cancel-1",
+        ],
+    );
+    assert_eq!(fork["forked_at"]["end_block_idx"], 1);
+    assert!(store
+        .load(&child)
+        .unwrap()
+        .unwrap()
+        .fallback_catchup
+        .is_none());
+    let child_path = layout.session_path(fork["session_id"].as_str().unwrap());
+    let child_raw = fs::read_to_string(&child_path).unwrap();
+    assert!(child_raw.contains("keep-first"));
+    assert!(!child_raw.contains("future-block"));
+    assert!(!child_raw.contains("source-only-prompt"));
+
+    // The live-head control still carries the pending outcome and both blocks.
+    let head = Address::try_new("cli:head").unwrap();
+    run_ctl_json(
+        &layout,
+        &["session", "fork", parent.as_str(), head.as_str()],
+    );
+    assert_eq!(
+        store
+            .load(&head)
+            .unwrap()
+            .unwrap()
+            .fallback_catchup
+            .as_deref(),
+        Some("future-catchup")
+    );
+    let latest = run_ctl_json(&layout, &["session", head.as_str()]);
+    assert!(latest["transcript"].to_string().contains("future-block"));
+
+    // Resume from disk through the kernel. Inspect the bytes sent to a loopback mock.
+    let fresh: Arc<dyn Engine> = Arc::new(engine());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let k_layout = layout.clone();
+    let kernel = thread::spawn(move || run_kernel(k_layout, fresh, stop_bg));
+    wait_ready(&layout);
+    push_msg(
+        &InboxSpool::new(layout.inbox_dir()),
+        &child,
+        "child-1",
+        "child-next",
+    );
+    let replies = wait_outbox_finals(&layout, "cli", 1, Duration::from_secs(10));
+    stop.store(true, Ordering::SeqCst);
+    kernel.join().unwrap().expect("kernel");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(captures.lock().unwrap().len(), 1);
+    http_handle.join().expect("mock HTTP server");
+    let request = captures.lock().unwrap()[0].body.to_string();
+    assert!(request.contains("keep-first") && request.contains("child-next"));
+    for excluded in ["future-block", "future-catchup", "source-only-prompt"] {
+        assert!(
+            !request.contains(excluded),
+            "unexpected {excluded} in request"
+        );
+    }
+
+    let saved = run_ctl_json(&layout, &["session", child.as_str()]);
+    assert_eq!(saved["session_id"], fork["session_id"]);
+    assert_eq!(saved["forked_from"], source_sid);
+    assert_eq!(saved["forked_from_addr"], parent.as_str());
+    assert_eq!(saved["forked_at"], fork["forked_at"]);
+    assert!(!saved["transcript"].to_string().contains("future-"));
+    assert!(saved["forked_ms"].is_number());
+    assert_eq!(saved["turn_marks"][1]["event_id"], "child-1");
+    assert_eq!(saved["turn_marks"][1]["turn"], 2);
+
+    // Forking the branch again must use the immediate parent and its own boundary.
+    run_ctl_json(&layout, &["session", "fork", child.as_str(), "cli:nested"]);
+    let nested = run_ctl_json(&layout, &["session", "cli:nested"]);
+    assert_eq!(nested["forked_from"], fork["session_id"]);
+    assert!(nested["forked_at"].is_null());
+    let _ = fs::remove_dir_all(layout.root());
 }
 
 #[test]
@@ -1027,6 +1331,10 @@ fn api_engine_direct_multi_provider_and_point_in_time_fork_at() {
         &["session", "fork", "cli:main", "cli:bad", "--at", "ev-nope"],
     );
     assert!(bad_at.contains("ev-t1") && bad_at.contains("ev-t2"));
+    assert!(ThreadStore::new(layout.threads_dir())
+        .load(&Address::try_new("cli:bad").unwrap())
+        .unwrap()
+        .is_none());
 
     // Request #4: Switch `cli:main` to a new model + `effort=none` + `service_tier=priority`
     // on the SAME Responses engine -> keeps same `session_id` (KV cache prefix preserved!).

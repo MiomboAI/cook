@@ -42,7 +42,8 @@ Clone the repo (or reuse an existing clone) and build the release binary:
 REPO_DIR="${HOME}/projects/cook"
 [ -d "$REPO_DIR/.git" ] || git clone https://github.com/MiomboAI/cook.git "$REPO_DIR"
 cd "$REPO_DIR"
-cargo build --release
+cargo build --locked --release
+./target/release/cook --version  # matches the package version in Cargo.toml
 ./target/release/cook selftest   # must print SELFTEST_OK
 ```
 

@@ -3,6 +3,7 @@
 use super::config::{apply_thread_config_to_status_runtime, session_config_value};
 use super::next_flag_value;
 use super::ops::collect_declared_config_files_from;
+use crate::api_engine::StoredSession;
 use crate::error::{Error, Result};
 use crate::store::{
     create_private_dirs, discover_plugins, discover_tool_plugins, host_name, is_pid_alive, next_id,
@@ -504,6 +505,7 @@ fn session_compact_value(layout: &Layout, args: &[String]) -> Result<Value> {
         &json!({
             "system": prev_system,
             "messages": messages,
+            "last_marked_turn": 0,
             "compacted_from": prev_sid,
             "compacted_ms": now_ms(),
         }),
@@ -582,85 +584,14 @@ fn session_fork_value(layout: &Layout, args: &[String]) -> Result<Value> {
         .as_deref()
         .ok_or_else(|| Error::msg(format!("source thread {src_addr} has no active session")))?;
     let src_path = layout.session_path(src_sid);
-    let raw = fs::read_to_string(&src_path).map_err(|err| {
-        Error::io(
-            format!("reading source session {}", src_path.display()),
-            err,
-        )
-    })?;
-    let mut payload: Value = serde_json::from_str(&raw)
+    let raw = crate::store::read_regular_file_nofollow(&src_path)?
+        .ok_or_else(|| Error::msg(format!("source session {src_sid} is unavailable")))?;
+    let mut payload: StoredSession = serde_json::from_str(&raw)
         .map_err(|err| Error::json(format!("parsing {}", src_path.display()), err))?;
-    let mut forked_at_meta: Option<Value> = None;
-    if let Some(ref target) = at_target {
-        let marks = payload
-            .get("turn_marks")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if marks.is_empty() {
-            return Err(Error::invalid_input(format!(
-                "source session {src_sid} has no recorded turn_marks; omit --at to fork at the latest message"
-            )));
-        }
-        let matched = marks
-            .iter()
-            .enumerate()
-            .find(|(_, m)| m.get("event_id").and_then(Value::as_str) == Some(target.as_str()))
-            .or_else(|| {
-                target
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .and_then(|idx| marks.get(idx).map(|m| (idx, m)))
-            });
-        let Some((mark_idx, mark)) = matched else {
-            let ids: Vec<&str> = marks
-                .iter()
-                .filter_map(|m| m.get("event_id").and_then(Value::as_str))
-                .collect();
-            return Err(Error::invalid_input(format!(
-                "turn mark {target:?} not found in {src_addr} (have {} turn(s): {})",
-                marks.len(),
-                ids.join(", ")
-            )));
-        };
-        let end_msg_idx = mark
-            .get("end_msg_idx")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| Error::msg("corrupted turn_mark missing end_msg_idx"))?;
-        let matched_event_id = mark
-            .get("event_id")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if let Some(obj) = payload.as_object_mut() {
-            let truncated_len =
-                if let Some(msgs) = obj.get_mut("messages").and_then(Value::as_array_mut) {
-                    let keep = end_msg_idx.min(msgs.len());
-                    msgs.truncate(keep);
-                    keep
-                } else {
-                    0
-                };
-            if let Some(tm) = obj.get_mut("turn_marks").and_then(Value::as_array_mut) {
-                tm.truncate(mark_idx + 1);
-            }
-            let meta = json!({
-                "target": target,
-                "event_id": matched_event_id,
-                "turn": mark_idx + 1,
-                "message_count": truncated_len,
-            });
-            obj.insert("forked_at".into(), meta.clone());
-            forked_at_meta = Some(meta);
-        }
-    }
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("forked_from".into(), json!(src_sid));
-        obj.insert("forked_from_addr".into(), json!(src_addr));
-        obj.insert("forked_ms".into(), json!(now_ms()));
-        obj.remove("usage");
-    }
+    let forked_at_meta = payload.prepare_fork(src_sid, &src_addr, at_target.as_deref())?;
+    // Catch-up describes the current primary session, with no historical bookmark.
+    // A historical child must never receive a later fallback outcome or cached prompt.
+    let historical = at_target.is_some();
 
     let new_sid = next_id("api");
     create_private_dirs(&layout.sessions_dir())?;
@@ -679,8 +610,16 @@ fn session_fork_value(layout: &Layout, args: &[String]) -> Result<Value> {
             usage: None,
             revision: next_rev,
             engine: src_rec.engine,
-            prompt_hash: src_rec.prompt_hash,
-            fallback_catchup: src_rec.fallback_catchup,
+            prompt_hash: if historical {
+                None
+            } else {
+                src_rec.prompt_hash
+            },
+            fallback_catchup: if historical {
+                None
+            } else {
+                src_rec.fallback_catchup
+            },
             config: dst_cfg.into_boxed_option(),
         },
         expected_rev,
@@ -835,6 +774,10 @@ fn session_detail_value(layout: &Layout, args: &[String]) -> Result<Value> {
         "history_chars": history_chars,
         "usage": usage,
         "active": active,
+        "forked_from": session_json.as_ref().and_then(|(_, v)| v.get("forked_from")),
+        "forked_from_addr": session_json.as_ref().and_then(|(_, v)| v.get("forked_from_addr")),
+        "forked_ms": session_json.as_ref().and_then(|(_, v)| v.get("forked_ms")),
+        "forked_at": session_json.as_ref().and_then(|(_, v)| v.get("forked_at")),
         "turn_marks": turn_marks,
         "transcript_total": transcript_total,
         "transcript": transcript,
@@ -921,28 +864,38 @@ fn read_recent_events_for_addr(layout: &Layout, addr: &str, tail: usize) -> Vec<
 }
 
 fn latest_thread_model(layout: &Layout) -> Option<String> {
-    let entries = fs::read_dir(layout.threads_dir()).ok()?;
-    let mut best: Option<(u64, String)> = None;
-    for entry in entries.flatten() {
+    // Status on a new address scans every thread. Skip deserializing nested
+    // usage counters, config and catch-up messages that this lookup never uses.
+    #[derive(serde::Deserialize)]
+    struct LatestModel {
+        last_model: String,
+        updated_ms: Option<u64>,
+    }
+
+    let mut best: Option<LatestModel> = None;
+    let mut raw = Vec::new();
+    for entry in fs::read_dir(layout.threads_dir()).ok()?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&path) else {
+        let Ok(mut file) = fs::File::open(&path) else {
             continue;
         };
-        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        raw.clear();
+        if file.read_to_end(&mut raw).is_err() {
+            continue;
+        }
+        let Ok(model) = serde_json::from_slice::<LatestModel>(&raw) else {
             continue;
         };
-        let Some(model) = val.get("last_model").and_then(Value::as_str) else {
-            continue;
-        };
-        let updated = val.get("updated_ms").and_then(Value::as_u64).unwrap_or(0);
-        if best.as_ref().is_none_or(|(ts, _)| updated > *ts) {
-            best = Some((updated, model.to_string()));
+        if best.as_ref().is_none_or(|prev| {
+            model.updated_ms.unwrap_or_default() > prev.updated_ms.unwrap_or_default()
+        }) {
+            best = Some(model);
         }
     }
-    best.map(|(_, m)| m)
+    best.map(|model| model.last_model)
 }
 
 fn summarize_workers(layout: &Layout) -> Value {
@@ -1004,6 +957,42 @@ fn summarize_workers(layout: &Layout) -> Value {
 mod tests {
     use super::*;
     use crate::store::{EventKind, LogDirection, NewMemoryEntry};
+
+    #[test]
+    fn latest_model_reads_only_top_level_fields_and_skips_invalid_threads() {
+        let dir = std::env::temp_dir().join(next_id("cook-latest-model"));
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let save = |name: &str, value: Value| {
+            write_json_atomic(&layout.threads_dir().join(name), &value).expect("save thread");
+        };
+        assert_eq!(latest_thread_model(&layout), None);
+        save("legacy.json", json!({"last_model": "old"}));
+        assert_eq!(latest_thread_model(&layout).as_deref(), Some("old"));
+        save(
+            "new.json",
+            json!({
+                "last_model": "latest", "updated_ms": 42,
+                "usage": {"http_attempts": 99, "http_retries_by_cause": {"transport": 12}},
+                "fallback_catchup": "large history ".repeat(1000)
+            }),
+        );
+        save(
+            "older.json",
+            json!({"last_model":"older", "updated_ms": 38}),
+        );
+        save(
+            "missing.json",
+            json!({"updated_ms": 43, "config": {"last_model": "nested"}}),
+        );
+        save(
+            "other.txt",
+            json!({"updated_ms": 44, "last_model": "irrelevant"}),
+        );
+        fs::write(layout.threads_dir().join("torn.json"), "{").unwrap();
+        assert_eq!(latest_thread_model(&layout).as_deref(), Some("latest"));
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn read_recent_events_backward_chunk_scan_returns_exact_chronological_tail() {

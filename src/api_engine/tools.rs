@@ -58,19 +58,40 @@ pub(super) struct ToolOutput {
 }
 
 impl ToolOutput {
-    pub(super) fn text(text: String) -> Self {
-        Self {
-            text,
-            image: None,
-            is_error: false,
-        }
-    }
-
     pub(super) fn error(text: String) -> Self {
         Self {
             text,
             image: None,
             is_error: true,
+        }
+    }
+}
+
+/// Delay rendering until the batch is back in call order and its actual allowance is known.
+pub(super) enum ToolExecution {
+    Ready(ToolOutput),
+    Command(Box<CommandCapture>),
+}
+
+impl ToolExecution {
+    fn error(text: String) -> Self {
+        Self::Ready(ToolOutput::error(text))
+    }
+
+    pub(super) fn render(self, allowance: usize) -> ToolOutput {
+        match self {
+            Self::Ready(mut out) => {
+                // Preflight errors can echo model-supplied input. Keep their diagnosis
+                // bounded even when there was no command or stream to capture.
+                if out.image.is_none() && out.text.len() > allowance {
+                    let suffix = "…[error detail truncated]";
+                    let keep = allowance.saturating_sub(suffix.len());
+                    out.text.truncate(out.text.floor_char_boundary(keep));
+                    out.text.push_str(truncate_chars(suffix, allowance));
+                }
+                out
+            }
+            Self::Command(cmd) => cmd.render(allowance),
         }
     }
 }
@@ -98,7 +119,7 @@ pub(super) fn execute_tool_batch(
     req: &TurnRequest<'_>,
     layout: &Layout,
     ctx: &ToolContext<'_>,
-) -> Vec<ToolOutput> {
+) -> Vec<ToolExecution> {
     if calls.is_empty() {
         return Vec::new();
     }
@@ -107,7 +128,7 @@ pub(super) fn execute_tool_batch(
     }
     let worker_count = calls.len().min(MAX_CONCURRENT_TOOLS);
     let next_idx = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<ToolOutput>>> =
+    let slots: Vec<Mutex<Option<ToolExecution>>> =
         (0..calls.len()).map(|_| Mutex::new(None)).collect();
 
     thread::scope(|scope| {
@@ -120,9 +141,9 @@ pub(super) fn execute_tool_batch(
                     break;
                 }
                 let out = if ctx.cancelled.load(Ordering::Relaxed) {
-                    ToolOutput::error("error: tool call skipped (turn cancelled)".into())
+                    ToolExecution::error("error: tool call skipped (turn cancelled)".into())
                 } else if Instant::now() >= ctx.turn_deadline {
-                    ToolOutput::error("error: tool call skipped (turn deadline reached)".into())
+                    ToolExecution::error("error: tool call skipped (turn deadline reached)".into())
                 } else {
                     execute_one_tool(&calls[i], req, layout, ctx)
                 };
@@ -135,7 +156,7 @@ pub(super) fn execute_tool_batch(
         .into_iter()
         .map(|slot| {
             slot.into_inner().ok().flatten().unwrap_or_else(|| {
-                ToolOutput::error("error: tool execution thread panicked".into())
+                ToolExecution::error("error: tool execution thread panicked".into())
             })
         })
         .collect()
@@ -147,23 +168,23 @@ pub(super) fn execute_one_tool(
     req: &TurnRequest<'_>,
     layout: &Layout,
     ctx: &ToolContext<'_>,
-) -> ToolOutput {
+) -> ToolExecution {
     if ctx.cancelled.load(Ordering::Relaxed) {
-        return ToolOutput::error("error: tool call skipped (turn cancelled)".into());
+        return ToolExecution::error("error: tool call skipped (turn cancelled)".into());
     }
     if Instant::now() >= ctx.turn_deadline {
-        return ToolOutput::error("error: tool call skipped (turn deadline reached)".into());
+        return ToolExecution::error("error: tool call skipped (turn deadline reached)".into());
     }
     if let Some(ref parse_err) = call.parse_error {
-        return ToolOutput::error(format!(
+        return ToolExecution::error(format!(
             "error: malformed JSON arguments for `{}` tool ({parse_err}); retry with valid JSON",
             call.name
         ));
     }
     match call.name.as_str() {
         "bash" => execute_bash(&call.input, req, layout, ctx),
-        "view_image" => execute_view_image(&call.input, req, layout, ctx),
-        other => ToolOutput::error(format!(
+        "view_image" => ToolExecution::Ready(execute_view_image(&call.input, req, layout, ctx)),
+        other => ToolExecution::error(format!(
             "error: unknown tool {other:?}; available tools are `bash`, `view_image`"
         )),
     }
@@ -565,9 +586,9 @@ fn execute_bash(
     req: &TurnRequest<'_>,
     layout: &Layout,
     ctx: &ToolContext<'_>,
-) -> ToolOutput {
+) -> ToolExecution {
     let Some(command) = input.get("command").and_then(Value::as_str) else {
-        return ToolOutput::error("error: bash tool requires string `command`".to_string());
+        return ToolExecution::error("error: bash tool requires string `command`".to_string());
     };
     let rem_turn = ctx.remaining_turn_secs();
     let allowed_max = if rem_turn > TURN_TIMEOUT_HEADROOM_SECS * 2 {
@@ -580,13 +601,13 @@ fn execute_bash(
         None | Some(Value::Null) => (DEFAULT_BASH_TIMEOUT_SECS.min(allowed_max).max(1), None),
         Some(v) => {
             let Some(requested) = v.as_i64() else {
-                return ToolOutput::error(
+                return ToolExecution::error(
                     "error: bash `timeout_secs` must be an integer; command was not run"
                         .to_string(),
                 );
             };
             if requested < 1 {
-                return ToolOutput::error(format!(
+                return ToolExecution::error(format!(
                     "error: bash `timeout_secs` must be a positive integer (>= 1), got {requested}; command was not run"
                 ));
             }
@@ -603,7 +624,7 @@ fn execute_bash(
     // Fast-path: pure single `cook ctl <args...>` command without shell metacharacters.
     if let Some(ctl_args) = try_parse_pure_ctl_command(command) {
         if ctx.cancelled.load(Ordering::Relaxed) {
-            return ToolOutput::error("error: tool call skipped (turn cancelled)".into());
+            return ToolExecution::error("error: tool call skipped (turn cancelled)".into());
         }
         let agent_addr = req
             .env
@@ -612,14 +633,15 @@ fn execute_bash(
             .map(|(_, v)| v.as_str());
         match dispatch_ctl(layout, &ctl_args, agent_addr) {
             Ok(CtlDispatch::InProcess(out)) => {
-                let body = if out.len() > INLINE_OUTPUT_CAP_BYTES {
-                    let mut spool = OutputSpool::new(layout.sessions_dir());
-                    spool.write_chunk(out.as_bytes());
-                    spool.render_for_model()
-                } else {
-                    out
-                };
-                return ToolOutput::text(format!("exit_code: 0\n{body}\n"));
+                let mut spool = OutputSpool::new(layout.sessions_dir());
+                spool.write_chunk(out.as_bytes());
+                return ToolExecution::Command(Box::new(CommandCapture {
+                    status: "exit_code: 0\n".into(),
+                    success: true,
+                    stdout: spool.finish(),
+                    stderr: CapturedStream::default(),
+                    sessions_dir: layout.sessions_dir(),
+                }));
             }
             Ok(CtlDispatch::Plugin { program, args }) => {
                 return run_direct_program(
@@ -634,7 +656,7 @@ fn execute_bash(
                 );
             }
             Err(err) => {
-                return ToolOutput::error(format!("exit_code: 1\nstderr:\ncook: {err}\n"));
+                return ToolExecution::error(format!("exit_code: 1\nstderr:\ncook: {err}\n"));
             }
         }
     }
@@ -750,6 +772,7 @@ fn read_at_exact_up_to(f: &mut File, offset: u64, buf: &mut [u8]) -> usize {
     let mut total = 0usize;
     while total < buf.len() {
         match f.read(&mut buf[total..]) {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Ok(0) | Err(_) => break,
             Ok(n) => total += n,
         }
@@ -777,7 +800,7 @@ fn snap_utf8_tail(bytes: &[u8]) -> &[u8] {
 
 /// Hybrid output sink: stays zero-I/O in RAM up to `INLINE_OUTPUT_CAP_BYTES`, then seamlessly
 /// spools full bytes to a private `0600` file on disk up to `SPOOL_MAX_BYTES` (32 MiB) so long
-/// logs never lose their real tail. Once `render_for_model` closes the sink, any lingering
+/// logs never lose their real tail. Once `finish` closes the sink, any lingering
 /// detached-grandchild reader becomes a safe no-op and the file descriptor is released immediately.
 struct OutputSpool {
     sessions_dir: PathBuf,
@@ -849,7 +872,7 @@ impl OutputSpool {
             return;
         }
         self.total_seen_bytes = self.total_seen_bytes.saturating_add(bytes.len());
-        if self.hit_ceiling {
+        if self.hit_ceiling || self.spool_write_failed {
             self.push_tail_ring(bytes);
             return;
         }
@@ -877,6 +900,11 @@ impl OutputSpool {
                     self.in_mem.shrink_to_fit();
                     self.file = Some(f);
                     self.file_path = Some(path);
+                } else {
+                    // The prefix is still in memory. Do not leave a partial file that
+                    // no capture record owns after a failed promotion.
+                    drop(f);
+                    let _ = std::fs::remove_file(path);
                 }
             }
         }
@@ -909,147 +937,276 @@ impl OutputSpool {
         }
     }
 
-    /// Close the sink, release any open spool FD, and format captured output for the model:
-    /// verbatim if ≤ inline cap, otherwise UTF-8-aligned true head + true final tail.
-    fn render_for_model(&mut self) -> String {
+    /// Seal the stream before releasing the reader lock. Never retain an open FD while
+    /// waiting for other commands in the batch.
+    fn finish(&mut self) -> CapturedStream {
         self.closed = true;
-        let Some(mut f) = self.file.take() else {
-            if self.total_seen_bytes <= self.in_mem.len() {
-                return String::from_utf8_lossy(&self.in_mem).into_owned();
-            }
-            let head_end = self.in_mem.len().min(INLINE_HEAD_BYTES);
-            let head = String::from_utf8_lossy(snap_utf8_head(&self.in_mem[..head_end]));
-            let max_tail = self.total_seen_bytes.saturating_sub(head_end);
-            let raw_tail: Vec<u8> = self.tail_ring.iter().copied().collect();
-            let tail_slice = if raw_tail.len() > max_tail {
-                &raw_tail[raw_tail.len() - max_tail..]
-            } else {
-                &raw_tail
-            };
-            let tail = String::from_utf8_lossy(snap_utf8_tail(tail_slice));
-            return format!(
-                "{head}\n…(truncated {} bytes; disk spool unavailable; true final tail shown below)…\n{tail}",
-                self.total_seen_bytes
-            );
-        };
-        if f.flush().is_err() {
-            self.spool_write_failed = true;
+        if !self.tail_active {
+            return CapturedStream::inline(std::mem::take(&mut self.in_mem));
         }
-        let file_len = self.written_bytes as u64;
-        let head_len = (INLINE_HEAD_BYTES as u64).min(file_len) as usize;
-        let mut head_bytes = vec![0u8; head_len];
-        let n_head = read_at_exact_up_to(&mut f, 0, &mut head_bytes);
-        head_bytes.truncate(n_head);
-
-        let max_tail = self.total_seen_bytes.saturating_sub(head_len);
-        let tail_bytes: Vec<u8> = if self.tail_active && !self.tail_ring.is_empty() {
-            let raw: Vec<u8> = self.tail_ring.iter().copied().collect();
-            if raw.len() > max_tail {
-                raw[raw.len() - max_tail..].to_vec()
-            } else {
-                raw
-            }
+        let saved = if let Some(mut f) = self.file.take() {
+            let incomplete = f.flush().is_err() || self.spool_write_failed;
+            let size = f
+                .metadata()
+                .map_or(self.written_bytes, |m| m.len() as usize);
+            self.in_mem.resize(INLINE_HEAD_BYTES.min(size), 0);
+            let read = read_at_exact_up_to(&mut f, 0, &mut self.in_mem);
+            self.in_mem.truncate(read);
+            self.file_path.take().map(|path| SavedOutput {
+                path,
+                size,
+                incomplete,
+            })
         } else {
-            let tail_len =
-                (INLINE_TAIL_BYTES as u64).min(file_len.saturating_sub(head_len as u64)) as usize;
-            let mut buf = vec![0u8; tail_len];
-            if tail_len > 0 {
-                let tail_start = file_len.saturating_sub(tail_len as u64);
-                let n_tail = read_at_exact_up_to(&mut f, tail_start, &mut buf);
-                buf.truncate(n_tail);
-            }
-            buf
+            None
         };
-        drop(f);
-
-        let head = String::from_utf8_lossy(snap_utf8_head(&head_bytes));
-        let tail = String::from_utf8_lossy(snap_utf8_tail(&tail_bytes));
-        let path_note = match &self.file_path {
-            Some(p) if self.spool_write_failed => format!(
-                "captured_bytes={} of total_bytes={} at {} (spool write/flush incomplete; true final tail shown below)",
-                self.written_bytes,
-                self.total_seen_bytes,
-                p.display()
-            ),
-            Some(p) if self.hit_ceiling => format!(
-                "captured_bytes={} of total_bytes={} at {} (hit {} MiB spool cap; true final tail shown below)",
-                self.written_bytes,
-                self.total_seen_bytes,
-                p.display(),
-                SPOOL_MAX_BYTES / (1024 * 1024)
-            ),
-            Some(p) => format!(
-                "truncated {} bytes; full output saved at {}",
-                self.total_seen_bytes,
-                p.display()
-            ),
-            None => format!("truncated {} bytes", self.total_seen_bytes),
-        };
-        format!("{head}\n…({path_note})…\n{tail}")
+        CapturedStream {
+            head: std::mem::take(&mut self.in_mem),
+            tail: std::mem::take(&mut self.tail_ring).into(),
+            total: self.total_seen_bytes,
+            saved,
+            interruption: None,
+        }
     }
 }
 
-/// Spool an oversized successful text tool output to a private `0600` file under `sessions_dir`
-/// and return an inline head+tail excerpt within `max_inline_bytes`. Returns `None` if the text
-/// already fits or if the disk spool cannot be written (preserving full fidelity on disk error).
-pub(super) fn spool_text_to_cap(
-    sessions_dir: &Path,
-    text: &str,
-    max_inline_bytes: usize,
-) -> Option<String> {
-    let bytes = text.as_bytes();
-    if bytes.len() <= max_inline_bytes || max_inline_bytes < 512 {
-        return None;
+struct SavedOutput {
+    path: PathBuf,
+    size: usize,
+    incomplete: bool,
+}
+
+impl SavedOutput {
+    /// A stream can fit the capture buffer but exceed the remaining turn allowance.
+    fn save(sessions_dir: &Path, bytes: &[u8]) -> Option<Self> {
+        create_private_dirs(sessions_dir).ok()?;
+        let path = sessions_dir.join(format!("{}.out", next_id("cmd")));
+        let mut f = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .ok()?;
+        if f.write_all(bytes).and_then(|_| f.flush()).is_err() {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        Some(Self {
+            path,
+            size: bytes.len(),
+            incomplete: false,
+        })
     }
-    if create_private_dirs(sessions_dir).is_err() {
-        return None;
+}
+
+/// Small streams retain the entire original byte sequence in head. Larger ones
+/// are represented by two bounded excerpts and a reference to the original.
+#[derive(Default)]
+struct CapturedStream {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    total: usize,
+    saved: Option<SavedOutput>,
+    /// A pipe that did not reach EOF has a known received length but unknown final size.
+    interruption: Option<String>,
+}
+
+impl CapturedStream {
+    fn inline(bytes: Vec<u8>) -> Self {
+        Self {
+            total: bytes.len(),
+            head: bytes,
+            ..Self::default()
+        }
     }
-    let path = sessions_dir.join(format!("{}.out", next_id("cmd")));
-    let mut f = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&path)
-        .ok()?;
-    if f.write_all(bytes).is_err() || f.flush().is_err() {
-        let _ = std::fs::remove_file(&path);
-        return None;
+
+    fn is_inline(&self) -> bool {
+        self.total == self.head.len() && self.tail.is_empty()
     }
-    drop(f);
-    let head_len = ((max_inline_bytes * 40) / 100).min(bytes.len());
-    let tail_len = ((max_inline_bytes * 60) / 100).min(bytes.len().saturating_sub(head_len));
-    let omitted = bytes
-        .len()
-        .saturating_sub(head_len.saturating_add(tail_len));
-    let head = String::from_utf8_lossy(snap_utf8_head(&bytes[..head_len]));
-    let tail = String::from_utf8_lossy(snap_utf8_tail(&bytes[bytes.len() - tail_len..]));
-    Some(format!(
-        "{head}\n…[{omitted} bytes omitted of {} total; full output: {}]…\n{tail}",
-        bytes.len(),
-        path.display(),
-    ))
+
+    fn inline_text(&self) -> Option<&str> {
+        if self.interruption.is_some() || !self.is_inline() {
+            return None;
+        }
+        std::str::from_utf8(&self.head).ok()
+    }
+
+    fn display_size(&self) -> usize {
+        // Even a short binary or interrupted stream needs space for a recovery note.
+        self.inline_text().map_or(usize::MAX, str::len)
+    }
+
+    fn marker(&self, omitted: usize, compact_path: bool) -> String {
+        let detail = match &self.interruption {
+            Some(reason) => format!(
+                "capture incomplete ({reason}); received_bytes={}",
+                self.total
+            ),
+            None if self.is_inline() && std::str::from_utf8(&self.head).is_err() => {
+                format!("non-UTF-8 output ({} bytes)", self.total)
+            }
+            None => format!("truncated output ({} total bytes)", self.total),
+        };
+        let location = if let Some(saved) = &self.saved {
+            // Use a root-relative path only if the absolute reference itself cannot fit.
+            let path = match saved.path.file_name() {
+                Some(name) if compact_path => {
+                    format!("$COOK_ROOT/state/sessions/{}", name.to_string_lossy())
+                }
+                _ => std::path::absolute(&saved.path)
+                    .unwrap_or_else(|_| saved.path.clone())
+                    .display()
+                    .to_string(),
+            };
+            let reason = if saved.incomplete {
+                " (spool write/flush incomplete)"
+            } else if saved.size != self.total {
+                " (hit 32 MiB spool cap)"
+            } else {
+                ""
+            };
+            if self.interruption.is_some() {
+                format!("captured_bytes={} at {path}{reason}", saved.size)
+            } else if !reason.is_empty() {
+                format!(
+                    "captured_bytes={} of total_bytes={} at {path}{reason}",
+                    saved.size, self.total
+                )
+            } else {
+                format!("full output saved at {path}")
+            }
+        } else {
+            "disk spool unavailable".into()
+        };
+        format!("\n…({detail}; {omitted} bytes omitted; {location})…\n")
+    }
+
+    fn render(mut self, dir: &Path, budget: usize) -> String {
+        if self.total == 0 {
+            return match self.interruption {
+                Some(reason) => {
+                    let note = format!("…(capture incomplete ({reason}); received_bytes=0)…");
+                    truncate_chars(&note, budget).to_owned()
+                }
+                None => String::new(),
+            };
+        }
+        if let Some(text) = self.inline_text().filter(|text| text.len() <= budget) {
+            return text.to_owned();
+        }
+        let inline = self.is_inline();
+        if inline {
+            // A lossy UTF-8 preview cannot substitute for the original bytes.
+            self.saved = SavedOutput::save(dir, &self.head);
+        }
+        let mut marker = self.marker(self.total, false);
+        let compact_path = marker.len() > budget;
+        if compact_path {
+            marker = self.marker(self.total, true);
+        }
+        if marker.len() >= budget {
+            return truncate_chars(&marker, budget).to_owned();
+        }
+        // Reserve framing first. Count omitted source bytes after boundary alignment,
+        // independently of the size of UTF-8 replacement characters in the preview.
+        let room = budget - marker.len();
+        let head_max = (room * 2 / 5).min(self.head.len()).min(INLINE_HEAD_BYTES);
+        let mut left = snap_utf8_head(&self.head[..head_max]);
+        if String::from_utf8_lossy(left).len() > room * 2 / 5 {
+            left = snap_utf8_head(&left[..left.len() / 3]);
+        }
+        let tail = if inline {
+            &self.head[left.len()..]
+        } else {
+            &self.tail[..]
+        };
+        let head = String::from_utf8_lossy(left);
+        let tail_max = (room - head.len()).min(tail.len()).min(INLINE_TAIL_BYTES);
+        let mut right = snap_utf8_tail(&tail[tail.len() - tail_max..]);
+        if String::from_utf8_lossy(right).len() > room - head.len() {
+            right = snap_utf8_tail(&right[right.len() - right.len() / 3..]);
+        }
+        let omitted = self.total.saturating_sub(left.len() + right.len());
+        let note = self.marker(omitted, compact_path);
+        format!("{head}{note}{}", String::from_utf8_lossy(right))
+    }
+}
+
+pub(super) struct CommandCapture {
+    status: String,
+    success: bool,
+    stdout: CapturedStream,
+    stderr: CapturedStream,
+    sessions_dir: PathBuf,
+}
+
+impl CommandCapture {
+    fn render(self, allowance: usize) -> ToolOutput {
+        let mut text = self.status;
+        let available = allowance.saturating_sub(text.len() + "stderr:\n".len() + 2);
+        // Share the budget, lending the unused portion of a short stream to its peer.
+        let stdout_budget = available - self.stderr.display_size().min(available / 2);
+        let stderr_budget = available - self.stdout.display_size().min(stdout_budget);
+        for (label, stream, cap) in [
+            ("", self.stdout, stdout_budget),
+            ("stderr:\n", self.stderr, stderr_budget),
+        ] {
+            if stream.total == 0 && stream.interruption.is_none() {
+                continue;
+            }
+            text.push_str(label);
+            text.push_str(&stream.render(&self.sessions_dir, cap));
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+        ToolOutput {
+            text,
+            image: None,
+            is_error: !self.success,
+        }
+    }
 }
 
 fn spawn_spool_reader<R: Read + Send + 'static>(
     mut reader: R,
     spool: Arc<Mutex<OutputSpool>>,
-) -> mpsc::Receiver<()> {
+) -> mpsc::Receiver<std::io::Result<()>> {
     let (done_tx, done_rx) = mpsc::channel();
     thread::spawn(move || {
         let mut chunk = [0u8; 8_192];
-        while let Ok(n) = reader.read(&mut chunk) {
-            if n == 0 {
-                break;
-            }
+        let result = loop {
+            let n = match reader.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => break Err(err),
+            };
             let mut guard = spool.lock().expect("spool lock poisoned");
             if guard.closed {
-                break;
+                return;
             }
             guard.write_chunk(&chunk[..n]);
-        }
-        let _ = done_tx.send(());
+        };
+        let _ = done_tx.send(result);
     });
     done_rx
+}
+
+fn finish_pipe(
+    spool: &Mutex<OutputSpool>,
+    done: mpsc::Receiver<std::io::Result<()>>,
+    deadline: Instant,
+) -> CapturedStream {
+    let interruption = match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(())) => None,
+        Ok(Err(err)) => Some(format!("pipe read failed: {err}")),
+        Err(mpsc::RecvTimeoutError::Timeout) => Some("pipe drain timed out".into()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Some("pipe reader stopped".into()),
+    };
+    let mut stream = spool.lock().unwrap_or_else(|err| err.into_inner()).finish();
+    stream.interruption = interruption;
+    stream
 }
 
 /// Gracefully terminate a child's process group: `SIGTERM` -> up to 250 ms grace -> `SIGKILL`.
@@ -1200,16 +1357,16 @@ fn run_direct_program(
     clamped_from_secs: Option<u64>,
     sessions_dir: &Path,
     cancelled: &AtomicBool,
-) -> ToolOutput {
+) -> ToolExecution {
     if !workdir.is_dir() {
-        return ToolOutput::error(format!(
+        return ToolExecution::error(format!(
             "exit_code: 1\nerror: working directory does not exist: {}\n",
             workdir.display()
         ));
     }
 
     if cancelled.load(Ordering::Relaxed) {
-        return ToolOutput::error("error: tool call skipped (turn cancelled)".into());
+        return ToolExecution::error("error: tool call skipped (turn cancelled)".into());
     }
 
     let mut cmd = Command::new(program);
@@ -1229,7 +1386,7 @@ fn run_direct_program(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
-            return ToolOutput::error(format!(
+            return ToolExecution::error(format!(
                 "exit_code: 127\nerror spawning {}: {err}",
                 program.display()
             ))
@@ -1254,17 +1411,8 @@ fn run_direct_program(
     // Wait against one shared deadline for both pipe readers so a detached background grandchild
     // holding stdout/stderr never blocks longer than `PIPE_DRAIN_GRACE` total.
     let drain_deadline = Instant::now() + PIPE_DRAIN_GRACE;
-    let _ = out_done.recv_timeout(drain_deadline.saturating_duration_since(Instant::now()));
-    let _ = err_done.recv_timeout(drain_deadline.saturating_duration_since(Instant::now()));
-
-    let stdout_body = stdout_spool
-        .lock()
-        .expect("stdout spool lock poisoned")
-        .render_for_model();
-    let stderr_body = stderr_spool
-        .lock()
-        .expect("stderr spool lock poisoned")
-        .render_for_model();
+    let stdout = finish_pipe(&stdout_spool, out_done, drain_deadline);
+    let stderr = finish_pipe(&stderr_spool, err_done, drain_deadline);
 
     let killed_signal = if !was_cancelled && !timed_out {
         status.and_then(|s| s.signal())
@@ -1296,24 +1444,13 @@ fn run_direct_program(
     } else if let Some(sig) = killed_signal {
         out.push_str(&format!("killed_by_signal: {sig}\n"));
     }
-    if !stdout_body.is_empty() {
-        out.push_str(&stdout_body);
-        if !stdout_body.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    if !stderr_body.is_empty() {
-        out.push_str("stderr:\n");
-        out.push_str(&stderr_body);
-        if !stderr_body.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    ToolOutput {
-        text: out,
-        image: None,
-        is_error: code != 0,
-    }
+    ToolExecution::Command(Box::new(CommandCapture {
+        status: out,
+        success: code == 0,
+        stdout,
+        stderr,
+        sessions_dir: sessions_dir.to_path_buf(),
+    }))
 }
 
 pub(super) fn truncate_chars(s: &str, max_bytes: usize) -> &str {
@@ -1348,6 +1485,7 @@ mod tests {
             &dir,
             &cancel,
         )
+        .render(32 * 1024)
         .text;
         assert!(
             out.contains("HEAD_START"),
@@ -1390,7 +1528,8 @@ mod tests {
             None,
             &dir,
             &cancel,
-        );
+        )
+        .render(32 * 1024);
         assert!(!res.is_error);
         let out_idx = res.text.find("OUT_LINE_2").expect("stdout");
         let err_idx = res
@@ -1408,7 +1547,7 @@ mod tests {
         let unit = "🦀日本語"; // 13 bytes
         let big = unit.repeat(6_000); // > 64 KiB inline cap
         spool.write_chunk(big.as_bytes());
-        let rendered = spool.render_for_model();
+        let rendered = spool.finish().render(&dir, 32 * 1024);
         assert!(
             rendered.contains("truncated"),
             "expected UTF-8 spool truncation above inline cap"
@@ -1418,6 +1557,217 @@ mod tests {
             "UTF-8 boundary snapping must prevent replacement chars"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capture_budget_preserves_direct_private_files_and_stream_boundaries() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(next_id("cook-capture-test"));
+        fs::create_dir_all(&dir).unwrap();
+        for size in [32767, 32768, 32769, 65535, 65536, 65537, 1500000] {
+            let mut original = vec![b'a'; size];
+            original[size / 2] = b'M';
+            original[size - 1] = b'Z';
+            let mut spool = OutputSpool::new(dir.clone());
+            for bytes in original.chunks(8192) {
+                spool.write_chunk(bytes);
+            }
+            let preview = spool.finish().render(&dir, 32768);
+            assert!(preview.len() <= 32768 && preview.ends_with('Z'));
+            if size <= 32768 {
+                assert_eq!(preview.as_bytes(), original);
+            } else {
+                let (_, path) = preview.split_once("full output saved at ").unwrap();
+                let (path, _) = path.split_once(")…").unwrap();
+                assert_eq!(fs::read(path).unwrap(), original);
+                assert_eq!(
+                    fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
+        let mut capped = OutputSpool::new(dir.clone());
+        capped.write_chunk(&vec![b'a'; SPOOL_MAX_BYTES]);
+        capped.write_chunk(b"END");
+        let preview = capped.finish().render(&dir, 8192);
+        assert!(preview.contains("captured_bytes=33554432 of total_bytes=33554435"));
+        assert!(preview.ends_with("END") && !preview.contains("full output saved"));
+        let blocked = dir.join("file");
+        fs::write(&blocked, "x").unwrap();
+        let mut missing = OutputSpool::new(blocked.clone());
+        missing.write_chunk(&vec![b'x'; INLINE_OUTPUT_CAP_BYTES + 1]);
+        missing.write_chunk(b"LAST");
+        let preview = missing.finish().render(&blocked, 8192);
+        assert!(preview.contains("disk spool unavailable") && preview.ends_with("LAST"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn command_preview_keeps_both_streams_under_one_budget() {
+        let dir = std::env::temp_dir().join(next_id("cook-budget-test"));
+        let output = CommandCapture {
+            status: "exit_code: 0\n".into(),
+            success: true,
+            stdout: CapturedStream::inline("🦀".repeat(10000).into_bytes()),
+            stderr: CapturedStream::inline(vec![b'Z'; 40000]),
+            sessions_dir: dir.clone(),
+        }
+        .render(8192);
+        assert!(output.text.len() <= 8192);
+        assert_eq!(output.text.matches("full output saved at ").count(), 2);
+        assert!(output.text.contains("stderr:\nZ"));
+        assert!(!output.text.contains('�'));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nonzero_exit_keeps_status_and_both_saved_streams_within_the_allowance() {
+        let dir = std::env::temp_dir().join(next_id("cook-failed-command"));
+        fs::create_dir_all(&dir).unwrap();
+        let cmd = r#"python3 -c 'import sys; print("OUT-"+"a"*45000+"-END"); print("ERR-"+"b"*45000+"-FAIL", file=sys.stderr); sys.exit(7)'"#;
+        let out = run_direct_program(
+            shell_program(),
+            &["-c".into(), cmd.into()],
+            &dir,
+            &[],
+            Duration::from_secs(10),
+            None,
+            &dir,
+            &AtomicBool::new(false),
+        )
+        .render(8192);
+        assert!(out.is_error && out.text.len() <= 8192);
+        assert!(out.text.starts_with("exit_code: 7\nOUT-"));
+        assert!(out.text.contains("-END\nstderr:\nERR-"));
+        assert!(out.text.ends_with("-FAIL\n"));
+        let paths = out
+            .text
+            .split("full output saved at ")
+            .skip(1)
+            .map(|part| Path::new(part.split_once(")…").unwrap().0))
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|p| p.is_absolute()));
+        assert_eq!(
+            fs::read_to_string(paths[0]).unwrap(),
+            format!("OUT-{}-END\n", "a".repeat(45000))
+        );
+        assert_eq!(
+            fs::read_to_string(paths[1]).unwrap(),
+            format!("ERR-{}-FAIL\n", "b".repeat(45000))
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn small_binary_stream_retains_original_bytes_even_when_lossy_text_would_fit() {
+        let dir = std::env::temp_dir().join(next_id("cook-binary-stream"));
+        let raw = vec![0xff, 0x00, b'x', 0x80, b'Z'];
+        let text = CapturedStream::inline(raw.clone()).render(&dir, 8192);
+        assert!(text.contains("non-UTF-8 output"));
+        let (_, tail) = text.split_once("full output saved at ").unwrap();
+        let (path, _) = tail.split_once(")…").unwrap();
+        assert_eq!(fs::read(path).unwrap(), raw);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn spool_write_failure_reports_only_saved_bytes_and_keeps_the_real_tail() {
+        let dir = std::env::temp_dir().join(next_id("cook-failed-write"));
+        let mut spool = OutputSpool::new(dir.clone());
+        let prefix = vec![b'x'; INLINE_OUTPUT_CAP_BYTES + 1];
+        spool.write_chunk(&prefix);
+        // Reopen read-only to force write_all to fail without depending on disk quotas.
+        let path = spool.file_path.clone().unwrap();
+        spool.file = Some(File::open(&path).unwrap());
+        spool.write_chunk(b"LAST");
+        let text = spool.finish().render(&dir, 8192);
+        assert!(text.contains("spool write/flush incomplete"));
+        assert!(text.contains(&format!(
+            "captured_bytes={} of total_bytes={}",
+            prefix.len(),
+            prefix.len() + 4
+        )));
+        assert!(text.ends_with("LAST") && !text.contains("full output saved"));
+        assert_eq!(fs::read(path).unwrap(), prefix);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pipe_read_retries_interrupts_and_reports_partial_capture_on_error() {
+        struct BrokenReader(u8);
+        impl Read for BrokenReader {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(std::io::ErrorKind::Interrupted.into()),
+                    2 => {
+                        bytes[..4].copy_from_slice(b"part");
+                        Ok(4)
+                    }
+                    _ => Err(std::io::ErrorKind::BrokenPipe.into()),
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(next_id("cook-broken-reader"));
+        let spool = Arc::new(Mutex::new(OutputSpool::new(dir.clone())));
+        let done = spawn_spool_reader(BrokenReader(0), Arc::clone(&spool));
+        let stream = finish_pipe(&spool, done, Instant::now() + Duration::from_secs(2));
+        let text = stream.render(&dir, 8192);
+        assert!(text.starts_with("part"));
+        assert!(text.contains("capture incomplete (pipe read failed"));
+        assert!(text.contains("received_bytes=4"));
+        assert!(!text.contains("full output saved") && !text.contains("true final tail"));
+        let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(fs::read(file).unwrap().as_slice(), b"part");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pipe_timeout_is_visible_even_without_a_single_byte() {
+        let dir = std::env::temp_dir().join(next_id("cook-drain-timeout"));
+        let spool = Mutex::new(OutputSpool::new(dir.clone()));
+        let (_open_writer, done) = mpsc::channel();
+        let capture = finish_pipe(&spool, done, Instant::now());
+        let out = CommandCapture {
+            status: "exit_code: 0\n".into(),
+            success: true,
+            stdout: CapturedStream::default(),
+            stderr: capture,
+            sessions_dir: dir,
+        }
+        .render(8192);
+        assert!(out
+            .text
+            .contains("stderr:\n…(capture incomplete (pipe drain timed out)"));
+        assert!(out.text.contains("received_bytes=0"));
+        assert!(!out.text.contains("full output saved"));
+        assert!(spool.lock().unwrap().closed);
+    }
+
+    #[test]
+    fn oversized_reference_and_error_detail_cannot_overrun_small_budgets() {
+        let stream = CapturedStream {
+            head: vec![b'H'; 8000],
+            tail: vec![b'T'; 8000],
+            total: 90000,
+            saved: Some(SavedOutput {
+                path: Path::new("/").join("p".repeat(4090)).join("cmd-long.out"),
+                size: 90000,
+                incomplete: false,
+            }),
+            interruption: None,
+        };
+        let text = stream.render(Path::new("/"), 4096);
+        assert!(text.len() <= 4096);
+        assert!(text.contains("$COOK_ROOT/state/sessions/cmd-long.out"));
+        assert!(text.starts_with('H') && text.ends_with('T'));
+        let error = ToolExecution::error(format!("error: {}", "🦀".repeat(5000))).render(8192);
+        assert!(error.is_error && error.text.len() <= 8192);
+        assert!(error.text.starts_with("error: "));
+        assert!(error.text.ends_with("[error detail truncated]"));
     }
 
     #[test]

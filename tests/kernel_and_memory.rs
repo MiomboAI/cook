@@ -94,22 +94,14 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
                 req.prompt.to_string(),
             ));
             match n {
-                // First turn empty -> retries once.
                 0 => Ok(TurnResult {
-                    response: "  ".into(),
-                    session_id: None,
-                    served_model: None,
-                    usage: None,
-                    ..TurnResult::default()
-                }),
-                1 => Ok(TurnResult {
                     response: "Noted: Blue Bottle latte preference.".into(),
                     session_id: Some("sess-42".into()),
                     served_model: Some("neon".into()),
                     usage: None,
                     ..TurnResult::default()
                 }),
-                2 => Ok(TurnResult {
+                1 => Ok(TurnResult {
                     response: "SILENCE".into(),
                     session_id: Some("sess-42".into()),
                     served_model: None,
@@ -169,17 +161,17 @@ fn kernel_bootstraps_identity_l0_memory_logs_l2_and_queries_l1_fts5() {
 
     // Verify first turn saw identity.md, system.md, AND L0 memory.md in `system`, while resumed turn did not.
     let seen = prompts.lock().expect("prompts");
-    assert_eq!(seen.len(), 4);
+    assert_eq!(seen.len(), 3);
     let sys0 = seen[0].1.as_deref().expect("turn 1 system prompt");
     assert!(sys0.contains("You are Data."));
     assert!(sys0.contains("Custom rules."));
     assert!(sys0.contains("User lives in Lisbon"));
-    assert_eq!(seen[2].0.as_deref(), Some("sess-42"));
+    assert_eq!(seen[1].0.as_deref(), Some("sess-42"));
     assert!(
-        seen[2].1.is_none(),
+        seen[1].1.is_none(),
         "resumed turn must not re-send system bootstrap"
     );
-    assert!(!seen[2].2.contains("User lives in Lisbon"));
+    assert!(!seen[1].2.contains("User lives in Lisbon"));
     drop(seen);
 
     // Exercise L1 SQLite FTS5 + SQL memory plugin via `cook ctl memory ...`.
@@ -1696,6 +1688,91 @@ printf '{"response":"Tracked both down.","session_id":"s-prog"}\n'
 }
 
 #[test]
+fn plugin_mutation_is_never_replayed_on_ambiguous_output() {
+    for (case, command) in [
+        ("empty", "exit 0"),
+        ("quota", "echo 'Quota exceeded after recovery.'"),
+        ("rate", "echo 'HTTP 429' >&2; exit 1"),
+        ("stale", "echo 'session not found' >&2; exit 1"),
+        (
+            "wrong-status",
+            "echo 'COOK_PREFLIGHT_V1 unavailable' >&2; exit 1",
+        ),
+        (
+            "extra",
+            "echo work; echo 'COOK_PREFLIGHT_V1 unavailable' >&2; exit 78",
+        ),
+        (
+            "partial",
+            r#"echo '{"partial":"work"}'; echo 'COOK_PREFLIGHT_V1 unavailable' >&2; exit 78"#,
+        ),
+        (
+            "diagnostic",
+            "echo work >&2; echo 'COOK_PREFLIGHT_V1 unavailable' >&2; exit 78",
+        ),
+    ] {
+        let layout = temp_layout(case);
+        layout.ensure_dirs().expect("dirs");
+        let marker = layout.root().join("effects");
+        let script = format!("cat >/dev/null; echo effect >> \"$1\"; {command}");
+        let primary = Arc::new(PluginEngine::new(
+            "sh",
+            vec![
+                "-c".into(),
+                script,
+                "sh".into(),
+                marker.display().to_string(),
+            ],
+            Duration::from_secs(5),
+        ));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fallback = Arc::new(MockEngine::from_fn({
+            let calls = Arc::clone(&calls);
+            move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(TurnResult {
+                    response: "replayed".into(),
+                    ..TurnResult::default()
+                })
+            }
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel_with_fallback(layout, primary, Some(fallback), stop))
+        };
+        wait_ready(&layout);
+        InboxSpool::new(layout.inbox_dir())
+            .push(&Event {
+                id: "effect-1".into(),
+                addr: Address::try_new("cli:effects").expect("addr"),
+                kind: EventKind::Message,
+                sender: "Derek".into(),
+                sender_id: None,
+                trust: Some(TrustTier::Owner),
+                text: "perform work once".into(),
+                ts_ms: now_ms(),
+                from_bot: false,
+                ambient: false,
+                addressed_to_other: false,
+            })
+            .expect("push");
+        let msgs = wait_outbox(&layout, "cli", 1, Duration::from_secs(6));
+        stop.store(true, Ordering::Relaxed);
+        k.join().expect("join").expect("shutdown");
+        assert_eq!(
+            fs::read_to_string(marker).expect("effects"),
+            "effect\n",
+            "{case}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{case}");
+        assert!(!msgs.is_empty(), "{case}: missing terminal notice");
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}
+
+#[test]
 fn kernel_auto_recovers_stale_cli_session_with_fresh_session_and_system_prompt() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1723,8 +1800,8 @@ fn kernel_auto_recovers_stale_cli_session_with_fresh_session_and_system_prompt()
         r#"#!/bin/sh
 body=$(cat)
 if [ "$COOK_SESSION_ID" = "stale-sid-old" ]; then
-  echo "No conversation found with session ID: stale-sid-old" >&2
-  exit 1
+  echo "COOK_PREFLIGHT_V1 stale_session" >&2
+  exit 78
 fi
 case "$body" in
   *"[Runtime]"*"previous CLI session was unavailable"*"hello after workdir change"*)
@@ -5714,6 +5791,79 @@ fn r10_upgrade_migration_startup_ledger_recovery_and_unexpired_capacity() {
             1,
             "unrelated signal must execute exactly once after restore"
         );
+        let _ = fs::remove_dir_all(layout.root());
+    }
+}
+
+#[test]
+fn thread_read_failures_preserve_state_and_stop_before_dispatch_or_replay() {
+    for (case, seed, expected_calls) in [
+        ("corrupt", Some("{"), 0),
+        (
+            "misrouted",
+            Some(r#"{"addr":"cli:other","updated_ms":1}"#),
+            0,
+        ),
+        ("post-effect", None, 1),
+    ] {
+        let layout = temp_layout(case);
+        layout.ensure_dirs().expect("dirs");
+        let addr = Address::try_new("cli:thread-guard").expect("addr");
+        let path = cook::store::ThreadStore::new(layout.threads_dir()).path_for(&addr);
+        if let Some(raw) = seed {
+            fs::write(&path, raw).expect("seed");
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = Arc::new(MockEngine::from_fn({
+            let calls = Arc::clone(&calls);
+            let path = path.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                fs::write(&path, "{").expect("simulate interrupted thread update");
+                Ok(TurnResult {
+                    response: "work completed".into(),
+                    ..TurnResult::default()
+                })
+            }
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let k = {
+            let layout = layout.clone();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || run_kernel(layout, engine, stop))
+        };
+        wait_ready(&layout);
+        InboxSpool::new(layout.inbox_dir())
+            .push(&Event {
+                id: "thread-read-failure".into(),
+                addr,
+                kind: EventKind::Message,
+                sender: "Derek".into(),
+                sender_id: None,
+                trust: Some(TrustTier::Owner),
+                text: "run once".into(),
+                ts_ms: now_ms(),
+                from_bot: false,
+                ambient: false,
+                addressed_to_other: false,
+            })
+            .expect("push");
+        let msgs = wait_outbox(&layout, "cli", 1, Duration::from_secs(5));
+        stop.store(true, Ordering::Relaxed);
+        k.join().expect("join").expect("shutdown");
+        assert_eq!(calls.load(Ordering::SeqCst), expected_calls, "{case}");
+        assert_eq!(
+            fs::read_to_string(path).expect("state"),
+            seed.unwrap_or("{")
+        );
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].disposition.as_deref(), Some("failed"));
+        if seed.is_some() {
+            assert!(msgs[0].text.contains("No engine was started"));
+        } else {
+            assert!(msgs[0].text.contains("work completed"));
+            assert!(msgs[0].text.contains("before retrying"));
+        }
         let _ = fs::remove_dir_all(layout.root());
     }
 }

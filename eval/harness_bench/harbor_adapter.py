@@ -325,7 +325,7 @@ class CookHarborAgent(BaseAgent):
                 return val if val >= 0 else None
             if isinstance(val, str):
                 s = val.strip()
-                if s.isdigit():
+                if s.isascii() and s.isdigit() and len(s) <= 20:
                     return int(s)
             return None
 
@@ -366,8 +366,27 @@ class CookHarborAgent(BaseAgent):
 
         api_calls_present = usage is not None and "api_calls" in usage
         usage_steps_present = usage is not None and "usage_steps" in usage
-        ac = _opt_int(usage.get("api_calls")) if usage is not None else None
-        su = _opt_int(usage.get("usage_steps")) if usage is not None else None
+        # Native attempt counters are JSON integers. Legacy envelopes can omit the
+        # entire meter, but a partial or inconsistent meter cannot certify spend.
+        meter = usage or {}
+        has_http = any(k in meter for k in ("http_attempts", "http_retries", "http_retries_by_cause"))
+
+        def _counter(v: Any) -> int | None:
+            return v if type(v) is int and 0 <= v < 2**64 else None
+
+        step_count = _counter if has_http else _opt_int
+        ac = step_count(meter.get("api_calls"))
+        su = step_count(meter.get("usage_steps"))
+        attempts = _counter(meter.get("http_attempts"))
+        retries = _counter(meter.get("http_retries"))
+        causes = meter.get("http_retries_by_cause")
+        if not (
+            isinstance(causes, dict)
+            and all(_counter(n) is not None for n in causes.values())
+            and sum(causes.values()) == retries
+        ):
+            causes = None
+
         has_positive_tokens = any(
             t is not None and t > 0
             for t in (in_tok, out_tok, cache_tok, cache_write_tok, reasoning_tok, last_ctx_tok)
@@ -410,6 +429,17 @@ class CookHarborAgent(BaseAgent):
                 # True legacy Cook envelope lacking modern step counters (`api_calls`, `usage_steps`, `usage_complete`).
                 usage_complete = None
 
+        if has_http:
+            # Extra attempts can be failed requests even when no retry was issued
+            # (for example, a deadline followed by a separate wrap-up step).
+            usage_complete = (
+                usage_complete is True
+                and attempts is not None
+                and attempts == ac
+                and retries == 0
+                and ("http_retries_by_cause" not in meter or causes is not None)
+            )
+
         usage_known = bool(
             usage is not None
             and accounting_valid
@@ -442,9 +472,19 @@ class CookHarborAgent(BaseAgent):
             "usage_complete": usage_complete if usage is not None else None,
             "served_model": result_data.get("served_model"),
             "session_id": result_data.get("session_id"),
-            "api_calls": _opt_int(usage.get("api_calls")) if usage else None,
-            "reasoning_tokens": _opt_int(usage.get("reasoning_tokens")) if usage else None,
-            "last_context_tokens": _opt_int(usage.get("last_context_tokens")) if usage else None,
+            "api_calls": ac,
+            "usage_steps": su,
+            "http_attempts": attempts,
+            "http_retries": retries,
+            "http_retries_by_cause": causes,
+            # Preserve observed lower bounds separately from Harbor's full-turn totals.
+            "accounting": accounting if usage is not None else None,
+            "observed_input_tokens": in_tok,
+            "observed_output_tokens": out_tok,
+            "observed_cache_read_tokens": cache_tok,
+            "observed_cache_write_tokens": cache_write_tok,
+            "reasoning_tokens": reasoning_tok,
+            "last_context_tokens": last_ctx_tok,
             "turn_timeout_s": self._last_turn_timeout_s,
             "run_elapsed_s": elapsed_s,
             "response_preview": str(result_data.get("response") or result_data.get("text") or "")[:500],

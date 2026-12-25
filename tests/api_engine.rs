@@ -522,7 +522,7 @@ fn sse_tools_malformed_json_retry_and_stream_error_handling() {
         base_url,
         "test-key",
         "claude-pipe",
-        layout,
+        layout.clone(),
     );
     cfg.max_tokens = Some(1024);
     cfg.max_tool_steps = 10;
@@ -543,6 +543,14 @@ fn sse_tools_malformed_json_retry_and_stream_error_handling() {
         .expect("turn with 429 retry + malformed json recovery");
     assert_eq!(res.response, "RECOVERED_OK");
     assert!(marker_path.exists());
+    let usage = res.usage.expect("attempts survive missing token usage");
+    assert_eq!(usage["api_calls"], 2);
+    assert_eq!(usage["http_attempts"], 3);
+    assert_eq!(usage["http_retries"], 1);
+    assert_eq!(usage["usage_steps"], 0);
+    assert_eq!(usage["usage_complete"], false);
+    assert!(usage.get("input_tokens").is_none());
+    assert!(usage.get("output_tokens").is_none());
 
     let err = engine
         .run_turn(&TurnRequest {
@@ -563,6 +571,13 @@ fn sse_tools_malformed_json_retry_and_stream_error_handling() {
 
     drop(engine);
     server.join().expect("server");
+    // A terminal stream error has no TurnResult. Its send still belongs to the session.
+    let path = layout.session_path(res.session_id.as_deref().expect("session"));
+    let saved: Value = serde_json::from_slice(&fs::read(path).expect("session")).expect("json");
+    assert_eq!(saved["usage"]["http_attempts"], 4);
+    assert_eq!(saved["usage"]["http_retries"], 1);
+    assert_eq!(saved["usage"]["api_calls"], 2);
+    assert_eq!(saved["usage"]["usage_complete"], false);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -754,6 +769,9 @@ fn sse_usage_telemetry_mid_turn_steer_cancel_and_session_surgery() {
     let det: Value = serde_json::from_str(&det_raw).expect("detail json");
     assert_eq!(det["usage"]["turns"], 2);
     assert_eq!(det["usage"]["api_calls"], 3);
+    assert_eq!(det["usage"]["http_attempts"], 3);
+    assert_eq!(det["usage"]["http_retries"], 0);
+    assert_eq!(det["usage"]["usage_complete"], true);
     assert_eq!(det["usage"]["input_tokens"], 1500);
     assert_eq!(det["usage"]["cache_read_tokens"], 2700);
     assert_eq!(det["usage"]["output_tokens"], 100);
@@ -1001,6 +1019,13 @@ fn step_entry_steer_graceful_budget_wrapup_reasoning_scoping_and_stream_options_
     assert_eq!(u1["accounting"], "inclusive");
     assert_eq!(u1["input_tokens"], 250);
     assert_eq!(u1["cache_read_tokens"], 200);
+    // The normal step and wrap-up each negotiated a capability before succeeding.
+    assert_eq!(u1["api_calls"], 2);
+    assert_eq!(u1["usage_steps"], 2);
+    assert_eq!(u1["http_attempts"], 4);
+    assert_eq!(u1["http_retries"], 2);
+    assert_eq!(u1["http_retries_by_cause"], json!({"compatibility": 2}));
+    assert_eq!(u1["usage_complete"], false);
     let sid = t1.session_id.expect("sid");
 
     // Verify per-step checkpoint persisted on disk immediately (without dropping engine!)
@@ -1024,9 +1049,24 @@ fn step_entry_steer_graceful_budget_wrapup_reasoning_scoping_and_stream_options_
         })
         .expect("turn 2 recovers from premature EOF");
     assert_eq!(t2.response, "TURN2_RECOVERED");
+    let u2 = t2.usage.expect("recovered usage");
+    assert_eq!(u2["api_calls"], 1);
+    assert_eq!(u2["usage_steps"], 1);
+    assert_eq!(u2["http_attempts"], 2);
+    assert_eq!(u2["http_retries"], 1);
+    assert_eq!(u2["http_retries_by_cause"], json!({"stream": 1}));
+    assert_eq!(u2["usage_complete"], false);
+    assert_eq!(u2["input_tokens"], 200);
 
     server.join().expect("server");
     assert_eq!(recorded.lock().expect("rec").len(), 6);
+    let saved: Value = serde_json::from_slice(&fs::read(layout.session_path(&sid)).expect("file"))
+        .expect("session json");
+    assert_eq!(saved["usage"]["http_attempts"], 6);
+    assert_eq!(saved["usage"]["http_retries"], 3);
+    assert_eq!(saved["usage"]["api_calls"], 3);
+    assert_eq!(saved["usage"]["usage_steps"], 3);
+    assert_eq!(saved["usage"]["usage_complete"], false);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1297,6 +1337,11 @@ fn max_tokens_reasoning_recovery_and_reactive_context_overflow_trim() {
         })
         .expect("max_tokens recovery must succeed");
     assert_eq!(r1.response, "DONE_AFTER_RECOVERY");
+    // A max_tokens continuation follows a completed model step.
+    let usage = r1.usage.expect("continuation counts");
+    assert_eq!(usage["api_calls"], 3);
+    assert_eq!(usage["http_attempts"], 3);
+    assert_eq!(usage["http_retries"], 0);
 
     // Run a single multi-step turn that hits HTTP 400 context_length_exceeded mid-turn and verify
     // reactive trim keeps the active root prompt pinned and archives dropped steps!
@@ -1313,6 +1358,14 @@ fn max_tokens_reasoning_recovery_and_reactive_context_overflow_trim() {
         })
         .expect("reactive overflow trim must succeed");
     assert_eq!(r2.response, "OVERFLOW_RECOVERED");
+    let usage = r2.usage.expect("trim retry counts");
+    assert_eq!(usage["api_calls"], 5);
+    assert_eq!(usage["http_attempts"], 6);
+    assert_eq!(usage["http_retries"], 1);
+    assert_eq!(
+        usage["http_retries_by_cause"],
+        json!({"context_overflow": 1})
+    );
 
     server.join().expect("server");
     assert_eq!(recorded.lock().expect("rec").len(), 9);
@@ -1709,6 +1762,114 @@ fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
         .expect("turn1 allowance");
     assert_eq!(r.response, "ALLOW_OK");
     server.join().expect("server");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_tool_intent_checkpoint_prevents_execution() {
+    assert_tool_checkpoint_failure(false);
+}
+
+#[test]
+fn failed_tool_result_checkpoint_reports_effect_and_never_replays_it() {
+    assert_tool_checkpoint_failure(true);
+}
+
+fn assert_tool_checkpoint_failure(after_tool: bool) {
+    let dir = temp_dir(if after_tool {
+        "result-fault"
+    } else {
+        "intent-fault"
+    });
+    let layout = Layout::new(dir.clone());
+    layout.ensure_dirs().expect("dirs");
+    let session = layout.session_path("checkpoint-fault");
+    let saved = dir.join("saved.json");
+    let effects = dir.join("effects");
+    fs::write(&effects, "").expect("empty effect counter");
+
+    // A directory at the session file path reliably rejects atomic replacement even as root.
+    // Interrupt the intent save in the HTTP handler or the result save from within bash.
+    let session_bg = session.clone();
+    let saved_bg = saved.clone();
+    let step = AtomicUsize::new(0);
+    let (base_url, recorded, server) = spawn_mock_http(
+        2,
+        Box::new(move |_, _, _| {
+            if step.fetch_add(1, Ordering::SeqCst) != 0 {
+                return MockReply::Json(json!({
+                    "choices": [{"message": {"role": "assistant", "content": "resumed"},
+                                 "finish_reason": "stop"}]
+                }));
+            }
+            let command = if after_tool {
+                r#"printf x >> effects && mv "$TEST_SESSION" saved.json && mkdir "$TEST_SESSION""#
+            } else {
+                fs::rename(&session_bg, &saved_bg).expect("initial user checkpoint");
+                fs::create_dir(&session_bg).expect("block tool intent checkpoint");
+                "printf x >> effects"
+            };
+            let arguments = json!({"command": command}).to_string();
+            MockReply::Json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant", "content": null,
+                        "tool_calls": [{
+                            "id": "call_effect", "type": "function",
+                            "function": {"name": "bash", "arguments": arguments}
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            }))
+        }),
+    );
+
+    let cfg = ApiConfig::new(ApiProtocol::OpenAi, base_url, "k", "m", layout);
+    let session_rel = session.strip_prefix(&dir).expect("test session");
+    let env = [("TEST_SESSION".into(), session_rel.display().to_string())];
+    let mut req = TurnRequest {
+        system: None,
+        prompt: "Perform the action once.",
+        session_id: Some("checkpoint-fault"),
+        workdir: &dir,
+        env: &env,
+        on_delta: None,
+        on_progress: None,
+        poll_interrupt: None,
+    };
+    let err = ApiEngine::new(cfg.clone())
+        .run_turn(&req)
+        .expect_err("checkpoint failure must stop this turn");
+    assert_eq!(err.kind(), cook::error::ErrorKind::Session);
+    assert_eq!(err.had_side_effects(), after_tool);
+    assert_eq!(recorded.lock().expect("requests").len(), 1);
+    let expected = if after_tool { "x" } else { "" };
+    assert_eq!(
+        fs::read_to_string(&effects).expect("effect count"),
+        expected
+    );
+
+    // Restart from the last good checkpoint. Only the post-effect case needs an
+    // interrupted-call result in the next request, and neither case may execute bash again.
+    fs::remove_dir(&session).expect("restore writable session path");
+    fs::rename(&saved, &session).expect("restore last checkpoint");
+    req.prompt = "Report the state without repeating the action.";
+    let resumed = ApiEngine::new(cfg).run_turn(&req).expect("resume");
+    assert_eq!(resumed.response, "resumed");
+    server.join().expect("server");
+    let requests = recorded.lock().expect("requests");
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1]["messages"].as_array().expect("messages");
+    let repaired = messages
+        .iter()
+        .filter(|m| m["role"] == "tool" && m["tool_call_id"] == "call_effect")
+        .count();
+    assert_eq!(repaired, usize::from(after_tool));
+    assert_eq!(
+        fs::read_to_string(&effects).expect("effect count"),
+        expected
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -3168,7 +3329,7 @@ fn pre_tool_live_steer_preempts_stale_tool_batch_and_drains_burst_atomically() {
 }
 
 #[test]
-fn blocking_sse_and_ttfb_timeouts_at_turn_deadline_wrap_up_with_full_usage() {
+fn blocking_sse_and_ttfb_timeouts_at_turn_deadline_wrap_up_with_partial_usage() {
     use cook::engine::TurnOutcome;
 
     for block_before_headers in [false, true] {
@@ -3327,7 +3488,11 @@ fn blocking_sse_and_ttfb_timeouts_at_turn_deadline_wrap_up_with_full_usage() {
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         let usage = res.usage.expect("usage telemetry must be preserved");
         assert_eq!(usage["api_calls"], 2);
-        assert_eq!(usage["usage_complete"], true);
+        // Two observed steps plus one timeout. The wrap-up is a new request, not a retry.
+        assert_eq!(usage["usage_steps"], 2);
+        assert_eq!(usage["http_attempts"], 3);
+        assert_eq!(usage["http_retries"], 0);
+        assert_eq!(usage["usage_complete"], false);
         assert_eq!(usage["input_tokens"], 2600);
         assert_eq!(usage["output_tokens"], 120);
         assert_eq!(usage["cache_read_tokens"], 1600);
@@ -5238,6 +5403,15 @@ fn http_429_honors_ratelimit_reset_headers_and_six_retries() {
 
     assert_eq!(res.response, "TPM_RECOVERED");
     assert_eq!(attempts.load(Ordering::SeqCst), 7);
+    let usage = res.usage.expect("429 retry counts");
+    assert_eq!(usage["api_calls"], 1);
+    assert_eq!(usage["usage_steps"], 1);
+    assert_eq!(usage["http_attempts"], 7);
+    assert_eq!(usage["http_retries"], 6);
+    assert_eq!(usage["http_retries_by_cause"], json!({"rate_limit": 6}));
+    assert_eq!(usage["usage_complete"], false);
+    assert_eq!(usage["input_tokens"], 10);
+    assert_eq!(usage["output_tokens"], 3);
     assert!(elapsed < Duration::from_secs(2), "elapsed={elapsed:?}");
     let _ = fs::remove_dir_all(&dir);
 }

@@ -2241,8 +2241,17 @@ impl KernelCore {
         let existing = match self.threads.load(&event.addr) {
             Ok(rec) => rec,
             Err(err) => {
+                let notice = format!(
+                    "(thread state unavailable: {err}. No engine was started. Repair the thread and retry.)"
+                );
                 eprintln!("kernel: failed loading thread {}: {err}", event.addr);
-                None
+                self.log_outbound(event, None, None, &notice);
+                if event.kind == EventKind::Message && !event.ambient {
+                    return self.deliver_failure_notice(event, &notice, None, None);
+                }
+                return DeliveryOutcome::Done {
+                    receipt_persisted: true,
+                };
             }
         };
         let initial_revision = existing.as_ref().map_or(0, |r| r.revision);
@@ -2548,9 +2557,9 @@ impl KernelCore {
         let turn_started = Instant::now();
         let mut outcome = turn_engine.run_turn(&req);
         // Native engines handle retries safely inside their step loop without re-executing tools.
-        // External CLI plugins receive stale-session recovery (missing/expired/wrong-workdir
-        // session ID) and one cancel-aware transient rate-limit retry.
-        if !turn_engine.supports_steer() {
+        // A subprocess can be retried only after an explicit preflight rejection.
+        let mut external_turn = !turn_engine.supports_steer();
+        if external_turn {
             let mut active_sys = system.clone();
             let mut active_prompt = prompt.clone();
             let mut active_sid: Option<String> = session_id.map(str::to_string);
@@ -2621,38 +2630,14 @@ impl KernelCore {
                     }
                 }
             }
-            if event.kind == EventKind::Message && !event.ambient {
-                if let Ok(ref turn) = outcome {
-                    if turn.outcome == TurnOutcome::Completed
-                        && strip_think_blocks(&turn.response).trim().is_empty()
-                    {
-                        let retry_sid = turn.session_id.as_deref().or(active_sid.as_deref());
-                        let retry_req = TurnRequest {
-                            system: active_sys.as_deref(),
-                            prompt: &active_prompt,
-                            session_id: retry_sid,
-                            ..req
-                        };
-                        outcome = turn_engine.run_turn(&retry_req);
-                    }
-                }
-            }
         }
         let mut used_fallback = false;
         if let Some(fallback) = self.engines.resolve_fallback(thread_cfg) {
-            let failover_reason: Option<String> = match &outcome {
-                Err(err) if is_failover_eligible(err) => Some(err.to_string()),
-                // Only inspect prose for canned quota banners on external CLI engines;
-                // native API engines surface quota/auth errors as typed HTTP Err(_) values.
-                Ok(turn)
-                    if !turn_engine.supports_steer()
-                        && turn.outcome == TurnOutcome::Completed
-                        && is_provider_error_reply(strip_think_blocks(&turn.response).trim()) =>
-                {
-                    Some(strip_think_blocks(&turn.response).trim().to_string())
-                }
-                _ => None,
-            };
+            let failover_reason = outcome
+                .as_ref()
+                .err()
+                .filter(|err| is_failover_eligible(err))
+                .map(ToString::to_string);
             if let Some(reason) = failover_reason {
                 let fb_info =
                     overlay_engine_info(fallback.info(), thread_cfg, EngineRole::Fallback);
@@ -2738,9 +2723,20 @@ impl KernelCore {
                     on_progress: can_stream.then_some(&progress_cb as ProgressCallback<'_>),
                     poll_interrupt: Some(&fb_interrupt_cb as crate::engine::InterruptCallback<'_>),
                 };
+                external_turn = !fallback.supports_steer();
                 outcome = fallback.run_turn(&fb_req);
                 used_fallback = true;
             }
+        }
+        if external_turn
+            && event.kind == EventKind::Message
+            && !event.ambient
+            && outcome.as_ref().is_ok_and(|turn| {
+                turn.outcome == TurnOutcome::Completed
+                    && strip_think_blocks(&turn.response).trim().is_empty()
+            })
+        {
+            outcome = Err(Error::msg("plugin returned an empty reply").with_side_effects());
         }
         let turn_duration_ms =
             u64::try_from(turn_started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2780,7 +2776,18 @@ impl KernelCore {
                 } else {
                     // Re-read thread record before saving: if the turn or operator mutated the session
                     // mid-turn (`ctl session compact|reset|fork`), preserve their newer session_id.
-                    let latest = self.threads.load(&event.addr).ok().flatten();
+                    let latest = match self.threads.load(&event.addr) {
+                        Ok(record) => record,
+                        Err(err) => {
+                            return self.report_thread_save_failure(
+                                event,
+                                &turn.response,
+                                err,
+                                used_stream_id,
+                                final_progress,
+                            );
+                        }
+                    };
                     let mutated_mid_turn = latest
                         .as_ref()
                         .is_some_and(|r| r.revision > initial_revision);
@@ -2900,7 +2907,13 @@ impl KernelCore {
                             );
                         }
                         Err(err) => {
-                            eprintln!("kernel: failed saving thread {}: {err}", event.addr);
+                            return self.report_thread_save_failure(
+                                event,
+                                &turn.response,
+                                err,
+                                used_stream_id,
+                                final_progress,
+                            );
                         }
                     }
                     (record.session_id, record.last_model)
@@ -2985,10 +2998,7 @@ impl KernelCore {
                         final_progress,
                         turn.outcome.as_str(),
                     )
-                } else if !turn_engine.supports_steer()
-                    && !used_fallback
-                    && is_provider_error_reply(trimmed_reply)
-                {
+                } else if external_turn && is_provider_error_reply(trimmed_reply) {
                     if let Some(ref mut prog) = final_progress {
                         prog.finalize(TaskStatus::Error);
                     }
@@ -3037,6 +3047,8 @@ impl KernelCore {
                 let is_cancel = err.is_cancelled();
                 let failure = if is_cancel {
                     "(turn cancelled)".to_string()
+                } else if err.had_side_effects() {
+                    format!("(turn failed: {err}) Check for completed work before retrying.")
                 } else {
                     format!("(turn failed: {err})")
                 };
@@ -3071,6 +3083,35 @@ impl KernelCore {
                     receipt_persisted: true,
                 }
             }
+        }
+    }
+
+    /// Preserve the completed response, but never re-run work to repair local metadata.
+    fn report_thread_save_failure(
+        &self,
+        event: &Event,
+        response: &str,
+        err: Error,
+        stream_id: Option<String>,
+        mut progress: Option<TurnProgress>,
+    ) -> DeliveryOutcome {
+        eprintln!("kernel: failed saving thread {}: {err}", event.addr);
+        let notice = "(Thread state could not be saved. Check for completed work before retrying.)";
+        let visible = strip_think_blocks(response);
+        let text = if is_silent_for_event(event, visible.trim()) {
+            notice.to_string()
+        } else {
+            format!("{}\n\n{notice}", visible.trim())
+        };
+        self.log_outbound(event, None, None, &text);
+        if (event.kind == EventKind::Message && !event.ambient) || stream_id.is_some() {
+            if let Some(ref mut prog) = progress {
+                prog.finalize(TaskStatus::Error);
+            }
+            return self.deliver_with_disposition(event, &text, stream_id, progress, "failed");
+        }
+        DeliveryOutcome::Done {
+            receipt_persisted: true,
         }
     }
 

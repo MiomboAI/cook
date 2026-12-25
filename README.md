@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Install v0.6.1</strong></a> &nbsp;·&nbsp;
+  <a href="#install"><strong>Install Cook</strong></a> &nbsp;·&nbsp;
   <a href="docs/benchmarks.md"><strong>Benchmarks</strong></a> &nbsp;·&nbsp;
   <a href="paper/cook_paper.pdf"><strong>Paper v6 (PDF)</strong></a> &nbsp;·&nbsp;
   <a href="https://miombo.com/benchmarks/apex-12/"><strong>Miombo Apex-12</strong></a> &nbsp;·&nbsp;
@@ -58,10 +58,12 @@ Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md
 and set up Cook for me on this machine.
 ```
 
-Or build from source ([prebuilt `v0.5.1` binaries](https://github.com/MiomboAI/cook/releases/tag/v0.5.1)):
+[Prebuilt binaries](https://github.com/MiomboAI/cook/releases/latest) follow the latest published release. For a source build, [Cargo.toml](Cargo.toml) sets the version. Benchmark labels identify the builds used in those runs.
 
 ```sh
-cargo build --release && ./target/release/cook selftest
+cargo build --locked --release
+./target/release/cook --version
+./target/release/cook selftest
 COOK_ROOT=/tmp/my-cook ./target/release/cook boot --mock  # terminal 1
 COOK_ROOT=/tmp/my-cook ./target/release/cook plugin cli   # terminal 2
 ```

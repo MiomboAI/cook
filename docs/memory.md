@@ -44,15 +44,21 @@ Holding `GPT-6 Luna` strictly fixed across all six open harnesses:
 | OpenCode | 58.3% (`68/100` pass) | 87.8 s *(7.1× slower)* | 87.0% (`87/100`) | 82.7 s *(24.3× slower)* |
 | Pi | 55.9% (`67/100` pass) | 21.4 s *(1.7× slower)* | 89.0% (`89/100`) | 4.9 s *(1.4× slower)* |
 
-## 4. `GPT-6 Luna` vs Full Context, Vector RAG & BM25 RAG
+## 4. Luna comparisons with Full Context, Vector RAG and BM25 RAG
 
 | Benchmark · Model | Cook (`$0` ingest) | Full Context | Vector RAG | BM25 RAG | Measured Margin |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **LongMemEval-S `sub100`** · `gpt-5.6-luna` | **86.0% (`$0.16`)** | 84.0% (`$2.33`) | 80.0% (`$0.38`) | 68.0% (`$0.08`) | **#1 over all 10 *MemoryTax* systems** |
+| **LongMemEval-S `sub100`** · `gpt-5.6-luna` | **86/100 (`$0.165`)** | 84.0% (`$2.33`) | 80.0% (`$0.38`) | 68.0% (`$0.08`) | +2 answers over Full Context in the Cook evaluation |
 | **LongMemEval-S Full (`500`)** · `gpt-6-luna` | **90.2% (`$0.70`)** | 88.4% (`$5.83`) | 83.0% (`$1.69`) | 71.2% (`$0.21`) | Beats Full Context at **8.4× less cost**; beats VecRAG |
 | **MemoryAgentBench (`361`)** · `gpt-6-luna` | **84.5% (`$0.36`)** | 71.5% (`$4.70`) | 56.0% (`$0.27`) | 46.5% (`$0.30`) | **+62.5 pp** over Vector RAG on Conflict Resolution (`82.5%` vs `20.0%`) |
 | **BEAM 4-Scale (`400`, `100K→10M`)** · `gpt-6-luna` | **73.6% (`$1.10`)** | 21.0% *(300 ovf)* | 63.3% (`$30.96`) | 62.0% (`$0.31`) | **+10.3 pp** over VecRAG (`p = 1e-6`); **65.0%** at `10M` (`0` overflows) |
 | **LoCoMo Standard (`1,540`)** · `gpt-6-luna` | **81.8% (`$1.89`)** | **85.3% (`$6.38`)** | 79.6% (`$1.52`) | 77.4% (`$0.73`) | Beats VecRAG (`p = 0.042`) & BM25; **5.2× cheaper** than Pi on `conv-26` |
+
+### How to read the memory scores
+
+The sub100 row compares runs reported in [Table 15 of the Cook paper](../paper/cook_paper.pdf#page=16). In a separate evaluation with GPT-5.6 Luna at low effort, [He et al., Table 19](https://arxiv.org/pdf/2610.34073#page=33) report 84% for the best of 11 specialized systems and 90% for two-round RAG. A paired ranking requires matching the [100 question IDs](https://github.com/hexuan21/MemoryTax/blob/main/common/bench/subset_ids/longmemeval_s_sub100.json), model revision and judge settings across both evaluations.
+
+For GPT-6 Luna on all 500 questions, the paper reports 441/500 at $0.399 for Cook and 442/500 at $5.835 for Full Context. The v0.6.0 summary above reports 451/500 at $0.70 for Cook. These figures come from separate reports. Without run IDs and raw grades, the ten-answer difference cannot be attributed to a code change. Zero ingest spend refers to model tokens. The sub100 FTS5 index took 30.1 seconds to build and uses local storage.
 
 ## Why Plain Verbatim Files Win
 

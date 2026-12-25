@@ -3,10 +3,10 @@
 
 use crate::api_engine::session::{
     format_trim_note, history_wire_char_len, insert_trim_notice, trim_history_low_water_at_root,
-    SessionStore, StoredSession, TrimReport, TurnStepStats, IMAGE_BUDGET_CHARS,
+    RequestUsage, SessionStore, StoredSession, TrimReport, TurnStepStats, IMAGE_BUDGET_CHARS,
 };
 use crate::api_engine::tools::{
-    execute_tool_batch, spool_text_to_cap, truncate_chars, ToolContext, ToolOutput,
+    execute_tool_batch, truncate_chars, ToolContext, ToolExecution, ToolOutput,
 };
 use crate::api_engine::wire::{
     append_steer_message, append_tool_results, build_request_body, count_images_in_messages,
@@ -187,6 +187,8 @@ impl<'a> TurnGovernor<'a> {
 }
 
 struct TurnState<'a> {
+    side_effects_executed: bool,
+    applied_steers: usize,
     session_id: &'a str,
     session: &'a mut StoredSession,
     active_turn_start: usize,
@@ -201,6 +203,29 @@ pub(super) struct TurnRuntime<'a> {
     pub(super) http: &'a ureq::Agent,
     pub(super) store: &'a SessionStore,
     pub(super) caps_by_model: &'a ModelCapsCache,
+}
+
+impl TurnState<'_> {
+    fn classify_error(&self, err: Error) -> Error {
+        let err = err.with_applied_steers(self.applied_steers);
+        if self.side_effects_executed {
+            err.with_side_effects()
+        } else {
+            err
+        }
+    }
+
+    fn checkpoint(&self, store: &SessionStore) -> Result<()> {
+        store
+            .save_checkpoint(self.session_id, self.session)
+            .map_err(|err| self.classify_error(err))
+    }
+
+    fn checkpoint_ephemeral(&self, store: &SessionStore) -> Result<()> {
+        store
+            .save_checkpoint_ephemeral(self.session_id, self.session)
+            .map_err(|err| self.classify_error(err))
+    }
 }
 
 impl TurnRuntime<'_> {
@@ -260,6 +285,8 @@ impl TurnRuntime<'_> {
         session_id: &str,
         body: &Value,
         gov: &TurnGovernor<'_>,
+        mut usage: [&mut RequestUsage; 2],
+        mut retry: Option<&'static str>,
     ) -> std::result::Result<ureq::Response, ApiCallError> {
         let payload = serde_json::to_string(body).map_err(|e| ApiCallError::Other(e.into()))?;
         let mut backoff_ms = 500u64;
@@ -300,6 +327,11 @@ impl TurnRuntime<'_> {
                         .set("anthropic-version", ANTHROPIC_VERSION);
                 }
             }
+            // Count actual sends in both scopes. Cancellation or a deadline during
+            // backoff must never count as a retry that was only scheduled.
+            for counters in &mut usage {
+                counters.record_attempt(retry);
+            }
             match req.send_string(&payload) {
                 Ok(resp) => return Ok(resp),
                 Err(ureq::Error::Status(code, resp)) => {
@@ -335,6 +367,7 @@ impl TurnRuntime<'_> {
                     }
                     if code == 429 && rate_limit_attempts + 1 < MAX_RATE_LIMIT_ATTEMPTS {
                         rate_limit_attempts += 1;
+                        retry = Some("rate_limit");
                         let floor_ms = backoff_ms.max(1_000);
                         let wait_ms = retry_after
                             .unwrap_or_else(|| jitter_backoff_ms(floor_ms, rate_limit_attempts))
@@ -347,6 +380,7 @@ impl TurnRuntime<'_> {
                         matches!(code, 408 | 500 | 502 | 503 | 504 | 520 | 522 | 524 | 529);
                     if retryable && general_attempts + 1 < MAX_HTTP_ATTEMPTS {
                         general_attempts += 1;
+                        retry = Some("http_status");
                         let wait_ms = retry_after
                             .unwrap_or_else(|| jitter_backoff_ms(backoff_ms, general_attempts))
                             .min(MAX_RETRY_AFTER_MS);
@@ -369,6 +403,7 @@ impl TurnRuntime<'_> {
                     }
                     if is_transient_transport(&tr) && general_attempts + 1 < MAX_HTTP_ATTEMPTS {
                         general_attempts += 1;
+                        retry = Some("transport");
                         let wait_ms =
                             jitter_backoff_ms(backoff_ms, general_attempts).min(MAX_RETRY_AFTER_MS);
                         Self::sleep_cancel_aware(Duration::from_millis(wait_ms), gov)?;
@@ -401,6 +436,8 @@ impl TurnRuntime<'_> {
         opts: RequestOptions<'a>,
         on_delta: Option<StreamCallback<'_>>,
         gov: &TurnGovernor<'_>,
+        requests: &mut RequestUsage,
+        mut retry: Option<&'static str>,
     ) -> Result<StepOutput> {
         let mut eof_retries = 0usize;
         let mut compat_retries = 0usize;
@@ -453,12 +490,20 @@ impl TurnRuntime<'_> {
                 wire_messages,
                 effective_opts,
             );
-            let resp = match self.post_stream_raw(url, session_id, &body, gov) {
+            let resp = match self.post_stream_raw(
+                url,
+                session_id,
+                &body,
+                gov,
+                [&mut *requests, &mut session.usage.requests],
+                retry,
+            ) {
                 Ok(r) => r,
                 Err(ApiCallError::Http {
                     status: status @ (400 | 422),
                     detail,
                 }) if compat_retries < MAX_COMPAT_RETRIES => {
+                    retry = Some("compatibility");
                     let lower = detail.to_ascii_lowercase();
                     if effective_opts.include_stream_usage && lower.contains("stream_options") {
                         self.update_model_caps(|c| c.stream_options = false);
@@ -696,6 +741,7 @@ impl TurnRuntime<'_> {
                         && eof_retries < MAX_EOF_RETRIES =>
                 {
                     eof_retries += 1;
+                    retry = Some("stream");
                     if let Err(err) = Self::sleep_cancel_aware(
                         Duration::from_millis(300 * eof_retries as u64),
                         gov,
@@ -716,6 +762,7 @@ impl TurnRuntime<'_> {
             };
             if step_out.stop_reason == StopReason::PrematureEof && eof_retries < MAX_EOF_RETRIES {
                 eof_retries += 1;
+                retry = Some("stream");
                 if let Err(err) =
                     Self::sleep_cancel_aware(Duration::from_millis(250 * eof_retries as u64), gov)
                 {
@@ -749,7 +796,7 @@ impl TurnRuntime<'_> {
 
     /// Keep history within `max_chars` using layered 70% low-water-mark compaction/trimming +
     /// lossless `.archive.jsonl` archival. Returns `true` if any messages were trimmed or compacted.
-    fn enforce_context_budget(&self, state: &mut TurnState<'_>, max_chars: usize) -> bool {
+    fn enforce_context_budget(&self, state: &mut TurnState<'_>, max_chars: usize) -> Result<bool> {
         let send_active_reasoning = self.model_caps().active_reasoning;
         // Fast path (Cut #2): avoid deep-cloning JSON/image history on every normal under-budget step.
         let cur_chars = history_wire_char_len(
@@ -759,7 +806,7 @@ impl TurnRuntime<'_> {
             send_active_reasoning,
         );
         if cur_chars <= max_chars {
-            return false;
+            return Ok(false);
         }
         let archive_hint = self.store.archive_path(state.session_id);
         let mut staged = state.session.messages.clone();
@@ -773,7 +820,7 @@ impl TurnRuntime<'_> {
             Some(archive_hint.as_path()),
         );
         if !trim.did_work() {
-            return false;
+            return Ok(false);
         }
         let archive_path = self
             .store
@@ -784,7 +831,7 @@ impl TurnRuntime<'_> {
                 "api_engine: skipping context trim because archive append failed for {}",
                 state.session_id
             );
-            return false;
+            return Ok(false);
         }
         state.session.messages = staged;
         state.session.trim_count = state.session.trim_count.saturating_add(1);
@@ -820,8 +867,8 @@ impl TurnRuntime<'_> {
                 added,
             );
         }
-        self.store.save_checkpoint(state.session_id, state.session);
-        true
+        state.checkpoint(self.store)?;
+        Ok(true)
     }
 
     /// Perform one tool-disabled wrap-up call (with a dedicated 20s grace window and KV-cache-
@@ -837,98 +884,102 @@ impl TurnRuntime<'_> {
         stop: BudgetStop,
         req: &TurnRequest<'_>,
         gov: &TurnGovernor<'_>,
-    ) -> (String, bool) {
+    ) -> Result<(String, bool)> {
         let reason = match stop {
             BudgetStop::MaxSteps(n) => format!("step limit ({n} tool steps) reached"),
             BudgetStop::TurnDeadline(s) => format!("turn time budget ({s}s) reached"),
         };
         if self.cfg.wrap_up_grace.is_zero() {
-            self.store.save_checkpoint(state.session_id, state.session);
-            return (
+            state.checkpoint(self.store)?;
+            return Ok((
                 format!(
                     "(turn stopped cleanly: {reason}; wrap-up disabled; session state was saved)"
                 ),
                 false,
-            );
+            ));
         }
         let prompt = format!(
             "[harness] {reason}; tools are disabled for this final message. Briefly summarize what you completed, what remains, and any file paths or worker names."
         );
         let wrap_undo =
             append_steer_message(self.cfg.protocol, &mut state.session.messages, &prompt);
-        self.store.save_checkpoint(state.session_id, state.session);
+        state.checkpoint(self.store)?;
 
         let wrap_gov = gov.for_wrap_up(self.cfg.wrap_up_grace);
-        match self.call_model_step(
-            url,
-            state.session_id,
-            state.session,
-            RequestOptions {
-                tool_mode: ToolMode::DisabledKeepSchema,
-                include_stream_usage: true,
-                active_turn_start: state.active_turn_start,
-                send_active_reasoning: true,
-                send_encrypted_reasoning: true,
-                prompt_cache_key: None,
-                send_images: true,
-                use_max_completion_tokens: false,
-                send_effort: true,
-                send_adaptive_thinking: true,
-                max_tokens_override: None,
-                omit_max_tokens: false,
-            },
-            req.on_delta,
-            &wrap_gov,
-        ) {
-            Ok(out) => {
-                // Always account for a returned model step's usage & served_model before judging
-                // whether its visible text is usable so api_calls / usage_complete stay honest.
-                state.stats.add_step(out.usage);
-                state.session.usage.record_step(out.usage);
-                if let Some(m) = out.served_model {
-                    state.served_model = Some(m);
-                }
-                if !out.text.trim().is_empty() {
-                    // Tools are disabled during wrap-up: sanitize away any provider-emitted
-                    // tool_calls/tool_use blocks before persisting so no orphan ever lands on disk.
-                    if !out.tool_calls.is_empty() {
-                        if let Some(clean_msg) = strip_tool_calls_from_assistant_message(
-                            self.cfg.protocol,
-                            &out.assistant_message,
-                            &out.text,
-                            &out.thinking,
-                        ) {
-                            state.session.messages.push(clean_msg);
-                        }
-                    } else if out.has_assistant_content {
-                        state.session.messages.push(out.assistant_message);
+        Ok(
+            match self.call_model_step(
+                url,
+                state.session_id,
+                state.session,
+                RequestOptions {
+                    tool_mode: ToolMode::DisabledKeepSchema,
+                    include_stream_usage: true,
+                    active_turn_start: state.active_turn_start,
+                    send_active_reasoning: true,
+                    send_encrypted_reasoning: true,
+                    prompt_cache_key: None,
+                    send_images: true,
+                    use_max_completion_tokens: false,
+                    send_effort: true,
+                    send_adaptive_thinking: true,
+                    max_tokens_override: None,
+                    omit_max_tokens: false,
+                },
+                req.on_delta,
+                &wrap_gov,
+                &mut state.stats.requests,
+                None,
+            ) {
+                Ok(out) => {
+                    // Always account for a returned model step's usage & served_model before judging
+                    // whether its visible text is usable so api_calls / usage_complete stay honest.
+                    state.stats.add_step(out.usage);
+                    state.session.usage.record_step(out.usage);
+                    if let Some(m) = out.served_model {
+                        state.served_model = Some(m);
                     }
-                    (out.text, true)
-                } else {
+                    if !out.text.trim().is_empty() {
+                        // Tools are disabled during wrap-up: sanitize away any provider-emitted
+                        // tool_calls/tool_use blocks before persisting so no orphan ever lands on disk.
+                        if !out.tool_calls.is_empty() {
+                            if let Some(clean_msg) = strip_tool_calls_from_assistant_message(
+                                self.cfg.protocol,
+                                &out.assistant_message,
+                                &out.text,
+                                &out.thinking,
+                            ) {
+                                state.session.messages.push(clean_msg);
+                            }
+                        } else if out.has_assistant_content {
+                            state.session.messages.push(out.assistant_message);
+                        }
+                        (out.text, true)
+                    } else {
+                        if let Some(op) = wrap_undo {
+                            let mut u = vec![op];
+                            rollback_steer_edits(&mut state.session.messages, &mut u);
+                        }
+                        (
+                        format!("(turn stopped cleanly: {reason}; wrap-up summary returned empty; session state was saved)"),
+                        false,
+                    )
+                    }
+                }
+                Err(err) => {
                     if let Some(op) = wrap_undo {
                         let mut u = vec![op];
                         rollback_steer_edits(&mut state.session.messages, &mut u);
                     }
                     (
-                        format!("(turn stopped cleanly: {reason}; wrap-up summary returned empty; session state was saved)"),
-                        false,
-                    )
-                }
-            }
-            Err(err) => {
-                if let Some(op) = wrap_undo {
-                    let mut u = vec![op];
-                    rollback_steer_edits(&mut state.session.messages, &mut u);
-                }
-                (
                     format!(
                         "(turn stopped cleanly: {reason}; wrap-up summary failed: {}; session state was saved)",
                         truncate_chars(&err.to_string(), 160)
                     ),
                     false,
                 )
-            }
-        }
+                }
+            },
+        )
     }
 }
 
@@ -957,6 +1008,8 @@ pub(super) fn run_unified_turn(
         req.poll_interrupt,
     );
     let mut state = TurnState {
+        side_effects_executed: false,
+        applied_steers: 0,
         session_id,
         session,
         active_turn_start,
@@ -967,22 +1020,20 @@ pub(super) fn run_unified_turn(
     let mut empty_retries = 0usize;
     let mut max_tokens_retries = 0usize;
     let mut overflow_retries = 0usize;
+    let mut next_retry = None;
     let mut time_warned = false;
     let mut output_allowance: usize = OUTPUT_ALLOWANCE_INITIAL_BYTES;
     let mut progress = TurnProgress::default();
     let mut completed_steps = 0usize;
     let mut reply_prefix = String::new();
-    let mut side_effects_executed = false;
     let mut completion_checked = false;
     let mut provisional_answer: Option<String> = None;
     let mut checkpoint_prompt_undo: Option<SteerUndo> = None;
-    let mut applied_steers = 0usize;
     let mut unapplied_steers = 0usize;
     let mut steer_undo: Vec<SteerUndo> = Vec::new();
     let mut last_cutoff_note_undo: Option<SteerUndo> = None;
 
-    rt.store
-        .save_checkpoint_ephemeral(state.session_id, state.session);
+    state.checkpoint_ephemeral(rt.store)?;
 
     loop {
         // 1) Poll at step entry — honor BOTH Cancel AND Steer (never drop a step-entry steer).
@@ -993,13 +1044,13 @@ pub(super) fn run_unified_turn(
                 let mut u = vec![op];
                 rollback_steer_edits(&mut state.session.messages, &mut u);
             }
-            rt.store.save_checkpoint(state.session_id, state.session);
+            state.checkpoint(rt.store)?;
             return Ok(UnifiedTurnOutput {
                 response: "(turn cancelled)".to_string(),
                 served_model: state.served_model,
                 stats: state.stats,
                 outcome: TurnOutcome::Cancelled,
-                applied_steers,
+                applied_steers: state.applied_steers,
             });
         }
         let entry_steers = gov.take_steers();
@@ -1015,7 +1066,7 @@ pub(super) fn run_unified_turn(
                 }
                 unapplied_steers += 1;
             }
-            rt.store.save_checkpoint(state.session_id, state.session);
+            state.checkpoint(rt.store)?;
         }
 
         // 2) Check turn step & wall-clock budgets -> retain provisional answer if checkpointing,
@@ -1027,46 +1078,46 @@ pub(super) fn run_unified_turn(
                     let mut u = vec![op];
                     rollback_steer_edits(&mut state.session.messages, &mut u);
                 }
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
                 return Ok(UnifiedTurnOutput {
                     response: prev,
                     served_model: state.served_model,
                     stats: state.stats,
                     outcome: TurnOutcome::Completed,
-                    applied_steers,
+                    applied_steers: state.applied_steers,
                 });
             }
-            let (reply, wrap_ok) = rt.graceful_wrap_up(&url, &mut state, stop, req, &gov);
+            let (reply, wrap_ok) = rt.graceful_wrap_up(&url, &mut state, stop, req, &gov)?;
             if gov.is_cancelled() {
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
                 return Ok(UnifiedTurnOutput {
                     response: "(turn cancelled)".to_string(),
                     served_model: state.served_model,
                     stats: state.stats,
                     outcome: TurnOutcome::Cancelled,
-                    applied_steers,
+                    applied_steers: state.applied_steers,
                 });
             }
             if wrap_ok {
-                applied_steers += unapplied_steers;
+                state.applied_steers += unapplied_steers;
                 steer_undo.clear();
             } else {
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
             }
             return Ok(UnifiedTurnOutput {
                 response: reply,
                 served_model: state.served_model,
                 stats: state.stats,
                 outcome: TurnOutcome::BudgetStopped,
-                applied_steers,
+                applied_steers: state.applied_steers,
             });
         }
 
         // 3) Keep history & inline image payloads within budget (70% low-water-mark + archive).
         let eff_budget = rt.effective_history_budget(state.session);
-        rt.enforce_context_budget(&mut state, eff_budget);
+        rt.enforce_context_budget(&mut state, eff_budget)?;
         if count_images_in_messages(&state.session.messages) > MAX_ACTIVE_INLINE_IMAGES {
             let evicted = evict_oldest_images_in_messages(
                 &mut state.session.messages,
@@ -1074,7 +1125,7 @@ pub(super) fn run_unified_turn(
                 "[earlier image omitted to keep request size bounded; re-call view_image if needed]",
             );
             if evicted > 0 {
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
             }
         }
 
@@ -1114,9 +1165,11 @@ pub(super) fn run_unified_turn(
             },
             step_on_delta,
             &gov,
+            &mut state.stats.requests,
+            next_retry.take(),
         ) {
             Ok(out) => {
-                applied_steers += unapplied_steers;
+                state.applied_steers += unapplied_steers;
                 unapplied_steers = 0;
                 steer_undo.clear();
                 checkpoint_prompt_undo = None;
@@ -1128,13 +1181,13 @@ pub(super) fn run_unified_turn(
                     let mut u = vec![op];
                     rollback_steer_edits(&mut state.session.messages, &mut u);
                 }
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
                 return Ok(UnifiedTurnOutput {
                     response: "(turn cancelled)".to_string(),
                     served_model: state.served_model,
                     stats: state.stats,
                     outcome: TurnOutcome::Cancelled,
-                    applied_steers,
+                    applied_steers: state.applied_steers,
                 });
             }
             Err(_err) if provisional_answer.is_some() => {
@@ -1144,13 +1197,13 @@ pub(super) fn run_unified_turn(
                     let mut u = vec![op];
                     rollback_steer_edits(&mut state.session.messages, &mut u);
                 }
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
                 return Ok(UnifiedTurnOutput {
                     response: prev,
                     served_model: state.served_model,
                     stats: state.stats,
                     outcome: TurnOutcome::Completed,
-                    applied_steers,
+                    applied_steers: state.applied_steers,
                 });
             }
             Err(err)
@@ -1164,16 +1217,16 @@ pub(super) fn run_unified_turn(
                     BudgetStop::TurnDeadline(gov.turn_budget_secs),
                     req,
                     &gov,
-                );
+                )?;
                 if gov.is_cancelled() {
                     rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
-                    rt.store.save_checkpoint(state.session_id, state.session);
+                    state.checkpoint(rt.store)?;
                     return Ok(UnifiedTurnOutput {
                         response: "(turn cancelled)".to_string(),
                         served_model: state.served_model,
                         stats: state.stats,
                         outcome: TurnOutcome::Cancelled,
-                        applied_steers,
+                        applied_steers: state.applied_steers,
                     });
                 }
                 let reply = if reply_prefix.is_empty() {
@@ -1182,18 +1235,18 @@ pub(super) fn run_unified_turn(
                     format!("{reply_prefix}\n\n{wrap}")
                 };
                 if wrap_ok {
-                    applied_steers += unapplied_steers;
+                    state.applied_steers += unapplied_steers;
                     steer_undo.clear();
                 } else {
                     rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
-                    rt.store.save_checkpoint(state.session_id, state.session);
+                    state.checkpoint(rt.store)?;
                 }
                 return Ok(UnifiedTurnOutput {
                     response: reply,
                     served_model: state.served_model,
                     stats: state.stats,
                     outcome: TurnOutcome::BudgetStopped,
-                    applied_steers,
+                    applied_steers: state.applied_steers,
                 });
             }
             Err(err) if overflow_retries < 2 && is_context_overflow_err(&err.to_string()) => {
@@ -1204,26 +1257,19 @@ pub(super) fn run_unified_turn(
                     rt.model_caps().active_reasoning,
                 );
                 let tighter = (cur_chars * 65 / 100).max(MIN_MAX_HISTORY_CHARS);
-                if rt.enforce_context_budget(&mut state, tighter) {
+                if rt.enforce_context_budget(&mut state, tighter)? {
                     overflow_retries += 1;
+                    next_retry = Some("context_overflow");
                     continue;
                 }
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
-                rt.store.save_checkpoint(state.session_id, state.session);
-                let mut err = err.with_applied_steers(applied_steers);
-                if side_effects_executed {
-                    err = err.with_side_effects();
-                }
-                return Err(err);
+                state.checkpoint(rt.store)?;
+                return Err(state.classify_error(err));
             }
             Err(err) => {
                 rollback_steer_edits(&mut state.session.messages, &mut steer_undo);
-                rt.store.save_checkpoint(state.session_id, state.session);
-                let mut err = err.with_applied_steers(applied_steers);
-                if side_effects_executed {
-                    err = err.with_side_effects();
-                }
-                return Err(err);
+                state.checkpoint(rt.store)?;
+                return Err(state.classify_error(err));
             }
         };
 
@@ -1244,7 +1290,7 @@ pub(super) fn run_unified_turn(
                 served_model: state.served_model,
                 stats: state.stats,
                 outcome: TurnOutcome::Refusal,
-                applied_steers,
+                applied_steers: state.applied_steers,
             });
         }
 
@@ -1308,7 +1354,7 @@ pub(super) fn run_unified_turn(
                     };
                     append_steer_message(rt.cfg.protocol, &mut state.session.messages, cont_note);
                 }
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
                 continue;
             }
             if step_out.text.trim().is_empty()
@@ -1355,7 +1401,7 @@ pub(super) fn run_unified_turn(
                         }
                         unapplied_steers += 1;
                     }
-                    rt.store.save_checkpoint(state.session_id, state.session);
+                    state.checkpoint(rt.store)?;
                     reply_prefix.clear();
                     continue;
                 }
@@ -1367,7 +1413,7 @@ pub(super) fn run_unified_turn(
             let steps_left = rt.cfg.max_tool_steps.saturating_sub(completed_steps);
             if rt.cfg.completion_check == CompletionCheck::Once
                 && !completion_checked
-                && side_effects_executed
+                && state.side_effects_executed
                 && final_outcome == TurnOutcome::Completed
                 && !reply.trim().is_empty()
                 && !gov.is_cancelled()
@@ -1381,7 +1427,7 @@ pub(super) fn run_unified_turn(
                     &mut state.session.messages,
                     COMPLETION_CHECK_PROMPT,
                 );
-                rt.store.save_checkpoint(state.session_id, state.session);
+                state.checkpoint(rt.store)?;
                 reply_prefix.clear();
                 continue;
             }
@@ -1395,7 +1441,7 @@ pub(super) fn run_unified_turn(
                 served_model: state.served_model,
                 stats: state.stats,
                 outcome: final_outcome,
-                applied_steers,
+                applied_steers: state.applied_steers,
             });
         }
         max_tokens_retries = 0;
@@ -1408,13 +1454,13 @@ pub(super) fn run_unified_turn(
         // preempt the stale tool batch cleanly (before pushing assistant_message) and re-plan!
         gov.poll_all();
         if gov.is_cancelled() {
-            rt.store.save_checkpoint(state.session_id, state.session);
+            state.checkpoint(rt.store)?;
             return Ok(UnifiedTurnOutput {
                 response: "(turn cancelled)".to_string(),
                 served_model: state.served_model,
                 stats: state.stats,
                 outcome: TurnOutcome::Cancelled,
-                applied_steers,
+                applied_steers: state.applied_steers,
             });
         }
         let pre_tool_steers = gov.take_steers();
@@ -1427,7 +1473,7 @@ pub(super) fn run_unified_turn(
                 }
                 unapplied_steers += 1;
             }
-            rt.store.save_checkpoint(state.session_id, state.session);
+            state.checkpoint(rt.store)?;
             continue;
         }
 
@@ -1436,9 +1482,8 @@ pub(super) fn run_unified_turn(
         //    Mid-turn checkpoints use atomic rename without per-step fsync; full fsync runs on
         //    turn completion, cancellation, error, or budget stop.
         state.session.messages.push(step_out.assistant_message);
-        rt.store
-            .save_checkpoint_ephemeral(state.session_id, state.session);
-        side_effects_executed = true;
+        state.checkpoint_ephemeral(rt.store)?;
+        state.side_effects_executed = true;
 
         let batch_start_idx = progress.tasks.len();
         if let Some(on_progress) = req.on_progress {
@@ -1474,28 +1519,12 @@ pub(super) fn run_unified_turn(
             cancelled: &gov.cancelled,
             vision_supported: rt.model_caps().vision,
         };
-        let mut outputs =
-            run_tools_with_cancel_watch(&step_out.tool_calls, req, &rt.cfg.layout, &tool_ctx, &gov);
-
-        // Carry-forward token-bucket output allowance: start at 32 KiB so Turn-1 exploration
-        // sees full command output, then refill +8 KiB per successful text result up to 64 KiB
-        // and spool overflow to private 0600 disk files (100% KV-cache safe).
-        for out in &mut outputs {
-            if !out.is_error && out.image.is_none() && out.text.starts_with("exit_code: 0\n") {
-                let cap = output_allowance.max(OUTPUT_ALLOWANCE_CREDIT_BYTES);
-                if out.text.len() > cap {
-                    if let Some(spooled) =
-                        spool_text_to_cap(&rt.cfg.layout.sessions_dir(), &out.text, cap)
-                    {
-                        out.text = spooled;
-                    }
-                }
-                output_allowance = output_allowance
-                    .saturating_sub(out.text.len())
-                    .saturating_add(OUTPUT_ALLOWANCE_CREDIT_BYTES)
-                    .min(OUTPUT_ALLOWANCE_MAX_BYTES);
-            }
-        }
+        // Apply the carry-forward allowance in call order, regardless of completion order.
+        let mut outputs: Vec<_> =
+            run_tools_with_cancel_watch(&step_out.tool_calls, req, &rt.cfg.layout, &tool_ctx, &gov)
+                .into_iter()
+                .map(|execution| render_tool_output(execution, &mut output_allowance))
+                .collect();
 
         if let Some(on_progress) = req.on_progress {
             for (idx, task) in progress.tasks.iter_mut().skip(batch_start_idx).enumerate() {
@@ -1633,17 +1662,16 @@ pub(super) fn run_unified_turn(
         }
 
         if cancelled_after_tools {
-            rt.store.save_checkpoint(state.session_id, state.session);
+            state.checkpoint(rt.store)?;
             return Ok(UnifiedTurnOutput {
                 response: "(turn cancelled)".to_string(),
                 served_model: state.served_model,
                 stats: state.stats,
                 outcome: TurnOutcome::Cancelled,
-                applied_steers,
+                applied_steers: state.applied_steers,
             });
         }
-        rt.store
-            .save_checkpoint_ephemeral(state.session_id, state.session);
+        state.checkpoint_ephemeral(rt.store)?;
     }
 }
 
@@ -1921,13 +1949,25 @@ impl Drop for NotifyOnDrop<'_> {
     }
 }
 
+/// All text results, including failed commands, consume the next request's context.
+fn render_tool_output(execution: ToolExecution, allowance: &mut usize) -> ToolOutput {
+    let out = execution.render((*allowance).max(OUTPUT_ALLOWANCE_CREDIT_BYTES));
+    if out.image.is_none() {
+        *allowance = allowance
+            .saturating_sub(out.text.len())
+            .saturating_add(OUTPUT_ALLOWANCE_CREDIT_BYTES)
+            .min(OUTPUT_ALLOWANCE_MAX_BYTES);
+    }
+    out
+}
+
 fn run_tools_with_cancel_watch(
     calls: &[crate::api_engine::wire::ToolCall],
     req: &TurnRequest<'_>,
     layout: &crate::store::Layout,
     tool_ctx: &ToolContext<'_>,
     gov: &TurnGovernor<'_>,
-) -> Vec<ToolOutput> {
+) -> Vec<ToolExecution> {
     if req.poll_interrupt.is_none() {
         return execute_tool_batch(calls, req, layout, tool_ctx);
     }
@@ -2036,4 +2076,25 @@ fn compact_title(text: &str, max_chars: usize) -> String {
     let mut out: String = clean.chars().take(keep).collect();
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod output_allowance_tests {
+    use super::*;
+
+    #[test]
+    fn failed_results_debit_the_initial_and_subsequent_allowances() {
+        let mut allowance = OUTPUT_ALLOWANCE_INITIAL_BYTES;
+        for expected in [
+            OUTPUT_ALLOWANCE_INITIAL_BYTES,
+            OUTPUT_ALLOWANCE_CREDIT_BYTES,
+        ] {
+            let detail = format!("error: {}", "x".repeat(OUTPUT_ALLOWANCE_MAX_BYTES));
+            let failed = ToolExecution::Ready(ToolOutput::error(detail));
+            let out = render_tool_output(failed, &mut allowance);
+            assert!(out.is_error && out.text.starts_with("error: "));
+            assert_eq!(out.text.len(), expected);
+            assert_eq!(allowance, OUTPUT_ALLOWANCE_CREDIT_BYTES);
+        }
+    }
 }

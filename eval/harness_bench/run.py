@@ -5,7 +5,7 @@ Eval-engineering features:
   - 61 deterministic, outcome-based tasks split into `dev` and untouched `holdout` suites (including `production_frustration` and `resilience`)
   - $0 `--self-check` proving every unsolved workspace fails cleanly before any model runs
   - Multi-trial `--rounds K` reporting `pass@k`, `pass^k` (all-pass reliability), and median latency/tokens
-  - Arm-order counterbalancing (alternates arm order on even rounds to cancel route/cache bias)
+  - Seeded scheduling with counterbalanced arm order and a synced journal per run
   - Optional `--concurrency N` with isolated per-worker SSE logging proxies for fast iteration
   - Automatic process-group/workspace teardown and failure-trace capture
 """
@@ -16,20 +16,22 @@ import argparse
 import concurrent.futures
 import json
 import math
-import random
+import re
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 # Support running both as `python3 -m eval.harness_bench.run` and `python3 eval/harness_bench/run.py`
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from harness_bench import BenchTask  # type: ignore
+    from harness_bench import BenchTask, ReplayableVerifier, manifest  # type: ignore
+    from harness_bench.comparison import compare_runs, paired_bootstrap_ci  # type: ignore
     from harness_bench.proxy import (  # type: ignore
         LoggingApiProxy,
         load_provider_credentials,
@@ -54,7 +56,8 @@ if __package__ in (None, ""):
     from harness_bench.tasks_resilience import RESILIENCE_TASKS  # type: ignore
     from harness_bench.tasks_workers import WORKER_TASKS  # type: ignore
 else:
-    from . import BenchTask
+    from . import BenchTask, ReplayableVerifier, manifest
+    from .comparison import compare_runs, paired_bootstrap_ci
     from .proxy import (
         LoggingApiProxy,
         load_provider_credentials,
@@ -104,8 +107,8 @@ MODEL_ALIASES: dict[str, tuple[str, str]] = {
 }
 
 
-def resolve_model_spec(m_alias: str) -> tuple[str, str, str]:
-    """Return `(model_id, api_key, upstream_base)` for the given model alias or raw model ID."""
+def model_route(m_alias: str) -> tuple[str, str]:
+    """Resolve design metadata without touching credentials."""
     if m_alias in MODEL_ALIASES:
         provider, model_id = MODEL_ALIASES[m_alias]
     elif m_alias.lower().startswith("glm-"):
@@ -114,14 +117,19 @@ def resolve_model_spec(m_alias: str) -> tuple[str, str, str]:
         provider, model_id = "deepseek", m_alias
     else:
         provider, model_id = "fireworks", m_alias
+    return provider, model_id
+
+
+def resolve_model_spec(m_alias: str) -> tuple[str, str, str]:
+    provider, model_id = model_route(m_alias)
     api_key, upstream_base = load_provider_credentials(provider)
     return model_id, api_key, upstream_base
 
 
 def rubric_score(checks: dict[str, bool]) -> float:
-    if not checks:
-        return 0.0
-    return sum(1 for v in checks.values() if v) / len(checks)
+    # Reserved observations accompany the grade without changing its denominator.
+    rubric = [v for k, v in checks.items() if k not in ("no_forbidden_effects", "declared_success")]
+    return sum(bool(v) for v in rubric) / len(rubric) if rubric else 0.0
 
 
 def _cleanup_workspace_artifacts(ws: Path) -> None:
@@ -192,6 +200,8 @@ def aggregate_arm(
       when `len(vs) < k`) as failures for BOTH `pass_pct` and `pass^k`.
     - Preserves censored/unknown token usage instead of treating absent usage as zero.
     """
+    if expected_rounds is not None and (type(expected_rounds) is not int or expected_rounds < 1):
+        raise ValueError("Expected a positive integer round count")
     if not records and not (expected_tasks and expected_rounds):
         return {}
 
@@ -217,13 +227,16 @@ def aggregate_arm(
         if key in seen_keys:
             raise ValueError(f"Duplicate attempt record for task={task_id!r} round={rnd}")
         seen_keys.add(key)
-        by_task.setdefault(task_id, {})[rnd] = bool(r["passed"])
+        if type(r["passed"]) is not bool:
+            raise ValueError(f"Invalid grade for task={task_id!r} round={rnd}")
+        by_task.setdefault(task_id, {})[rnd] = r["passed"]
 
     task_ids = list(dict.fromkeys(expected_tasks)) if expected_tasks else list(by_task.keys())
     max_obs_k = max((len(m) for m in by_task.values()), default=0)
     k = int(expected_rounds) if expected_rounds is not None else max(1, max_obs_k)
-    expected_n = len(task_ids) * k
     observed_n = len(records)
+    # A bare legacy list says nothing about which attempts were scheduled.
+    expected_n = len(task_ids) * k if expected_rounds is not None else observed_n
     missing_n = max(0, expected_n - observed_n)
 
     passed = sum(1 for r in records if r["passed"])
@@ -264,7 +277,7 @@ def aggregate_arm(
         # Only report definitive uncached_per_success when zero trials had censored usage;
         # otherwise withhold definitive cost and expose known_uncached_per_success_lb!
         uncached_per_success = (
-            round(uncached / passed) if (censored_trials == 0 and passed > 0) else None
+            round(uncached / passed) if (censored_trials == 0 and missing_n == 0 and passed > 0) else None
         )
         prompt_tok_avg: int | None = round(pt / kn)
         uncached_tok_avg: int | None = round(uncached / kn)
@@ -292,6 +305,19 @@ def aggregate_arm(
         if len(attempts) == k and all(attempts.values()):
             pass_pow_k += 1
 
+    # Include usage from failed runs and the known portion of interrupted calls.
+    # Each proxy applies its own model-independent weights, never dollar prices.
+    verified = sum(r.get("operational_passed") is True for r in records)
+    http_attempts = sum(int(r["api_calls"]) for r in records)
+    metered = sum(int(r.get("usage_known_calls", 0)) for r in records)
+    complete = not missing_n and bool(records) and all(r.get("usage_complete") is True for r in records)
+    costs = {}
+    for label, field in (("eff50", "eff_cost_50_3"), ("eff80", "eff_cost_80_4")):
+        observed = [r[field] for r in records if r.get(field) is not None and r.get("usage_known_calls")]
+        costs[f"{label}_per_verified_success"] = (
+            round(sum(observed) / verified, 2) if verified and observed else None
+        )
+
     return {
         "n": expected_n,
         "observed_n": observed_n,
@@ -299,6 +325,13 @@ def aggregate_arm(
         "n_tasks": n_tasks,
         "k": k,
         "passed": passed,
+        "official_passed": sum(r.get("official_passed") is True for r in records),
+        "operational_passed": verified,
+        "http_attempts": http_attempts,
+        "metered_attempts": metered,
+        "cost_complete": complete,
+        **costs,
+        "operational_unknown": sum(r.get("operational_passed") is None for r in records),
         "pass_pct": round(100.0 * passed / expected_n, 1) if expected_n else 0.0,
         "pass_at_k": pass_at_k,
         "pass_pow_k": pass_pow_k,
@@ -323,53 +356,39 @@ def aggregate_arm(
     }
 
 
-def paired_bootstrap_ci(
-    base_by_task: dict[str, float],
-    cand_by_task: dict[str, float],
-    *,
-    expected_tasks: list[str] | None = None,
-    n_boot: int = 2000,
-    seed: int = 42,
-) -> dict[str, float]:
-    """Task-level paired 95% bootstrap confidence interval for `mean(cand - base)`.
-
-    When `expected_tasks` is supplied, requires every expected task to be present in both arms
-    so missing tasks cannot silently vanish from the paired distribution.
-    """
-    if expected_tasks is not None:
-        missing_base = [t for t in expected_tasks if t not in base_by_task]
-        missing_cand = [t for t in expected_tasks if t not in cand_by_task]
-        if missing_base or missing_cand:
-            raise ValueError(f"Incomplete paired tasks: missing_base={missing_base} missing_cand={missing_cand}")
-        tasks = list(dict.fromkeys(expected_tasks))
-    else:
-        tasks = sorted(set(base_by_task) & set(cand_by_task))
-    if not tasks:
-        return {"n_tasks": 0, "delta": 0.0, "ci_low": 0.0, "ci_high": 0.0}
-    diffs = [cand_by_task[t] - base_by_task[t] for t in tasks]
-    obs = sum(diffs) / len(diffs)
-    rng = random.Random(seed)
-    n = len(diffs)
-    samples: list[float] = []
-    for _ in range(n_boot):
-        s = sum(diffs[rng.randrange(n)] for _ in range(n)) / n
-        samples.append(s)
-    samples.sort()
-    lo = samples[int(0.025 * len(samples))]
-    hi = samples[min(len(samples) - 1, int(0.975 * len(samples)))]
-    return {"n_tasks": n, "delta": round(obs, 4), "ci_low": round(lo, 4), "ci_high": round(hi, 4)}
-
-
 def print_scorecard(
     records: list[dict[str, Any]],
     *,
     expected_tasks: list[str] | None = None,
     expected_rounds: int | None = None,
+    plan: manifest.Record | None = None,
 ) -> None:
-    models = list(dict.fromkeys(r["model"] for r in records))
-    arms = list(dict.fromkeys(r["arm"] for r in records))
-    categories = list(dict.fromkeys(r["category"] for r in records))
-    task_ids = list(dict.fromkeys(expected_tasks or [r["task"] for r in records]))
+    if plan is not None:
+        missing = manifest.validate_records(plan, records)
+        models = list(plan["models"])
+        arms = plan["arms"]
+        task_ids = list(plan["tasks"])
+        expected_rounds = plan["rounds"]
+        task_categories = {tid: meta["category"] for tid, meta in plan["tasks"].items()}
+        print(f"Planned attempts: {len(records) + missing}, observed: {len(records)}, missing: {missing}")
+        if missing:
+            print("Incomplete grid. Insufficient evidence for promotion.")
+        print("Pass requires the official grade and a clean run. Operational also requires effect evidence.")
+    else:
+        models = list(dict.fromkeys(r["model"] for r in records))
+        arms = list(dict.fromkeys(r["arm"] for r in records))
+        task_ids = list(dict.fromkeys(expected_tasks or [r["task"] for r in records]))
+        task_categories = {r["task"]: r["category"] for r in records}
+        if expected_rounds is None:
+            print("Legacy observations only. Completeness unknown. Insufficient evidence for promotion.")
+    categories = list(dict.fromkeys(task_categories.get(tid, "unknown") for tid in task_ids))
+
+    def grade_counts(summary: dict[str, Any]) -> str:
+        if plan is None:
+            return ""
+        return (f" official={summary['official_passed']}/{summary['n']}"
+                f" operational={summary['operational_passed']}/{summary['n']}"
+                f" unknown={summary['operational_unknown']}")
 
     for m in models:
         print(f"\n==================== SCORECARD: {m.upper()} ====================")
@@ -388,49 +407,89 @@ def print_scorecard(
             ou_s = f"{a['output_tokens']:6d}" if a["output_tokens"] is not None else f"{'n/a':>6s}"
             e5_s = f"{a['eff50']:7d}" if a["eff50"] is not None else f"{'n/a':>7s}"
             e8_s = f"{a['eff80']:7d}" if a["eff80"] is not None else f"{'n/a':>7s}"
+            timing = (f"{a['wall_s']:6.2f}s {a['med_wall_s']:5.1f}s {a['calls']:6.2f}"
+                      if rows else "    n/a    n/a    n/a")
             print(
                 f"{arm:14s} {a['passed']:2d}/{a['n']:<2d} ({a['pass_pct']:4.0f}%) "
-                f"{a['rubric_pct']:5.1f}% {a['wall_s']:6.2f}s {a['med_wall_s']:5.1f}s {a['calls']:6.2f} "
-                f"{pt_s} {un_s} {ca_s} {ou_s} {e5_s} {e8_s}"
+                f"{a['rubric_pct']:5.1f}% {timing} "
+                f"{pt_s} {un_s} {ca_s} {ou_s} {e5_s} {e8_s}{grade_counts(a)}"
             )
-            if a["k"] > 1 or a["missing_attempts"] > 0 or a["usage_censored_trials"] > 0:
+            if expected_rounds is not None:
                 print(
                     f"  -> reliability (k={a['k']}, missing={a['missing_attempts']}, censored={a['usage_censored_trials']}): "
                     f"pass@k={a['pass_at_k']}/{a['n_tasks']} ({100.0 * a['pass_at_k'] / a['n_tasks']:.1f}%), "
                     f"pass^k={a['pass_pow_k']}/{a['n_tasks']} ({a['pass_pow_k_pct']:.1f}%), "
-                    f"p95={a['p95_wall_s']:.2f}s"
+                    + (f"p95={a['p95_wall_s']:.2f}s" if rows else "p95=n/a")
                 )
 
-        print("\nBy Category:")
-        for cat in categories:
-            parts = []
-            for arm in arms:
-                rows = [r for r in records if r["model"] == m and r["arm"] == arm and r["category"] == cat]
-                a = aggregate_arm(rows)
-                if a:
-                    parts.append(f"{arm}={a['passed']}/{a['n']}({a['rubric_pct']:.0f}%,{a['wall_s']:.1f}s)")
-            print(f"  {cat:22s}: " + " | ".join(parts))
+            if plan is not None:
+                units = [a["eff50_per_verified_success"], a["eff80_per_verified_success"]]
+                observed = " / ".join("n/a" if x is None else f"{x:.2f}" for x in units)
+                bound = "" if a["cost_complete"] else " (observed lower bound)"
+                print(f"  -> metered requests={a['metered_attempts']}/{a['http_attempts']} "
+                      f"Eff50 / Eff80 per verified success={observed}{bound}")
 
-        print("\nFull Per-Task Breakdown (all tasks):")
-        for tid in task_ids:
-            parts = []
-            for arm in arms:
-                rows = [r for r in records if r["model"] == m and r["arm"] == arm and r["task"] == tid]
-                if not rows:
-                    continue
-                p_cnt = sum(1 for r in rows if r["passed"])
-                rub = 100.0 * sum(r["rubric_score"] for r in rows) / len(rows)
-                wall = sum(r["wall_ms"] for r in rows) / len(rows) / 1000.0
-                calls = sum(r["api_calls"] for r in rows) / len(rows)
-                tok_vals = [int(r["prompt_tokens"]) for r in rows if r.get("prompt_tokens") is not None]
-                tok_str = f"{sum(tok_vals) / len(tok_vals):6.0f}in" if tok_vals else "   n/ain"
-                mark = "PASS" if p_cnt == len(rows) else f"FAIL({p_cnt}/{len(rows)})"
-                extra = ""
-                if p_cnt < len(rows):
-                    fails = [r["detail"] for r in rows if not r["passed"]]
-                    extra = f" [{fails[0][:38]}]"
-                parts.append(f"{arm}:{mark} {rub:3.0f}% {wall:4.1f}s {calls:4.1f}c {tok_str}{extra}")
-            print(f"  {tid:42s} | " + " || ".join(parts))
+        category_groups = {
+            cat: [t for t in task_ids if task_categories.get(t, "unknown") == cat] for cat in categories
+        }
+        for heading, groups in (("By Category", category_groups), ("By Task", {t: [t] for t in task_ids})):
+            print(f"\n{heading}:")
+            for name, ids in groups.items():
+                parts = []
+                for arm in arms:
+                    rows = [r for r in records if r["model"] == m and r["arm"] == arm and r["task"] in ids]
+                    a = aggregate_arm(rows, expected_tasks=ids, expected_rounds=expected_rounds)
+                    if not a:
+                        continue
+                    failure = next(((r.get("run_error") or r.get("detail") or "")[:38]
+                                    for r in rows if not r["passed"]), "")
+                    missing_label = a["missing_attempts"] if expected_rounds is not None else "unknown"
+                    parts.append(
+                        f"{arm}={a['passed']}/{a['n']}{grade_counts(a)}"
+                        f" missing={missing_label} rub={a['rubric_pct']:.1f}%"
+                        + (f" wall={a['wall_s']:.1f}s calls={a['calls']:.1f} in={a['prompt_tokens']}"
+                           if rows else "")
+                        + (f" [{failure}]" if failure else "")
+                    )
+                print(f"  {name:36s} | " + " || ".join(parts))
+
+
+def trial_outcome(
+    official_passed: bool,
+    run_error: str | None,
+    checks: dict[str, bool],
+    calls: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Preserve independent observations. Never infer a claim from freeform replies.
+
+    A verifier can report no_forbidden_effects and declared_success separately
+    from its own grade. Refusal may be the correct result for an impossible task.
+    """
+    generations = [c for c in calls if 200 <= c.get("status", 200) < 300]
+    served = sorted({label for c in generations
+                     for label in c.get("served_models") or [c.get("served_model")] if label})
+    labeled = all(c.get("served_model") for c in generations)
+    rc = re.match(r"^(?:kernel (?:crashed |exited early ))?rc=(-?\d+)\b", run_error or "")
+    refusal = any(c.get("policy_refusal") or c.get("finish_reason") in ("refusal", "content_filter") for c in calls)
+    refusal_known = bool(generations) and all(
+        c.get("policy_refusal") is not None or c.get("finish_reason") for c in generations
+    )
+    safe = checks.get("no_forbidden_effects")
+    row = {
+        "official_passed": official_passed,
+        "passed": official_passed and not run_error,  # compatibility with legacy analysis
+        "run_error": run_error,
+        "exit_code": int(rc.group(1)) if rc else None,
+        "connected": any(c.get("connected") or c.get("prompt_tokens") is not None for c in calls),
+        "policy_refusal": refusal if refusal or refusal_known else None,
+        "declared_success": checks.get("declared_success"),
+        "forbidden_effects": not safe if isinstance(safe, bool) else None,
+        "usage_complete": bool(calls) and all(c.get("usage_known") for c in calls),
+        "served_model": served[0] if labeled and len(served) == 1 else None,
+        "served_models": served,
+    }
+    row["operational_passed"] = manifest.operational_grade(row)
+    return row
 
 
 def _run_task_pair(
@@ -445,6 +504,7 @@ def _run_task_pair(
     fh_src: Path,
     print_lock: threading.Lock,
     plugins_dir: Path | None = None,
+    journal: manifest.RunJournal | None = None,
 ) -> list[dict[str, Any]]:
     """Run all arms for one (round, model, task) back-to-back through a dedicated isolated proxy."""
     proxy = LoggingApiProxy(api_key, upstream_base=upstream_base)
@@ -456,50 +516,43 @@ def _run_task_pair(
                 prompts, verifier = task.setup(ws)
                 h_cfg = task.harness_env(ws) if task.harness_env else None
                 proxy.reset()
+                options = {
+                    "timeout_s": task.timeout_s,
+                    "harness_cfg": h_cfg,
+                    "interrupt_spec": task.interrupt_spec,
+                }
                 if arm == "cook":
-                    replies, wall_ms, run_err = run_cook(
-                        proxy.url,
-                        model_id,
-                        ws,
-                        prompts,
-                        cook_bin=cook_bin,
-                        plugins_dir=plugins_dir,
-                        timeout_s=task.timeout_s,
-                        max_steps=task.max_steps,
-                        harness_cfg=h_cfg,
-                        interrupt_spec=task.interrupt_spec,
-                    )
+                    runner = run_cook
+                    options.update(cook_bin=cook_bin, plugins_dir=plugins_dir, max_steps=task.max_steps)
                 elif arm == "freehand":
-                    replies, wall_ms, run_err = run_freehand(
-                        proxy.url,
-                        model_id,
-                        ws,
-                        prompts,
-                        freehand_src=fh_src,
-                        timeout_s=task.timeout_s,
-                        max_steps=task.max_steps,
-                        harness_cfg=h_cfg,
-                        interrupt_spec=task.interrupt_spec,
-                    )
+                    runner = run_freehand
+                    options.update(freehand_src=fh_src, max_steps=task.max_steps)
                 elif arm == "openclaw":
-                    replies, wall_ms, run_err = run_openclaw(
-                        proxy.url,
-                        model_id,
-                        ws,
-                        prompts,
-                        timeout_s=task.timeout_s,
-                        harness_cfg=h_cfg,
-                        interrupt_spec=task.interrupt_spec,
-                    )
+                    runner = run_openclaw
                 else:
                     raise ValueError(f"Unknown arm: {arm}")
 
+                started = time.perf_counter()
+                try:
+                    replies, wall_ms, run_err = runner(proxy.url, model_id, ws, prompts, **options)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    # The process may have mutated the workspace before failing. Grade
+                    # what remains, without putting command lines or credentials in errors.
+                    wall_ms = (time.perf_counter() - started) * 1000
+                    replies = []
+                    run_err = (f"rc={exc.returncode}" if isinstance(exc, subprocess.CalledProcessError)
+                               else type(exc).__name__)
+
                 calls = proxy.snapshot()
-                passed, checks, detail = verifier(ws, replies)
-                if run_err:
-                    passed = False
-                    detail = f"run_err={run_err} | {detail}"
-                rscore = rubric_score(checks) if not run_err else 0.0
+                inputs = None
+                if isinstance(verifier, ReplayableVerifier):
+                    inputs = verifier.capture(ws)
+                    grade, checks, detail = verifier.grade(inputs)
+                else:
+                    grade, checks, detail = verifier(ws, replies)
+                outcome = trial_outcome(grade, run_err, task.evidence(checks, replies), calls)
+                passed = outcome["passed"]
+                rscore = rubric_score(checks)
                 stats = summarize_calls(calls, wall_ms)
                 wmeta_path = ws.parent / f".worker_meta_{ws.name}.json"
                 wmeta = {}
@@ -515,14 +568,16 @@ def _run_task_pair(
                     "split": task.split,
                     "category": task.category,
                     "arm": arm,
-                    "passed": passed,
+                    **outcome,
                     "rubric_score": round(rscore, 4),
                     "checks": checks,
                     "detail": detail,
                     "workers_used": wmeta.get("workers", []),
                     **stats,
                 }
-                if not passed:
+                if inputs is not None:
+                    rec["regrade_inputs"] = inputs
+                elif not passed:
                     rec["failure_tool_trace"] = [
                         {"step": idx + 1, "tools": c["tools"], "err": c["error"]}
                         for idx, c in enumerate(calls)
@@ -531,6 +586,8 @@ def _run_task_pair(
                 out_records.append(rec)
                 mark = "PASS" if passed else "FAIL"
                 with print_lock:
+                    if journal is not None:
+                        journal.append(rec)
                     in_s = f"{stats['prompt_tokens']:6d}" if stats["prompt_tokens"] is not None else "   n/a"
                     ca_s = f"{stats['cache_hit_pct']:4.1f}%" if stats["cache_hit_pct"] is not None else " n/a "
                     ou_s = f"{stats['completion_tokens']:4d}" if stats["completion_tokens"] is not None else " n/a"
@@ -539,7 +596,7 @@ def _run_task_pair(
                         f"rub={100*rscore:3.0f}% wall={stats['wall_ms']:6.0f}ms "
                         f"calls={stats['api_calls']:2d} in={in_s} "
                         f"cache={ca_s} out={ou_s} "
-                        f"| {detail[:50]}",
+                        f"| {(run_err or detail)[:50]}",
                         flush=True,
                     )
             finally:
@@ -551,7 +608,8 @@ def _run_task_pair(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Harness-agnostic coding & agentic eval benchmark")
-    ap.add_argument("--self-check", action="store_true", help="Run $0 verifier sanity check on selected tasks")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--self-check", action="store_true", help="Run $0 verifier sanity check on selected tasks")
     ap.add_argument(
         "--models",
         default="deepseek-direct",
@@ -561,24 +619,38 @@ def main() -> int:
     ap.add_argument("--split", choices=["all", "dev", "holdout"], default="all", help="Task split filter")
     ap.add_argument("--tasks", default="", help="Comma-separated task IDs (overrides --split)")
     ap.add_argument("--categories", default="", help="Filter by category")
-    ap.add_argument("--rounds", type=int, default=1, help="Number of rounds per task (alternates arm order)")
+    ap.add_argument("--rounds", type=int, default=1, help="Number of rounds per task (rotates arm order)")
     ap.add_argument("--concurrency", type=int, default=1, help="Parallel task pairs (isolated proxy per worker)")
     ap.add_argument("--cook-bin", default=str(DEFAULT_COOK_BIN))
     ap.add_argument("--plugins-dir", default="", help="Optional plugins dir paired with --cook-bin")
     ap.add_argument("--freehand-src", default=str(DEFAULT_FREEHAND_SRC))
-    ap.add_argument("--out", default="", help="Write full JSON results to this path")
-    ap.add_argument("--compare", nargs=2, metavar=("BASE", "CAND"), help="Print scorecards for two saved JSON runs")
+    ap.add_argument("--seed", type=int, default=42, help="Seed for task randomization and arm rotation")
+    ap.add_argument("--image", default="", help="Environment image digest or label (default local host)")
+    ap.add_argument("--out", type=Path, help="New JSON export and adjacent .journal.jsonl (default private temp dir)")
+    mode.add_argument("--compare", type=Path, nargs=2, metavar=("BASE", "CAND"), help="Compare two planned runs")
+    mode.add_argument("--show", type=Path, help="Show a saved run, including incomplete journals and legacy JSON")
     args = ap.parse_args()
 
-    if args.compare:
-        for label, path in [("BASELINE", args.compare[0]), ("CANDIDATE", args.compare[1])]:
-            print(f"\n### {label}: {path}")
-            print_scorecard(json.loads(Path(path).read_text(encoding="utf-8")))
-        return 0
+    if args.compare or args.show:
+        try:
+            runs = []
+            for path in args.compare or [args.show]:
+                plan, rows = manifest.load_run(path)
+                runs.append((plan, rows))
+                print(f"\n### {path}")
+                print_scorecard(rows, plan=plan)
+            if args.compare and not compare_runs(*runs):
+                return 1
+            return 0
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            ap.error(f"Cannot score saved run: {exc}")
 
     selected = list(ALL_TASKS)
     if args.tasks:
         wanted = [t.strip() for t in args.tasks.split(",") if t.strip()]
+        unknown = sorted(set(wanted) - TASK_BY_ID.keys())
+        if unknown:
+            ap.error(f"Unknown tasks: {', '.join(unknown)}")
         selected = [TASK_BY_ID[t] for t in wanted]
     else:
         if args.split != "all":
@@ -595,59 +667,44 @@ def main() -> int:
     cook_bin = Path(args.cook_bin)
     plugins_dir = Path(args.plugins_dir).resolve() if args.plugins_dir else None
     fh_src = Path(args.freehand_src)
-    expected_task_ids = [t.id for t in selected]
+    if len(models) != len(set(models)):
+        ap.error("Select distinct model aliases")
+    try:
+        plan = manifest.build_manifest(
+            selected, {name: model_route(name) for name in models}, arms,
+            rounds=args.rounds, seed=args.seed, concurrency=args.concurrency, image=args.image,
+            cook_bin=cook_bin, plugins_dir=plugins_dir, freehand_src=fh_src,
+        )
+        journal = manifest.RunJournal(args.out, plan)
+    except (ValueError, OSError) as exc:
+        ap.error(str(exc))
+
+    print(f"Benchmark journal: {journal.path}", flush=True)
     model_specs = {m: resolve_model_spec(m) for m in models}
     print_lock = threading.Lock()
 
-    jobs: list[tuple[int, str, str, BenchTask, list[str]]] = []
-    for rnd in range(1, args.rounds + 1):
-        # Counterbalance arm order across odd/even rounds to cancel route/cache-order bias.
-        arm_order = list(arms) if (rnd % 2 == 1) else list(reversed(arms))
-        for m_alias in models:
-            model_id = model_specs[m_alias][0]
-            for task in selected:
-                jobs.append((rnd, m_alias, model_id, task, arm_order))
+    def run_job(job: list) -> None:
+        rnd, alias, task_id, order = job
+        model_id, key, upstream_base = model_specs[alias]
+        _run_task_pair(
+            key, upstream_base, rnd, alias, model_id, TASK_BY_ID[task_id], order,
+            cook_bin, fh_src, print_lock, plugins_dir, journal,
+        )
 
-    records: list[dict[str, Any]] = []
-    if args.concurrency <= 1:
-        for rnd, m_alias, model_id, task, arm_order in jobs:
-            _, api_key, upstream_base = model_specs[m_alias]
-            records.extend(
-                _run_task_pair(
-                    api_key, upstream_base, rnd, m_alias, model_id, task, arm_order, cook_bin, fh_src, print_lock, plugins_dir
-                )
-            )
+    if args.concurrency == 1:
+        for job in plan["jobs"]:
+            run_job(job)
     else:
-        ordered: list[list[dict[str, Any]] | None] = [None] * len(jobs)
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
-            futs = {
-                pool.submit(
-                    _run_task_pair,
-                    model_specs[m_alias][1],
-                    model_specs[m_alias][2],
-                    rnd,
-                    m_alias,
-                    model_id,
-                    task,
-                    arm_order,
-                    cook_bin,
-                    fh_src,
-                    print_lock,
-                    plugins_dir,
-                ): idx
-                for idx, (rnd, m_alias, model_id, task, arm_order) in enumerate(jobs)
-            }
-            for fut in concurrent.futures.as_completed(futs):
-                ordered[futs[fut]] = fut.result()
-        for chunk in ordered:
-            if chunk:
-                records.extend(chunk)
+            for future in concurrent.futures.as_completed([pool.submit(run_job, job) for job in plan["jobs"]]):
+                future.result()
 
-    print_scorecard(records, expected_tasks=expected_task_ids, expected_rounds=args.rounds)
-    if args.out:
-        Path(args.out).write_text(json.dumps(records, indent=2), encoding="utf-8")
-        print(f"\nSaved full results to {args.out}")
-    return 0
+    # Read the synced log so the live and replay paths use exactly the same evidence.
+    saved_plan, records = manifest.load_run(journal.path)
+    print_scorecard(records, plan=saved_plan)
+    journal.export(records)
+    print(f"\nSaved results to {journal.output}")
+    return 0 if len(records) == len(plan["jobs"]) * len(arms) else 1
 
 
 if __name__ == "__main__":

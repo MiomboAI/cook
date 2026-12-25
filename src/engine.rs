@@ -5,10 +5,10 @@
 //! is an executable plugin at `plugins/engines/<name>/run` (or `COOK_COMMAND`).
 
 use crate::api_engine::{ApiEngine, ApiProtocol};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorKind, Result};
 use crate::store::{find_plugin, signal_pgid, Layout, PluginKind, ThreadConfig, TurnProgress};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -548,6 +548,8 @@ pub struct EngineRegistry {
     layout: Layout,
     default_engine: Arc<dyn Engine>,
     default_fallback: Option<Arc<dyn Engine>>,
+    // Snapshot at startup. The thread itself cannot change the kernel's list of destinations.
+    thread_api_urls: Option<HashSet<String>>,
     cache: Mutex<HashMap<EngineCacheKey, Arc<dyn Engine>>>,
 }
 
@@ -567,10 +569,14 @@ impl EngineRegistry {
         default_engine: Arc<dyn Engine>,
         default_fallback: Option<Arc<dyn Engine>>,
     ) -> Self {
+        let thread_api_urls = layout
+            .resolve_env(&["COOK_THREAD_API_URLS"])
+            .map(|list| list.split_whitespace().map(str::to_owned).collect());
         Self {
             layout,
             default_engine,
             default_fallback,
+            thread_api_urls,
             cache: Mutex::new(HashMap::new()),
         }
     }
@@ -620,6 +626,15 @@ impl EngineRegistry {
             && target_name == default_name.to_ascii_lowercase()
         {
             return Ok(Arc::clone(&self.default_engine));
+        }
+
+        // Check before credentials, cache lookup, HTTPS warmup or transcript loading.
+        if let (Some(allowed), Some(url)) = (&self.thread_api_urls, &c.api_url) {
+            if !allowed.contains(url.trim()) {
+                return Err(Error::invalid_input(
+                    "thread API URL is not permitted by COOK_THREAD_API_URLS",
+                ));
+            }
         }
 
         // Custom endpoints (e.g. DeepSeek/Gemini/vLLM via --api-url) have no shared default model,
@@ -784,6 +799,18 @@ fn terminate_process_group(child: &mut std::process::Child) {
     }
 }
 
+/// A trusted wrapper can reject a turn before invoking its agent. Only a complete
+/// control record on stderr with no stdout (including progress) permits replay.
+fn preflight_rejection(stderr: &str) -> Option<Error> {
+    let (kind, message) = match stderr.strip_suffix('\n').unwrap_or(stderr) {
+        "COOK_PREFLIGHT_V1 stale_session" => (ErrorKind::StaleSession, "unknown plugin session"),
+        "COOK_PREFLIGHT_V1 rate_limited" => (ErrorKind::RateLimited, "plugin rate limited"),
+        "COOK_PREFLIGHT_V1 unavailable" => (ErrorKind::PreflightUnavailable, "plugin unavailable"),
+        _ => return None,
+    };
+    Some(Error::with_kind(kind, message))
+}
+
 /// Spawn one engine plugin turn in `req.workdir`, honoring `req.poll_interrupt` (cancel) and relaying
 /// streamed `{"partial": ...}` and `{"progress": ...}` stdout lines to `req.on_delta` / `req.on_progress`.
 fn run_subprocess(
@@ -861,16 +888,17 @@ fn run_subprocess(
     let mut poll_ms = 1u64;
     let status = loop {
         forward_stream();
-        match child
-            .try_wait()
-            .map_err(|err| Error::msg(format!("waiting on {}: {err}", program.display())))?
-        {
+        match child.try_wait().map_err(|err| {
+            Error::msg(format!("waiting on {}: {err}", program.display())).with_side_effects()
+        })? {
             Some(status) => break status,
             None => {
                 if let Some(poll) = poll_interrupt {
                     if matches!(poll(InterruptMask::CancelOnly), Some(TurnInterrupt::Cancel)) {
                         terminate_process_group(&mut child);
-                        return Err(Error::cancelled("turn cancelled by operator"));
+                        return Err(
+                            Error::cancelled("turn cancelled by operator").with_side_effects()
+                        );
                     }
                 }
                 if Instant::now() >= deadline {
@@ -881,7 +909,8 @@ fn run_subprocess(
                         format!("engine timed out: {}", program.display())
                     } else {
                         format!("engine timed out: {}: {tail}", program.display())
-                    }));
+                    })
+                    .with_side_effects());
                 }
                 thread::sleep(Duration::from_millis(poll_ms));
                 poll_ms = (poll_ms * 2).min(15);
@@ -894,18 +923,19 @@ fn run_subprocess(
     {
         thread::sleep(Duration::from_millis(5));
     }
-    if out_handle.is_finished() {
-        let _ = out_handle.join();
-    }
-    if err_handle.is_finished() {
-        let _ = err_handle.join();
-    }
+    let clean_stdout = out_handle.is_finished() && out_handle.join().unwrap_or(false);
+    let clean_stderr = err_handle.is_finished() && err_handle.join().unwrap_or(false);
     forward_stream();
 
     let stdout = read_ring(&out_buf);
     let stderr = read_ring(&err_buf);
     if status.success() {
         return Ok(stdout);
+    }
+    if status.code() == Some(78) && clean_stdout && clean_stderr && stdout.is_empty() {
+        if let Some(err) = preflight_rejection(&stderr) {
+            return Err(err);
+        }
     }
     let tail = tail_chars(stderr.trim(), 500);
     let prefix = match status.code() {
@@ -916,10 +946,11 @@ fn run_subprocess(
         prefix
     } else {
         format!("{prefix}: {tail}")
-    }))
+    })
+    .with_side_effects())
 }
 
-fn wait_handle_grace(handle: &thread::JoinHandle<()>, grace: Duration) {
+fn wait_handle_grace(handle: &thread::JoinHandle<bool>, grace: Duration) {
     let deadline = Instant::now() + grace;
     while !handle.is_finished() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
@@ -946,12 +977,13 @@ fn drain_capped<R: Read + Send + 'static>(
     mut reader: R,
     cap: usize,
     sink: Arc<Mutex<VecDeque<u8>>>,
-) -> thread::JoinHandle<()> {
+) -> thread::JoinHandle<bool> {
     thread::spawn(move || {
         let mut chunk = [0u8; 8_192];
         loop {
             match reader.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => return true,
+                Err(_) => return false,
                 Ok(n) => {
                     let mut buf = sink.lock().expect("pipe buffer lock poisoned");
                     push_ring(&mut buf, &chunk[..n], cap);
@@ -975,17 +1007,19 @@ fn drain_lines_with_partials<R: Read + Send + 'static>(
     cap: usize,
     sink: Arc<Mutex<VecDeque<u8>>>,
     events: mpsc::Sender<PluginStreamEvent>,
-) -> thread::JoinHandle<()> {
+) -> thread::JoinHandle<bool> {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut line = Vec::new();
+        let mut streamed = false;
         loop {
             line.clear();
             let read_res = (&mut reader)
                 .take(MAX_STREAM_LINE_BYTES)
                 .read_until(b'\n', &mut line);
             match read_res {
-                Ok(0) | Err(_) => break,
+                Ok(0) => return !streamed,
+                Err(_) => return false,
                 Ok(_) => {
                     let trimmed_start = line
                         .iter()
@@ -1002,6 +1036,7 @@ fn drain_lines_with_partials<R: Read + Send + 'static>(
                         if let Ok(v) = serde_json::from_slice::<Value>(trimmed_start) {
                             if v.get("response").is_none() {
                                 if let Some(text) = v.get("partial").and_then(Value::as_str) {
+                                    streamed = true;
                                     let _ =
                                         events.send(PluginStreamEvent::Partial(text.to_string()));
                                     continue;
@@ -1010,6 +1045,7 @@ fn drain_lines_with_partials<R: Read + Send + 'static>(
                                     if let Ok(prog) =
                                         serde_json::from_value::<TurnProgress>(prog_val.clone())
                                     {
+                                        streamed = true;
                                         let _ = events.send(PluginStreamEvent::Progress(prog));
                                         continue;
                                     }

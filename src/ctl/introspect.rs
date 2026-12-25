@@ -864,28 +864,38 @@ fn read_recent_events_for_addr(layout: &Layout, addr: &str, tail: usize) -> Vec<
 }
 
 fn latest_thread_model(layout: &Layout) -> Option<String> {
-    let entries = fs::read_dir(layout.threads_dir()).ok()?;
-    let mut best: Option<(u64, String)> = None;
-    for entry in entries.flatten() {
+    // Status on a new address scans every thread. Skip deserializing nested
+    // usage counters, config and catch-up messages that this lookup never uses.
+    #[derive(serde::Deserialize)]
+    struct LatestModel {
+        last_model: String,
+        updated_ms: Option<u64>,
+    }
+
+    let mut best: Option<LatestModel> = None;
+    let mut raw = Vec::new();
+    for entry in fs::read_dir(layout.threads_dir()).ok()?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&path) else {
+        let Ok(mut file) = fs::File::open(&path) else {
             continue;
         };
-        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        raw.clear();
+        if file.read_to_end(&mut raw).is_err() {
+            continue;
+        }
+        let Ok(model) = serde_json::from_slice::<LatestModel>(&raw) else {
             continue;
         };
-        let Some(model) = val.get("last_model").and_then(Value::as_str) else {
-            continue;
-        };
-        let updated = val.get("updated_ms").and_then(Value::as_u64).unwrap_or(0);
-        if best.as_ref().is_none_or(|(ts, _)| updated > *ts) {
-            best = Some((updated, model.to_string()));
+        if best.as_ref().is_none_or(|prev| {
+            model.updated_ms.unwrap_or_default() > prev.updated_ms.unwrap_or_default()
+        }) {
+            best = Some(model);
         }
     }
-    best.map(|(_, m)| m)
+    best.map(|model| model.last_model)
 }
 
 fn summarize_workers(layout: &Layout) -> Value {
@@ -947,6 +957,42 @@ fn summarize_workers(layout: &Layout) -> Value {
 mod tests {
     use super::*;
     use crate::store::{EventKind, LogDirection, NewMemoryEntry};
+
+    #[test]
+    fn latest_model_reads_only_top_level_fields_and_skips_invalid_threads() {
+        let dir = std::env::temp_dir().join(next_id("cook-latest-model"));
+        let layout = Layout::new(dir.clone());
+        layout.ensure_dirs().expect("dirs");
+        let save = |name: &str, value: Value| {
+            write_json_atomic(&layout.threads_dir().join(name), &value).expect("save thread");
+        };
+        assert_eq!(latest_thread_model(&layout), None);
+        save("legacy.json", json!({"last_model": "old"}));
+        assert_eq!(latest_thread_model(&layout).as_deref(), Some("old"));
+        save(
+            "new.json",
+            json!({
+                "last_model": "latest", "updated_ms": 42,
+                "usage": {"http_attempts": 99, "http_retries_by_cause": {"transport": 12}},
+                "fallback_catchup": "large history ".repeat(1000)
+            }),
+        );
+        save(
+            "older.json",
+            json!({"last_model":"older", "updated_ms": 38}),
+        );
+        save(
+            "missing.json",
+            json!({"updated_ms": 43, "config": {"last_model": "nested"}}),
+        );
+        save(
+            "other.txt",
+            json!({"updated_ms": 44, "last_model": "irrelevant"}),
+        );
+        fs::write(layout.threads_dir().join("torn.json"), "{").unwrap();
+        assert_eq!(latest_thread_model(&layout).as_deref(), Some("latest"));
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn read_recent_events_backward_chunk_scan_returns_exact_chronological_tail() {

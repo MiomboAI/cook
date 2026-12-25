@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -97,6 +98,17 @@ def ensure_private_dir(path: Path) -> None:
         pass
 
 
+def _sync_dir(path: Path) -> None:
+    try:
+        dfd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
 def atomic_write_bytes(path: Path, payload: bytes, *, sync_dir: bool = False) -> None:
     """Write raw bytes atomically with mode 0600 inside a 0700 parent directory."""
     global _SEQ
@@ -117,14 +129,7 @@ def atomic_write_bytes(path: Path, payload: bytes, *, sync_dir: bool = False) ->
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
         if sync_dir:
-            try:
-                dfd = os.open(path.parent, os.O_RDONLY)
-                try:
-                    os.fsync(dfd)
-                finally:
-                    os.close(dfd)
-            except OSError:
-                pass
+            _sync_dir(path.parent)
     except Exception:
         try:
             tmp.unlink(missing_ok=True)
@@ -191,20 +196,21 @@ def push_signal(
     ts_ms: int | None = None,
 ) -> Path:
     """Push a standard non-ambient `kind: "signal"` wake-up into `state/inbox/`."""
-    return push_inbox(
-        root,
-        {
-            "id": sig_id,
-            "addr": addr,
-            "kind": "signal",
-            "sender": sender,
-            "text": text,
-            "ts_ms": ts_ms if ts_ms is not None else now_ms(),
-            "from_bot": False,
-            "ambient": False,
-            "addressed_to_other": False,
-        },
-    )
+    return push_inbox(root, _signal_event(addr, sig_id, sender, text, ts_ms))
+
+
+def _signal_event(addr: str, sig_id: str, sender: str, text: str, ts_ms: int | None) -> dict[str, Any]:
+    return {
+        "id": sig_id,
+        "addr": addr,
+        "kind": "signal",
+        "sender": sender,
+        "text": text,
+        "ts_ms": ts_ms if ts_ms is not None else now_ms(),
+        "from_bot": False,
+        "ambient": False,
+        "addressed_to_other": False,
+    }
 
 
 def poll_outbox(root: Path, plugin_name: str) -> Iterator[tuple[Path, dict[str, Any]]]:
@@ -1605,11 +1611,68 @@ class WebSocketClient:
 
 WORKER_SPAWN_GRACE_MS = 5_000
 WORKER_SCHEMA_VERSION = 2
+MAX_NOTIFY_PREVIEW_CHARS = 1500
+
+
+def _read_proc_start_ticks(pid: int | None) -> int | None:
+    """Return Linux `/proc/<pid>/stat` start-time ticks (field 22) to guard against PID reuse."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    stat_path = Path(f"/proc/{pid}/stat")
+    if not stat_path.is_file():
+        return None
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="replace")
+        # Field 2 (`comm`) may contain spaces/parens; split after the final ')'.
+        rparen = raw.rfind(")")
+        if rparen < 0:
+            return None
+        fields = raw[rparen + 2 :].split()
+        # After comm (field 2), index 19 corresponds to field 22 (starttime).
+        return int(fields[19]) if len(fields) > 19 else None
+    except Exception:
+        return None
+
+
+def _is_same_proc(pid: int | None, expected_ticks: int | None) -> bool:
+    if not is_pid_alive(pid):
+        return False
+    if expected_ticks is not None:
+        live_ticks = _read_proc_start_ticks(pid)
+        if live_ticks is not None and live_ticks != expected_ticks:
+            return False
+    return True
+
+
+def _has_live_send_marker(wdir: Path) -> bool:
+    """True if any live `workers send` caller is currently awaiting synchronous output."""
+    active = False
+    for p in wdir.glob("send_active.*"):
+        suffix = p.name.split(".", 1)[1]
+        pid = int(suffix) if suffix.isdigit() else None
+        if pid is not None and is_pid_alive(pid):
+            active = True
+        else:
+            p.unlink(missing_ok=True)
+    legacy = wdir / "send_active"
+    if legacy.is_file():
+        try:
+            raw = legacy.read_text(encoding="utf-8").strip()
+            pid = int(raw) if raw.isdigit() else None
+            if pid is not None and is_pid_alive(pid):
+                active = True
+            else:
+                legacy.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return active
 
 
 def update_worker_meta_locked(
     wdir: Path,
     mutator: Any,
+    *,
+    sync_dir: bool = False,
 ) -> dict[str, Any] | None:
     """Serialize `state/workers/<name>/meta.json` read-modify-write across processes via `flock`."""
     import fcntl
@@ -1624,7 +1687,7 @@ def update_worker_meta_locked(
             return None
         cur = json.loads(meta_path.read_text(encoding="utf-8"))
         mutator(cur)
-        atomic_write_json(meta_path, cur)
+        atomic_write_json(meta_path, cur, sync_dir=sync_dir)
         return cur
     finally:
         try:
@@ -1634,67 +1697,180 @@ def update_worker_meta_locked(
         os.close(fd)
 
 
-def claim_worker_completion(wdir: Path, owner: str) -> bool:
-    """Atomically claim single-owner completion handling for a worker (`wait`, `read`, `send`, `notify`, `heartbeat`).
+def worker_completion_paths(wdir: Path, meta: dict[str, Any]) -> tuple[Path, Path]:
+    """The pending and visible names are in one directory for an atomic Maildir handoff."""
+    inbox = wdir.parents[1] / "inbox"
+    key = hashlib.sha256(meta["completion_id"].encode("utf-8")).hexdigest()
+    stem = f"{meta['completion_staged_ms']:013d}-worker-{key}"
+    return inbox / f".{stem}.pending", inbox / f"{stem}.json"
 
-    Returns True iff this caller won the claim (first non-consumed/non-published claimant).
-    """
-    won = [False]
+
+def _stage_worker_completion(wdir: Path, meta: dict[str, Any], addr: str) -> None:
+    """Freeze the event before committing the claim, including its identity and destination."""
+    name = meta.get("name") or wdir.name
+    if meta.get("status") == "failed":
+        preview = str(meta.get("error") or "(no error output)")
+    else:
+        try:
+            result = json.loads((wdir / "result.json").read_text(encoding="utf-8"))
+            preview = str(result.get("response") or "")
+        except (OSError, ValueError, AttributeError):
+            preview = ""
+    preview = preview.strip()
+    if len(preview) > MAX_NOTIFY_PREVIEW_CHARS:
+        preview = preview[:MAX_NOTIFY_PREVIEW_CHARS] + "\n…(truncated; run `cook ctl workers read` for full output)"
+    duration = float(meta.get("duration_ms") or 0) / 1000.0
+    text = (
+        f"Worker `{name}` ({meta.get('engine')}, model={meta.get('served_model') or 'default'}) {meta['status']} "
+        f"in {duration:.1f}s (exit={meta.get('exit_code')}, session_id={meta.get('session_id') or 'none'}).\n"
+        f"Full output: `cook ctl workers read {name}`\n\n{preview or '(empty output)'}"
+    )
+    ts = int(meta.get("finished_ms") or now_ms())
+    meta["completion_staged_ms"] = ts
+    pending, _ = worker_completion_paths(wdir, meta)
+    event = _signal_event(addr, meta["completion_id"], f"worker:{name}", text, ts)
+    atomic_write_json(pending, event, sync_dir=True)
+
+
+def _record_publication(cur: dict[str, Any]) -> None:
+    cur["completion_state"] = "published"
+    cur["completion_notified_ms"] = now_ms()
+    cur.pop("notify_error", None)
+
+
+def _claim_completion_locked(
+    wdir: Path, cur: dict[str, Any], owner: str, addr: str | None = None,
+) -> bool:
+    """Claim an unhandled completion, taking over only a provably abandoned claim."""
+    state = cur.get("completion_state")
+    if state in ("published", "consumed", "ambiguous_legacy"):
+        return False
+    if (wdir / "notify_consumed").exists():
+        cur["completion_state"] = "consumed"
+        return False
+    if cur.get("completion_staged_ms"):
+        pending, _ = worker_completion_paths(wdir, cur)
+        # A committed stage disappears only via rename into the inbox. This remains
+        # evidence of enqueue even after the kernel has already removed the signal.
+        try:
+            pending.stat()
+        except FileNotFoundError:
+            _record_publication(cur)
+            return False
+    if state == "claimed" or cur.get("completion_claimed_by") is not None:
+        pid = cur.get("completion_claim_pid")
+        if not isinstance(pid, int) or pid <= 0 or _is_same_proc(pid, cur.get("completion_claim_start_ticks")):
+            return False  # live or pre-upgrade claimant without reliable ownership evidence
+        if cur.get("completion_claimed_by") in ("notify", "heartbeat") and not cur.get("completion_staged_ms"):
+            return False
+    if not cur.get("completion_id"):
+        cur["completion_id"] = f"cmp-{cur.get('name') or wdir.name}-{cur.get('finished_ms') or now_ms()}"
+    if owner in ("notify", "heartbeat"):
+        if (
+            cur.get("no_notify") or cur.get("notify_addr", "") is None
+            or cur.get("status") == "killed" or (wdir / "killed").exists()
+            or _has_live_send_marker(wdir)
+        ):
+            return False
+        target = cur.get("notify_addr") or addr
+        if target and not cur.get("completion_staged_ms"):
+            _stage_worker_completion(wdir, cur, target)
+    cur["completion_claimed_by"] = owner
+    cur["completion_claimed_ms"] = now_ms()
+    cur["completion_claim_pid"] = os.getpid()
+    cur["completion_claim_start_ticks"] = _read_proc_start_ticks(os.getpid())
+    cur["completion_state"] = "claimed"
+    return True
+
+
+def claim_worker_completion(wdir: Path, owner: str) -> bool:
+    """Claim completion handling without enqueueing a wake."""
+    won = False
 
     def _claim(cur: dict[str, Any]) -> None:
-        cstate = cur.get("completion_state")
-        if cstate in ("published", "consumed", "ambiguous_legacy"):
-            return
-        if cur.get("completion_claimed_by") is not None:
-            return
-        if (wdir / "notify_consumed").exists():
-            cur["completion_claimed_by"] = "consumed"
-            cur["completion_state"] = "consumed"
-            return
-        cur["completion_claimed_by"] = owner
-        cur["completion_claimed_ms"] = now_ms()
-        cur["completion_state"] = "claimed"
-        if not cur.get("completion_id"):
-            cur["completion_id"] = f"cmp-{cur.get('name') or wdir.name}-{cur.get('finished_ms') or now_ms()}"
-        won[0] = True
+        nonlocal won
+        won = _claim_completion_locked(wdir, cur, owner)
 
-    updated = update_worker_meta_locked(wdir, _claim)
-    return updated is not None and won[0]
+    update_worker_meta_locked(wdir, _claim, sync_dir=True)
+    return won
+
+
+def _owns_worker_claim(cur: dict[str, Any], owner: str) -> bool:
+    return (
+        cur.get("completion_state") == "claimed"
+        and cur.get("completion_claimed_by") == owner
+        and cur.get("completion_claim_pid") == os.getpid()
+    )
+
+
+def _release_completion(cur: dict[str, Any], error: str | None) -> None:
+    cur["completion_claimed_by"] = None
+    cur["completion_state"] = "pending"
+    if error:
+        cur["notify_error"] = error
 
 
 def release_worker_completion_claim(wdir: Path, owner: str, *, error: str | None = None) -> None:
-    """Release an unpublished completion claim after a transient publish failure so the next tick recovers."""
+    """Keep the staged event for the next publisher on a transient failure."""
     def _release(cur: dict[str, Any]) -> None:
-        if cur.get("completion_claimed_by") == owner and cur.get("completion_state") != "published":
-            cur["completion_claimed_by"] = None
-            cur["completion_state"] = "pending"
-        if error:
-            cur["notify_error"] = error
+        if _owns_worker_claim(cur, owner):
+            _release_completion(cur, error)
 
-    update_worker_meta_locked(wdir, _release)
+    update_worker_meta_locked(wdir, _release, sync_dir=True)
 
 
 def mark_worker_completion_published(wdir: Path, owner: str) -> None:
-    """Record durable publication acknowledgement for the winning completion claimant."""
+    """Acknowledge a legacy caller's explicitly published wrk-/hb-done- signal."""
     def _pub(cur: dict[str, Any]) -> None:
-        if cur.get("completion_claimed_by") in (None, owner):
-            cur["completion_claimed_by"] = owner
-            cur["completion_state"] = "published"
-            cur["completion_notified_ms"] = now_ms()
-            cur.pop("notify_error", None)
+        if _owns_worker_claim(cur, owner):
+            if cur.get("completion_staged_ms"):
+                worker_completion_paths(wdir, cur)[0].unlink(missing_ok=True)
+                cur.pop("completion_staged_ms")
+            _record_publication(cur)
 
-    update_worker_meta_locked(wdir, _pub)
+    update_worker_meta_locked(wdir, _pub, sync_dir=True)
+
+
+def publish_worker_completion(wdir: Path, owner: str, addr: str) -> bool:
+    """Serialize the runner and heartbeat with readers through the whole inbox handoff."""
+    published = False
+    error = None
+
+    def _publish(cur: dict[str, Any]) -> None:
+        nonlocal published, error
+        if not _claim_completion_locked(wdir, cur, owner, addr):
+            return
+        # Persist proof that the hidden event exists BEFORE making it kernel-visible.
+        # The outer locked update then commits the acknowledgement or a retryable error.
+        atomic_write_json(wdir / "meta.json", cur, sync_dir=True)
+        pending, queued = worker_completion_paths(wdir, cur)
+        try:
+            os.replace(pending, queued)
+        except OSError as exc:
+            _release_completion(cur, str(exc))
+            error = exc
+            return
+        _sync_dir(queued.parent)
+        _record_publication(cur)
+        published = True
+
+    update_worker_meta_locked(wdir, _publish, sync_dir=True)
+    if error is not None:
+        raise error
+    return published
 
 
 def mark_worker_completion_consumed(wdir: Path, owner: str) -> None:
     """Record synchronous consumption acknowledgement for the winning claimant."""
     def _cons(cur: dict[str, Any]) -> None:
-        if cur.get("completion_claimed_by") in (None, owner):
-            cur["completion_claimed_by"] = owner
+        if _owns_worker_claim(cur, owner):
             cur["completion_state"] = "consumed"
             cur["completion_consumed_ms"] = now_ms()
+            cur["completion_consumed_by"] = owner
 
-    update_worker_meta_locked(wdir, _cons)
+    meta = update_worker_meta_locked(wdir, _cons, sync_dir=True)
+    if meta and meta.get("completion_state") == "consumed" and meta.get("completion_staged_ms"):
+        worker_completion_paths(wdir, meta)[0].unlink(missing_ok=True)
 
 
 def claim_worker_blocked_notice(wdir: Path, owner: str, *, ts_ms: int | None = None) -> bool:

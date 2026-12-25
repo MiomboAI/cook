@@ -1410,6 +1410,155 @@ class TestCapabilitiesPlugin(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class TestWorkerCompletionRecovery(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="cook-completion-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.inbox = self.root / "state" / "inbox"
+        self.inbox.mkdir(parents=True)
+        self.env = dict(os.environ, COOK_ROOT=str(self.root), COOK_HEARTBEAT_ADDR="cli:fallback")
+
+    def worker(self, name: str, **overrides: object) -> Path:
+        wdir = self.root / "state" / "workers" / name
+        wdir.mkdir(parents=True)
+        meta = {
+            "schema_version": 2, "name": name, "status": "completed", "engine": "shell",
+            "completion_id": f"cmp-{name}-1000", "completion_state": "pending",
+            "finished_ms": 2000, "notify_addr": "cli:job", "pid": os.getpid(), **overrides,
+        }
+        (wdir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (wdir / "result.json").write_text(json.dumps({"response": "original"}), encoding="utf-8")
+        return wdir
+
+    def ctl(self, plugin: str, *args: str) -> dict:
+        return json.loads(subprocess.check_output(
+            [sys.executable, str(REPO / "plugins" / plugin / "ctl"), *args], env=self.env, timeout=5,
+        ))
+
+    def crash(self, wdir: Path, *, after_enqueue: bool = False) -> None:
+        # Exit a real publisher on either side of the rename, before it can acknowledge.
+        code = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from cook_plugin import publish_worker_completion
+wdir = Path(sys.argv[2])
+before = sys.argv[3] == 'before'
+replace = os.replace
+def interrupt(src, dst):
+    handoff = Path(src).suffix == '.pending'
+    if before and handoff:
+        os._exit(71)
+    replace(src, dst)
+    if handoff:
+        os._exit(71)
+os.replace = interrupt
+publish_worker_completion(wdir, 'notify' if before else 'heartbeat', 'cli:job')
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", code, str(REPO / "plugins" / "lib"), str(wdir),
+             "after" if after_enqueue else "before"], env=self.env, timeout=5,
+        )
+        self.assertEqual(proc.returncode, 71)
+        self.assertEqual(json.loads((wdir / "meta.json").read_text())["completion_state"], "claimed")
+
+    def test_restart_after_claim_reuses_exact_completion_and_wait_retracts_long_name(self) -> None:
+        wdir = self.worker("w" * 48)
+        self.crash(wdir)
+        pending, = self.inbox.glob("*.pending")
+        frozen = pending.read_bytes()
+        (wdir / "result.json").write_text('{"response":"changed"}', encoding="utf-8")
+        self.assertEqual(self.ctl("heartbeat", "check", "--dry-run")["emitted"], [])
+        self.assertEqual(list(self.inbox.glob("*.json")), [])
+        self.assertEqual(len(self.ctl("heartbeat", "check")["emitted"]), 1)
+        self.assertEqual(self.ctl("heartbeat", "check")["emitted"], [])
+        queued, = self.inbox.glob("*.json")
+        self.assertEqual(queued.read_bytes(), frozen)
+        event = json.loads(frozen)
+        self.assertEqual(event["id"], f"cmp-{wdir.name}-1000")
+        self.assertEqual((event["ts_ms"], event["addr"]), (2000, "cli:job"))
+        self.assertIn("original", event["text"])
+        self.assertTrue(self.ctl("workers", "wait", wdir.name, "--timeout", "1")["workers"][0]["notify_consumed"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_restart_after_enqueue_never_replays_even_after_kernel_removal(self) -> None:
+        for removed in (False, True):
+            wdir = self.worker(f"job-{int(removed)}")
+            self.crash(wdir, after_enqueue=True)
+            queued, = self.inbox.glob("*.json")
+            if removed:
+                queued.unlink()
+            self.assertEqual(self.ctl("heartbeat", "check")["emitted"], [])
+            self.assertEqual(json.loads((wdir / "meta.json").read_text())["completion_state"], "published")
+            self.assertEqual(list(self.inbox.glob("*.json")), [] if removed else [queued])
+            if not removed:
+                self.ctl("workers", "read", wdir.name)
+                self.assertFalse(queued.exists())
+
+    def test_sync_read_can_consume_dead_claim_before_heartbeat(self) -> None:
+        wdir = self.worker("joined")
+        self.crash(wdir)
+        self.assertEqual(self.ctl("workers", "read", wdir.name)["result"]["response"], "original")
+        self.assertEqual(self.ctl("heartbeat", "check")["emitted"], [])
+        self.assertEqual(json.loads((wdir / "meta.json").read_text())["completion_state"], "consumed")
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_transient_rename_failure_preserves_original_failure_signal(self) -> None:
+        from unittest.mock import patch
+        from cook_plugin import publish_worker_completion
+
+        wdir = self.worker("failed", status="failed", error="worker error")
+        replace = os.replace
+
+        def fail_handoff(src: Path, dst: Path) -> None:
+            if Path(src).suffix == ".pending":
+                raise OSError("temporary inbox failure")
+            replace(src, dst)
+
+        with patch("os.replace", fail_handoff), self.assertRaisesRegex(OSError, "temporary inbox"):
+            publish_worker_completion(wdir, "notify", "cli:job")
+        self.assertEqual(json.loads((wdir / "meta.json").read_text())["completion_state"], "pending")
+        self.assertEqual(len(self.ctl("heartbeat", "check")["emitted"]), 1)
+        queued, = self.inbox.glob("*.json")
+        self.assertIn("worker error", json.loads(queued.read_text())["text"])
+        self.assertNotIn("notify_error", json.loads((wdir / "meta.json").read_text()))
+
+    def test_recovery_and_sync_reader_race_leaves_no_pending_wake(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for cmd in ("read", "wait"):
+                wdir = self.worker(f"join-{cmd}")
+                self.crash(wdir)
+                recovery = pool.submit(self.ctl, "heartbeat", "check")
+                reader = pool.submit(self.ctl, "workers", cmd, wdir.name)
+                self.assertIn("original", json.dumps(reader.result()))
+                self.assertLessEqual(len(recovery.result()["emitted"]), 1)
+                self.assertEqual(self.ctl("heartbeat", "check")["emitted"], [])
+                self.assertEqual(json.loads((wdir / "meta.json").read_text())["completion_state"], "consumed")
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_heartbeat_respects_live_claim_and_suppression(self) -> None:
+        from cook_plugin import claim_worker_completion
+
+        live = self.worker("live", pid=99999999)
+        self.assertTrue(claim_worker_completion(live, "heartbeat"))
+        meta = json.loads((live / "meta.json").read_text())
+        meta["completion_claimed_ms"] = 1
+        (live / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        self.worker("silent", no_notify=True)
+        self.worker("unaddressed", notify_addr=None)
+        self.worker("legacy", schema_version=1, completion_state=None)
+        self.worker("old-claim", completion_state="claimed", completion_claimed_by="notify")
+        (self.worker("consumed") / "notify_consumed").touch()
+        (self.worker("killed") / "killed").touch()
+        (self.worker("sending") / f"send_active.{os.getpid()}").touch()
+        self.assertEqual(self.ctl("heartbeat", "check")["emitted"], [])
+        self.assertEqual(json.loads((live / "meta.json").read_text()), meta)
+        self.assertEqual(list(self.inbox.glob("*.json")), [])
+
+
 class TestHeartbeatPlugin(unittest.TestCase):
     def test_heartbeat_watchdog_escalation_quiet_hours_and_checklist(self) -> None:
         import datetime as dt

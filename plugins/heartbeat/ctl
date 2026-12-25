@@ -42,16 +42,14 @@ from cook_plugin import (
     cook_root,
     atomic_write_json,
     claim_worker_blocked_notice,
-    claim_worker_completion,
     ensure_private_dir,
     is_pid_alive,
     load_env,
-    mark_worker_completion_published,
+    publish_worker_completion,
     now_ms,
     push_signal,
     reconcile_worker_state,
     release_worker_blocked_notice,
-    release_worker_completion_claim,
     update_worker_meta_locked,
 )
 
@@ -479,9 +477,8 @@ def _evaluate_once_locked(
             # meta.json before pushing the completion signal) using the versioned completion lock.
             if state_name in ("completed", "failed"):
                 if (
-                    not meta.get("completion_claimed_by")
-                    and meta.get("completion_state") not in ("published", "consumed", "ambiguous_legacy")
-                    and not (entry / "notify_consumed").exists()
+                    meta.get("completion_state") not in ("published", "consumed", "ambiguous_legacy")
+                    and (not meta.get("completion_claimed_by") or meta.get("completion_claim_pid"))
                 ):
                     schema_ver = int(meta.get("schema_version") or 1)
                     if schema_ver < WORKER_SCHEMA_VERSION:
@@ -502,40 +499,14 @@ def _evaluate_once_locked(
                             "status": state_name,
                         })
                         continue
-                    if target_addr and not dry_run and claim_worker_completion(entry, "heartbeat"):
-                        rpath = entry / "result.json"
-                        preview = ""
-                        if rpath.is_file():
-                            try:
-                                preview = str(json.loads(rpath.read_text(encoding="utf-8")).get("response") or "")
-                            except Exception:
-                                preview = ""
-                        if not preview and state_name == "failed":
-                            preview = str(meta.get("error") or "(no error output)")
-                        preview = preview.strip()[:1500]
-                        dur_s = float(meta.get("duration_ms") or 0) / 1000.0
-                        comp_id = str(meta.get("completion_id") or f"hb-done-{name}-{ts}")
+                    if target_addr and not dry_run:
                         try:
-                            push_signal(
-                                root,
-                                target_addr,
-                                f"hb-done-{name}-{ts}",
-                                f"worker:{name}",
-                                "\n".join([
-                                    f"Worker `{name}` ({meta.get('engine')}, model={meta.get('served_model') or 'default'}) {state_name} "
-                                    f"in {dur_s:.1f}s (exit={meta.get('exit_code')}, session_id={meta.get('session_id') or 'none'}, completion_id={comp_id}).",
-                                    f"Full output: `cook ctl workers read {name}`",
-                                    "",
-                                    preview or "(empty output)",
-                                ]),
-                                ts_ms=ts,
-                            )
-                        except Exception as exc:
-                            # Release unpublished claim so next healthy tick recovers cleanly!
-                            release_worker_completion_claim(entry, "heartbeat", error=str(exc))
+                            published = publish_worker_completion(entry, "heartbeat", target_addr)
+                        except OSError as exc:
+                            print(f"heartbeat: worker {name} notification failed: {exc}", file=sys.stderr)
                         else:
-                            mark_worker_completion_published(entry, "heartbeat")
-                            emitted.append({"reason": "worker_completion_recovered", "worker": name, "addr": target_addr})
+                            if published:
+                                emitted.append({"reason": "worker_completion_recovered", "worker": name, "addr": target_addr})
                 continue
 
             prev = tracked.get(name)

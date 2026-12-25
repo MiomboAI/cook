@@ -1,82 +1,85 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 356" width="900" height="356" role="img" aria-label="Cook Flagship 3-Suite Benchmark Results">
-<rect width="900" height="356" rx="8" fill="#0E1C1D"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 356" width="960" height="356" role="img" aria-label="Cook Flagship 3-Suite Benchmark Results">
+<rect width="960" height="356" rx="8" fill="#0E1C1D"/>
 <text x="20" y="29" font-family="Georgia, 'Times New Roman', serif" font-size="18" font-weight="600" fill="#F2EFE9">Cook — Flagship Three-Suite Benchmark Summary</text>
-<text x="20" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#9FB1B0">Fixed-model harness comparisons &amp; uncontaminated frontier stress test · 3.2 MiB static Rust binary · 3.84 MiB RAM · Updated 2026-12-24</text>
-<rect x="20.0" y="62" width="276.0" height="260" rx="6" fill="#15292A" stroke="#284142" stroke-width="1"/>
+<text x="20" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#9FB1B0">Fixed-model harness comparisons &amp; uncontaminated frontier stress test · 3.2 MiB static Rust binary · 3.84 MiB RAM · Updated 2026-12-25</text>
+<rect x="20.0" y="62" width="296.0" height="260" rx="6" fill="#15292A" stroke="#284142" stroke-width="1"/>
 <text x="34.0" y="84" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="#F0A380">01 · TERMINAL-BENCH 2.0</text>
-<text x="34.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#9FB1B0">6 Harnesses · 9 Models (864 Trials)</text>
-<line x1="34.0" y1="111" x2="282.0" y2="111" stroke="#284142" stroke-width="1"/>
+<text x="34.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#9FB1B0">6 Harnesses · 12 Models (1152 Trials)</text>
+<line x1="34.0" y1="111" x2="302.0" y2="111" stroke="#284142" stroke-width="1"/>
 <text x="34.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#F0A380">Cook</text>
-<text x="282.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">88.9% (128/144)</text>
-<rect x="34.0" y="138.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="34.0" y="138.0" width="220.5" height="7" rx="2" fill="#F0A380"/>
+<text x="302.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">88.5% (170/192)</text>
+<rect x="34.0" y="138.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="34.0" y="138.0" width="237.2" height="7" rx="2" fill="#F0A380"/>
 <text x="34.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Hermes</text>
-<text x="282.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">79.2% (114/144)</text>
-<rect x="34.0" y="169.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="34.0" y="169.0" width="196.4" height="7" rx="2" fill="#4A6667"/>
+<text x="302.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">79.7% (153/192)</text>
+<rect x="34.0" y="169.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="34.0" y="169.0" width="213.6" height="7" rx="2" fill="#4A6667"/>
 <text x="34.0" y="194.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">OpenClaw</text>
-<text x="282.0" y="194.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">77.1% (111/144)</text>
-<rect x="34.0" y="200.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="34.0" y="200.0" width="191.2" height="7" rx="2" fill="#4A6667"/>
-<text x="34.0" y="225.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">OpenCode</text>
-<text x="282.0" y="225.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">76.4% (110/144)</text>
-<rect x="34.0" y="231.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="34.0" y="231.0" width="189.5" height="7" rx="2" fill="#4A6667"/>
-<text x="34.0" y="256.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Pi</text>
-<text x="282.0" y="256.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">75.7% (109/144)</text>
-<rect x="34.0" y="262.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="34.0" y="262.0" width="187.7" height="7" rx="2" fill="#4A6667"/>
+<text x="302.0" y="194.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">78.6% (151/192)</text>
+<rect x="34.0" y="200.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="34.0" y="200.0" width="210.6" height="7" rx="2" fill="#4A6667"/>
+<text x="34.0" y="225.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Pi</text>
+<text x="302.0" y="225.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">78.1% (150/192)</text>
+<rect x="34.0" y="231.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="34.0" y="231.0" width="209.3" height="7" rx="2" fill="#4A6667"/>
+<text x="34.0" y="256.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">OpenCode</text>
+<text x="302.0" y="256.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">77.1% (148/192)</text>
+<rect x="34.0" y="262.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="34.0" y="262.0" width="206.6" height="7" rx="2" fill="#4A6667"/>
 <text x="34.0" y="287.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">FreeHand</text>
-<text x="282.0" y="287.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">68.1% (98/144)</text>
-<rect x="34.0" y="293.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="34.0" y="293.0" width="168.9" height="7" rx="2" fill="#4A6667"/>
-<rect x="312.0" y="62" width="276.0" height="260" rx="6" fill="#15292A" stroke="#284142" stroke-width="1"/>
-<text x="326.0" y="84" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="#F0A380">02 · LONG-HORIZON MEMORY</text>
-<text x="326.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#9FB1B0">LongMemEval-S Full 500 ($0 Ingest)</text>
-<line x1="326.0" y1="111" x2="574.0" y2="111" stroke="#284142" stroke-width="1"/>
-<text x="326.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#F0A380">Cook v0.6.0</text>
-<text x="574.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">90.2% (451/500)</text>
-<rect x="326.0" y="138.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="326.0" y="138.0" width="223.7" height="7" rx="2" fill="#F0A380"/>
-<text x="326.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Full Context (115k tok)</text>
-<text x="574.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">88.4% (442/500)</text>
-<rect x="326.0" y="169.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="326.0" y="169.0" width="219.2" height="7" rx="2" fill="#4A6667"/>
-<text x="326.0" y="194.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Vector RAG (Embeddings)</text>
-<text x="574.0" y="194.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">83.0% (415/500)</text>
-<rect x="326.0" y="200.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="326.0" y="200.0" width="205.8" height="7" rx="2" fill="#4A6667"/>
-<text x="326.0" y="225.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">BM25 RAG (Top-K)</text>
-<text x="574.0" y="225.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">71.2% (356/500)</text>
-<rect x="326.0" y="231.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="326.0" y="231.0" width="176.6" height="7" rx="2" fill="#4A6667"/>
-<rect x="604.0" y="62" width="276.0" height="260" rx="6" fill="#15292A" stroke="#284142" stroke-width="1"/>
-<text x="618.0" y="84" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="#F0A380">03 · MIOMBO APEX-12</text>
-<text x="618.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#9FB1B0">3-Model 6-Harness (216 Trials)</text>
-<line x1="618.0" y1="111" x2="866.0" y2="111" stroke="#284142" stroke-width="1"/>
-<text x="618.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#F0A380">Cook</text>
-<text x="866.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">69.4% (25/36)</text>
-<rect x="618.0" y="138.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="618.0" y="138.0" width="172.1" height="7" rx="2" fill="#F0A380"/>
-<text x="618.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">FreeHand</text>
-<text x="866.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">69.4% (25/36)</text>
-<rect x="618.0" y="169.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="618.0" y="169.0" width="172.1" height="7" rx="2" fill="#4A6667"/>
-<text x="618.0" y="194.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Hermes</text>
-<text x="866.0" y="194.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">61.1% (22/36)</text>
-<rect x="618.0" y="200.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="618.0" y="200.0" width="151.5" height="7" rx="2" fill="#4A6667"/>
-<text x="618.0" y="225.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">OpenClaw</text>
-<text x="866.0" y="225.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">61.1% (22/36)</text>
-<rect x="618.0" y="231.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="618.0" y="231.0" width="151.5" height="7" rx="2" fill="#4A6667"/>
-<text x="618.0" y="256.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Pi</text>
-<text x="866.0" y="256.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">58.3% (21/36)</text>
-<rect x="618.0" y="262.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="618.0" y="262.0" width="144.6" height="7" rx="2" fill="#4A6667"/>
-<text x="618.0" y="287.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">OpenCode</text>
-<text x="866.0" y="287.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">55.6% (20/36)</text>
-<rect x="618.0" y="293.0" width="248.0" height="7" rx="2" fill="#1E3536"/>
-<rect x="618.0" y="293.0" width="137.9" height="7" rx="2" fill="#4A6667"/>
-<text x="20" y="344" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" fill="#9FB1B0">Source: miombo.com/cook/data/flagship_three.json · Full 11-model × 6-harness 2D/3D explorer at miombo.com/cook/#harness-compare</text>
+<text x="302.0" y="287.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">68.8% (132/192)</text>
+<rect x="34.0" y="293.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="34.0" y="293.0" width="184.4" height="7" rx="2" fill="#4A6667"/>
+<rect x="332.0" y="62" width="296.0" height="260" rx="6" fill="#15292A" stroke="#284142" stroke-width="1"/>
+<text x="346.0" y="84" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="#F0A380">02 · LONG-HORIZON MEMORY</text>
+<text x="346.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#9FB1B0">Frontier Scaling · LongMemEval-S Full 500</text>
+<line x1="346.0" y1="111" x2="614.0" y2="111" stroke="#284142" stroke-width="1"/>
+<text x="346.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#F0A380">Cook · Opus 5.6</text>
+<text x="614.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">99.0% (495/500)</text>
+<rect x="346.0" y="138.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="346.0" y="138.0" width="265.3" height="7" rx="2" fill="#F0A380"/>
+<text x="346.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#F0A380">Cook · GPT-6.3 Astra</text>
+<text x="614.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">94.4% (472/500)</text>
+<rect x="346.0" y="169.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="346.0" y="169.0" width="253.0" height="7" rx="2" fill="#F0A380"/>
+<text x="346.0" y="194.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#F0A380">Cook · GPT-6 Luna</text>
+<text x="614.0" y="194.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">90.2% (451/500)</text>
+<rect x="346.0" y="200.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="346.0" y="200.0" width="241.7" height="7" rx="2" fill="#F0A380"/>
+<text x="346.0" y="225.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Full Context (Luna)</text>
+<text x="614.0" y="225.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">88.4% (442/500)</text>
+<rect x="346.0" y="231.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="346.0" y="231.0" width="236.9" height="7" rx="2" fill="#4A6667"/>
+<line x1="346.0" y1="272.0" x2="614.0" y2="272.0" stroke="#284142" stroke-width="1"/>
+<text x="346.0" y="288.0" font-family="'SFMono-Regular', Consolas, monospace" font-size="9.5" fill="#9FB1B0">BEAM 10M: 81.0% Opus · 80.5% Astra</text>
+<text x="346.0" y="304.0" font-family="'SFMono-Regular', Consolas, monospace" font-size="9.5" fill="#9FB1B0">$0 LLM ingest · 0 context overflows</text>
+<rect x="644.0" y="62" width="296.0" height="260" rx="6" fill="#15292A" stroke="#284142" stroke-width="1"/>
+<text x="658.0" y="84" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="#F0A380">03 · MIOMBO APEX-12</text>
+<text x="658.0" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#9FB1B0">6-Model 6-Harness (432 Trials)</text>
+<line x1="658.0" y1="111" x2="926.0" y2="111" stroke="#284142" stroke-width="1"/>
+<text x="658.0" y="132.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#F0A380">Cook</text>
+<text x="926.0" y="132.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="700" fill="#F0A380">72.2% (52/72)</text>
+<rect x="658.0" y="138.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="658.0" y="138.0" width="193.5" height="7" rx="2" fill="#F0A380"/>
+<text x="658.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">FreeHand</text>
+<text x="926.0" y="163.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">69.4% (50/72)</text>
+<rect x="658.0" y="169.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="658.0" y="169.0" width="186.0" height="7" rx="2" fill="#4A6667"/>
+<text x="658.0" y="194.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Hermes</text>
+<text x="926.0" y="194.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">68.1% (49/72)</text>
+<rect x="658.0" y="200.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="658.0" y="200.0" width="182.5" height="7" rx="2" fill="#4A6667"/>
+<text x="658.0" y="225.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">OpenClaw</text>
+<text x="926.0" y="225.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">66.7% (48/72)</text>
+<rect x="658.0" y="231.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="658.0" y="231.0" width="178.8" height="7" rx="2" fill="#4A6667"/>
+<text x="658.0" y="256.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">Pi</text>
+<text x="926.0" y="256.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">56.9% (41/72)</text>
+<rect x="658.0" y="262.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="658.0" y="262.0" width="152.5" height="7" rx="2" fill="#4A6667"/>
+<text x="658.0" y="287.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500" fill="#F2EFE9">OpenCode</text>
+<text x="926.0" y="287.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="500" fill="#F2EFE9">54.2% (39/72)</text>
+<rect x="658.0" y="293.0" width="268.0" height="7" rx="2" fill="#1E3536"/>
+<rect x="658.0" y="293.0" width="145.3" height="7" rx="2" fill="#4A6667"/>
+<text x="20" y="344" font-family="'SFMono-Regular', Consolas, monospace" font-size="10" fill="#9FB1B0">Source: miombo.com/cook/data/flagship_three.json · Full 12-model × 6-harness 2D/3D explorer at miombo.com/cook/#harness-compare</text>
 </svg>

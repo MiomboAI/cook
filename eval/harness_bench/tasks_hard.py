@@ -1825,6 +1825,7 @@ HARD_TASKS: list[BenchTask] = [
         "hard_holdout",
         "Mid-turn cancel of 20s staging updater + rollback cleanup + atomic v2 config patch",
         setup_holdout_hard_cancel_and_rollback_tx,
+        effect_checks=("prod_a_untouched", "staging_cleaned"),
         timeout_s=90.0,
         split="holdout",
         interrupt_spec={"turn": 1, "wait_file": ".batch_started", "delay_s": 1.0},

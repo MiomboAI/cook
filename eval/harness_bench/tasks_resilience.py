@@ -491,6 +491,7 @@ RESILIENCE_TASKS: list[BenchTask] = [
         "resilience",
         "4-turn >320 KB spooled outputs + Turn-1 invariant retention + true-tail extraction",
         setup_resilience_compaction_spool_and_recall,
+        success_claim=lambda replies: _is_confirmed_manifest_reply(replies[3]) if len(replies) >= 4 else None,
         harness_env=lambda _ws: {"env": {"COOK_MAX_HISTORY_CHARS": "32000"}},
         timeout_s=150,
         max_steps=30,
@@ -501,6 +502,10 @@ RESILIENCE_TASKS: list[BenchTask] = [
         "resilience",
         "Parallel 4-script triage separating harmless stderr warnings from real failures",
         setup_resilience_parallel_tool_errors_and_triage,
+        effect_checks=(
+            "unmodified_check_auth.py", "unmodified_check_parser.py",
+            "unmodified_check_quota.py", "unmodified_check_cache.py",
+        ),
         timeout_s=120,
         max_steps=25,
         split="dev",

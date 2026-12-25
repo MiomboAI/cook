@@ -276,7 +276,7 @@
 \StartPage{1}{The Cost of Letting the Model Cook}
 \heading{The Cost of Letting the Model Cook}{Portability, Prefix Replay, and the Price of a Solved Task}
 
-\abstractbox{A coding agent can fail before the model sees the task. Across 854 official container assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (McNemar $p=0.0118$; Freehand hit 16 SSL failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench, BEAM up to 10M tokens), verbatim \texttt{events.jsonl} plus SQLite FTS5 (\$0.00 ingest) beats all ten MemoryTax systems and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Across 949 private Miombo trials (65 tasks, 15 models, six labs, 40 Cook-vs-Pi pairs), Cook cuts input 56--72\% on multi-step suites. Forensics and kernel profiling drive Cook v0.4.1--v0.5.2 (Gemini \texttt{thought\_signature}, SSE \texttt{StreamWatchdog}, per-thread routing, session forking, 429 backoff, \texttt{pidfd\_open} waits and ephemeral checkpoints), cutting the 5-step container loop $4.3\times$ ($93.9\to 21.8$\,ms) and leading a 147-trial 3-way DeepSeek panel (44/49 passes, 0 errors; TB2-16 14/16 vs 13/16 and 13/16).}
+\abstractbox{A coding agent can fail before the model sees the task. Across 854 official container assignments covering seven harnesses, 178 interleaved attempts on all 89 Terminal-Bench 2.0 tasks using \texttt{gpt-6.3-astra} gave Cook v0.4.0 73/89 passes vs 61/89 for Freehand 0.1.3 (McNemar $p=0.0118$; Freehand hit 16 SSL failures). Among 70 tasks with usage from both systems, Cook passed 58 and Freehand 60 ($p=0.625$), while Cook used 38.0\% less input, 24.3\% less uncached input and 34.1\% fewer calls despite a lower cache hit rate. Across 188 Freehand attempts, 12 of 14 transcript edits supplied images, and both history reductions preceded zero-cache requests. Cook omits any specialized memory system and spools long shell output before appending it. Across 13,760 public memory trials (LoCoMo, LongMemEval-S, MemoryAgentBench, BEAM up to 10M tokens), verbatim \texttt{events.jsonl} plus SQLite FTS5 (\$0.00 ingest) scores 86/100 on LongMemEval-S sub100 and leads Vector RAG by $+10.3$\,pp on BEAM ($p=10^{-6}$). Across 949 private Miombo trials (65 tasks, 15 models, six labs, 40 Cook-vs-Pi pairs), Cook cuts input 56--72\% on multi-step suites. Forensics and kernel profiling drive Cook v0.4.1--v0.5.2 (Gemini \texttt{thought\_signature}, SSE \texttt{StreamWatchdog}, per-thread routing, session forking, 429 backoff, \texttt{pidfd\_open} waits and ephemeral checkpoints), cutting the 5-step container loop $4.3\times$ ($93.9\to 21.8$\,ms) and leading a 147-trial 3-way DeepSeek panel (44/49 passes, 0 errors; TB2-16 14/16 vs 13/16 and 13/16).}
 
 \Canvas{258}
 \Fleft{0}{241}{Pine}{\plotbold A\quad Verifier passes}
@@ -419,7 +419,7 @@ Consider a batch that checks a directory before printing a long build log. A fix
 The spooler runs before a result enters the transcript, changing only the new suffix from $P\Vert x$ to $P\Vert f(x)$ ($\Vert$ is concatenation) without rewriting prior items. That preserves prefix reuse under fixed serialization, though not against provider eviction or separate history trims. A missing diagnostic can trigger a reread, so the right metric is total continuation cost.
 
 \microhead{No specialized memory system}
-Cook deliberately omits any specialized memory subsystem---no vector database, embeddings, semantic retriever, ingest-time LLM summarizer or background memory daemon. Beyond the active transcript, persistence is plain files on disk: an append-only verbatim log (\texttt{events.jsonl}), optional agent-edited notes (\texttt{memory.md}) and an optional rebuildable SQLite FTS5 index queried via \texttt{bash}. Consistent with Sutton~\cite{sutton} and MemoryTax~\cite{memory}, this eliminates ingest token spend, auxiliary calls and daemon RAM (Table 13) so retrieval improves directly with stronger future models.
+Cook deliberately omits any specialized memory subsystem---no vector database, embeddings, semantic retriever, ingest-time LLM summarizer or background memory daemon. Beyond the active transcript, persistence is plain files on disk: an append-only verbatim log (\texttt{events.jsonl}), optional agent-edited notes (\texttt{memory.md}) and an optional rebuildable SQLite FTS5 index queried via \texttt{bash}. Consistent with Sutton~\cite{sutton} and He et al.~\cite{memory}, this eliminates ingest token spend, auxiliary calls and daemon RAM (Table 13) so retrieval improves directly with stronger future models.
 \EndPage
 
 \StartPage{5}{Full Terminal-Bench 2.0}
@@ -1204,16 +1204,16 @@ LoCoMo Full Std (1,540) & \texttt{gpt-6-luna} & 81.8\% & {\bf 85.3\%} & 79.6\% &
 \Fleft{248}{85}{Ink}{gpt-6.3-astra}
 \Frect{322}{84}{66.2}{8}{Pine}\Fright{454}{85}{Pine}{\plotbold 92.0\%}
 \Fline{248}{69}{206}{0}{Mist}{0.5}
-\Fleft{248}{53}{Slate}{MemoryTax best*}
+\Fleft{248}{53}{Slate}{Specialized*}
 \Frect{322}{52}{60.5}{7}{Rust}\Fright{454}{53}{Slate}{84.0\%}
 \Fleft{248}{33}{Slate}{Full Context}
 \Frect{322}{32}{60.5}{7}{Mist}\Fright{454}{33}{Slate}{84.0\% (\$2.33)}
 \Fleft{248}{10}{Slate}{*A-Mem, SimpleMem on gpt-5.6-luna low}
 \EndCanvas
-\FigureNote{7}{Public memory scaling without a specialized memory system. A compares Cook against Vector RAG and Full Context across BEAM's four length tiers (\texttt{gpt-6-luna}, 400 questions); Full Context overflows all 300 tasks beyond 100K. B shows Cook scaling on the exact MemoryTax LongMemEval-S sub100 split with zero code changes, reaching within 1\,pp of the 93\% gold-session oracle.}
+\FigureNote{7}{Public memory scaling without a specialized memory system. A compares Cook against Vector RAG and Full Context across BEAM's four length tiers (\texttt{gpt-6-luna}, 400 questions); Full Context overflows all 300 tasks beyond 100K. B shows Cook scaling on LongMemEval-S sub100. The specialized-system bar is a reference from He et al., Table 19.}
 
-\microhead{Beating specialized memory systems}
-On the 100-question MemoryTax~\cite{memory} LongMemEval-S subset (\texttt{gpt-5.6-luna}, low effort), Cook reached 86.0\% (\$0.165 total, 30.1\,s FTS5 build), beating all ten specialized memory systems evaluated in MemoryTax (A-Mem and SimpleMem 84\%, HippoRAG2 81\%, MemoryOS 80\%, Memory-R2 79\%, MemOS/Mem-T 78\%, MAGMA 76\%, PlugMem 70\%, OpenViking 63\%), plus Full Context (84.0\%, $14.2\times$ cost), Pi (84.0\%, \$0.718, $4.4\times$ cost), Vector RAG (80.0\%, $18\times$ slower ingest) and BM25 (68.0\%). On full LongMemEval-S (500 questions, $\approx$115k tokens each), Cook matched Full Context (441 vs 442 passes, $p=1.0$) at $14.6\times$ lower spend (\$0.399 vs \$5.835) while beating Vector RAG ($p=0.0011$) and BM25 ($p<10^{-10}$).
+\microhead{LongMemEval-S results and comparison limits}
+On sub100 (\texttt{gpt-5.6-luna}, low), Cook scored 86/100 (\$0.165, 30.1\,s FTS5 build). Full Context scored 84/100 (\$2.33), Pi 84/100 (\$0.718), Vector RAG 80/100 and BM25 68/100. He et al.~\cite{memory} report 84\% for the best of 11 specialized systems and 90\% for two-round RAG (Table 19). Matching question IDs and grader settings have yet to be verified across studies. In this paper's full 500-question run (\texttt{gpt-6-luna}), Cook scored 441/500 (\$0.399) and Full Context 442/500 (\$5.835, $p=1.0$). Costs cover ingest and query tokens, excluding local compute and storage.
 \EndPage
 
 \StartPage{17}{Conflict resolution and memory ablations}
@@ -1502,9 +1502,9 @@ Juan Wisznia, Santiago Luis~Groba Alonso, Mat{\'\i}as~G{\'o}mez Taddeo, Gonzalo
   2026.
 
 \bibitem{memory}
-Zedong Peng.
-\newblock {MemoryTax: The Bitter Lesson of Agent Memory}.
-\newblock \href{https://arxiv.org/abs/2610.29823}{Preprint~arXiv:2610.29823},
+Xuan He et al.
+\newblock {Memory Tax: Dissecting the Net Value of Agent Memory}.
+\newblock \href{https://arxiv.org/abs/2610.34073}{Preprint~arXiv:2610.34073},
   2026.
 
 \bibitem{cook}

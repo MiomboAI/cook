@@ -12,80 +12,93 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  verify-source:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Verify tag and source version
+        id: source
+        run: |
+          python3 .github/check_release.py "$TAG"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build-darwin:
+    needs: verify-source
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Determine tag
-        id: meta
-        run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        with:
+          ref: ${{ needs.verify-source.outputs.sha }}
       - name: Build aarch64-apple-darwin release binary
         run: |
           rustup target add aarch64-apple-darwin
           cargo build --locked --release --target aarch64-apple-darwin
+          test "$(./target/aarch64-apple-darwin/release/cook --version)" = "cook ${TAG#v}"
           ./target/aarch64-apple-darwin/release/cook selftest
           mkdir -p dist
-          cp target/aarch64-apple-darwin/release/cook "dist/cook-${{ steps.meta.outputs.tag }}-aarch64-apple-darwin"
+          cp target/aarch64-apple-darwin/release/cook "dist/cook-${TAG}-aarch64-apple-darwin"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-darwin
           path: dist/
 
   build-linux-gnu:
+    needs: verify-source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Determine tag
-        id: meta
-        run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        with:
+          ref: ${{ needs.verify-source.outputs.sha }}
       - name: Build x86_64-unknown-linux-gnu release binary
         run: |
           cargo build --locked --release --target x86_64-unknown-linux-gnu
+          test "$(./target/x86_64-unknown-linux-gnu/release/cook --version)" = "cook ${TAG#v}"
           ./target/x86_64-unknown-linux-gnu/release/cook selftest
           mkdir -p dist
-          cp target/x86_64-unknown-linux-gnu/release/cook "dist/cook-${{ steps.meta.outputs.tag }}-x86_64-unknown-linux-gnu"
+          cp target/x86_64-unknown-linux-gnu/release/cook "dist/cook-${TAG}-x86_64-unknown-linux-gnu"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-linux-gnu
           path: dist/
 
   build-linux-musl:
+    needs: verify-source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Determine tag
-        id: meta
-        run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        with:
+          ref: ${{ needs.verify-source.outputs.sha }}
       - name: Build x86_64-unknown-linux-musl static binary
         run: |
           docker run --rm -v "$PWD:/src" -w /src rust:alpine sh -c 'apk add --no-cache musl-dev && cargo build --locked --release --target x86_64-unknown-linux-musl'
+          test "$(./target/x86_64-unknown-linux-musl/release/cook --version)" = "cook ${TAG#v}"
           ./target/x86_64-unknown-linux-musl/release/cook selftest
           mkdir -p dist
-          cp target/x86_64-unknown-linux-musl/release/cook "dist/cook-${{ steps.meta.outputs.tag }}-x86_64-unknown-linux-musl"
+          cp target/x86_64-unknown-linux-musl/release/cook "dist/cook-${TAG}-x86_64-unknown-linux-musl"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-linux-musl
           path: dist/
 
   publish:
-    needs: [build-darwin, build-linux-gnu, build-linux-musl]
+    needs: [verify-source, build-darwin, build-linux-gnu, build-linux-musl]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Determine tag
-        id: meta
-        run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        with:
+          ref: ${{ needs.verify-source.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -99,12 +112,14 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          BUILT_SHA: ${{ needs.verify-source.outputs.sha }}
         run: |
+          git fetch --no-tags origin "refs/tags/$TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$BUILT_SHA"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* \
+            gh release create "$TAG" --verify-tag dist/* \
               --title "Cook $TAG" \
               --generate-notes
           fi

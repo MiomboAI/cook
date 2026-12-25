@@ -32,7 +32,7 @@ jobs:
       - name: Run Python plugin test suite
         run: |
           cargo build --locked
-          python3 -m unittest -v tests/test_plugins.py
+          python3 -m unittest discover -v -s tests -p 'test_*.py'
       - name: Check patch whitespace
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

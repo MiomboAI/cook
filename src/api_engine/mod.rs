@@ -20,6 +20,7 @@ use crate::error::{Error, Result};
 use crate::store::{next_id, sanitize_endpoint_url, Layout};
 use serde_json::{json, Value};
 use session::SessionStore;
+pub(crate) use session::StoredSession;
 use std::fmt;
 use std::sync::Mutex;
 use std::thread;
@@ -812,7 +813,7 @@ impl Engine for ApiEngine {
             .session_id
             .map(str::to_string)
             .unwrap_or_else(|| next_id("api"));
-        let (mut session, repaired) = self.store.load(&session_id, turn_cfg.protocol);
+        let (mut session, repaired) = self.store.load(&session_id, turn_cfg.protocol)?;
 
         if let Some(sys) = req.system {
             if !sys.trim().is_empty() {
@@ -871,7 +872,13 @@ impl Engine for ApiEngine {
             if let Some(ref eid) = event_id_mark {
                 session.record_turn_mark(eid);
             }
-            self.store.save_checkpoint(&session_id, &session);
+            // The model turn has completed. Never replay it just to repair a failed save.
+            self.store
+                .save_checkpoint(&session_id, &session)
+                .map_err(|err| {
+                    err.with_side_effects()
+                        .with_applied_steers(out.applied_steers)
+                })?;
         }
 
         Ok(TurnResult {
@@ -1051,6 +1058,32 @@ mod tests {
             ApiProtocol::OpenAiResponses.as_engine_name(),
             "openai-responses"
         );
+    }
+
+    #[test]
+    fn old_session_keeps_completed_steps_without_inventing_http_coverage() {
+        let mut usage: SessionUsage = serde_json::from_value(json!({
+            "turns": 1, "api_calls": 2, "input_tokens": 80, "output_tokens": 10,
+            "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "last_input_tokens": 80, "last_output_tokens": 10,
+            "last_cache_read_tokens": 0, "last_duration_ms": 500
+        }))
+        .expect("pre-metering session");
+        usage.requests.record_attempt(None);
+        usage.record_step(StepUsage {
+            observed: true,
+            saw_input: true,
+            saw_output: true,
+            input_tokens: 20,
+            output_tokens: 2,
+            ..StepUsage::default()
+        });
+        let saved = json!(usage);
+        assert_eq!(saved["api_calls"], 3);
+        assert_eq!(saved["input_tokens"], 100);
+        assert_eq!(saved["http_attempts"], 1);
+        assert_eq!(saved["usage_steps"], 1);
+        assert_eq!(saved["usage_complete"], false);
     }
 
     #[test]
@@ -1439,6 +1472,7 @@ mod tests {
             &layout,
             &ctx,
         )
+        .render(32 * 1024)
         .text;
         assert!(refused.contains("positive integer"), "got {refused}");
         assert!(!refused.contains("nope"), "command should not have run");
@@ -1453,6 +1487,7 @@ mod tests {
             &layout,
             &ctx,
         )
+        .render(32 * 1024)
         .text;
         assert!(clamped_ok.contains("exit_code: 0"), "got {clamped_ok}");
         assert!(
@@ -1468,6 +1503,7 @@ mod tests {
             &layout,
             &ctx,
         )
+        .render(32 * 1024)
         .text;
         let dt = t0.elapsed();
         assert!(b.contains("exit_code: 124"), "got {b}");
@@ -1520,6 +1556,39 @@ mod tests {
     }
 
     #[test]
+    fn cached_session_observes_other_endpoint_and_preserves_corrupt_disk_state() {
+        let dir = std::env::temp_dir().join(next_id("cook-session-generation"));
+        let a = SessionStore::new(dir.clone());
+        let b = SessionStore::new(dir.clone());
+        let mut session = session::StoredSession {
+            system: Some("first".into()),
+            ..Default::default()
+        };
+        a.save_checkpoint("shared", &session).unwrap();
+        assert!(a.has_system_prompt("shared"));
+        session.system = None;
+        session
+            .messages
+            .push(json!({"role":"user", "content":"second"}));
+        b.save_checkpoint("shared", &session).unwrap();
+        assert!(!a.has_system_prompt("shared"));
+        let (reloaded, _) = a.load("shared", ApiProtocol::OpenAi).unwrap();
+        assert_eq!(reloaded.messages, session.messages);
+        let path = a.session_path("shared");
+        fs::write(&path, b"broken").unwrap();
+        assert!(a.load("shared", ApiProtocol::OpenAi).is_err());
+        assert!(b.load("shared", ApiProtocol::OpenAi).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+        assert!(a
+            .load("new", ApiProtocol::OpenAi)
+            .unwrap()
+            .0
+            .messages
+            .is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn session_save_checkpoint_writes_disk_before_cache() {
         let dir =
             std::env::temp_dir().join(format!("cook-test-ckpt-diskfirst-{}", std::process::id()));
@@ -1533,7 +1602,7 @@ mod tests {
             messages: vec![json!({ "role": "user", "content": "hi" })],
             ..Default::default()
         };
-        store.save_checkpoint("s1", &sess);
+        assert!(store.save_checkpoint("s1", &sess).is_err());
         // Disk write failed, so cache MUST NOT hold stale in-memory state.
         assert!(!store.has_system_prompt("s1"));
         let _ = fs::remove_dir_all(&dir);

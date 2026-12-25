@@ -4,7 +4,7 @@
 //! - Synchronous compact atomic checkpoints per step so errors or crashes never discard work
 //! - Count- and byte-bounded LRU in-memory cache (`MAX_CACHED_SESSIONS`, `MAX_CACHED_BYTES`)
 //!   with zero-clone `peek` for metadata checks
-//! - Corrupt session backup (`<id>.json.corrupt-<ts>`) instead of silent overwrite
+//! - Unreadable and corrupt sessions fail closed and remain intact for recovery
 //! - Automatic unpaired tool-call repair on load preserving strict Anthropic role alternation
 //! - Layered 70% low-water-mark context budgeting (compact large older tool outputs -> drop
 //!   prior turns -> drop oldest step groups keeping root prompt pinned) with `.archive.jsonl` archival
@@ -14,15 +14,17 @@
 
 use crate::api_engine::wire::{StepUsage, TokenAccounting};
 use crate::api_engine::ApiProtocol;
+use crate::error::Error;
 use crate::store::{
     create_private_dirs, now_ms, write_json_compact_atomic, write_json_compact_atomic_ephemeral,
+    Address,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -51,13 +53,59 @@ const SPOOL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const NO_RESULT_STUB: &str =
     "[harness] this tool call has no result because the previous run stopped before it returned";
 
+/// Shared turn and session counters. Legacy `api_calls` counts returned model steps.
+/// A request may fail without returning a step, or be retried before returning one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct RequestUsage {
+    api_calls: u64,
+    #[serde(default)]
+    http_attempts: u64,
+    #[serde(default)]
+    http_retries: u64,
+    #[serde(default)]
+    http_retries_by_cause: BTreeMap<String, u64>,
+    #[serde(default)]
+    usage_steps: u64,
+    #[serde(default)]
+    usage_complete: bool,
+}
+
+impl RequestUsage {
+    pub(super) fn record_attempt(&mut self, retry: Option<&'static str>) {
+        self.http_attempts = self.http_attempts.saturating_add(1);
+        // Leave this false if the send is interrupted or the provider omits usage.
+        self.usage_complete = false;
+        if let Some(cause) = retry {
+            self.http_retries = self.http_retries.saturating_add(1);
+            let count = self
+                .http_retries_by_cause
+                .entry(cause.to_owned())
+                .or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
+    fn record_step(&mut self, observed: bool) {
+        self.api_calls = self.api_calls.saturating_add(1);
+        if observed {
+            self.usage_steps = self.usage_steps.saturating_add(1);
+        }
+        // Do not infer zero cost for rejected, failed or interrupted requests.
+        // Pre-metering sessions have no usage_steps for their historical api_calls.
+        self.usage_complete = self.http_retries == 0
+            && self.usage_steps == self.api_calls
+            && self.api_calls == self.http_attempts;
+    }
+}
+
 /// Cumulative and latest-turn token & prompt-cache telemetry persisted per session.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct SessionUsage {
     #[serde(default)]
     pub(super) accounting: TokenAccounting,
     pub(super) turns: u64,
-    pub(super) api_calls: u64,
+    #[serde(flatten)]
+    pub(super) requests: RequestUsage,
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
     pub(super) cache_read_tokens: u64,
@@ -77,7 +125,7 @@ pub(super) struct SessionUsage {
 
 impl SessionUsage {
     pub(super) fn record_step(&mut self, step: StepUsage) {
-        self.api_calls += 1;
+        self.requests.record_step(step.observed);
         if !step.observed {
             return;
         }
@@ -128,9 +176,7 @@ impl SessionUsage {
 #[derive(Debug, Default, Clone)]
 pub(super) struct TurnStepStats {
     pub(super) accounting: TokenAccounting,
-    pub(super) observed: bool,
-    pub(super) api_calls: u64,
-    pub(super) usage_steps: u64,
+    pub(super) requests: RequestUsage,
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
     pub(super) cache_read_tokens: u64,
@@ -141,12 +187,10 @@ pub(super) struct TurnStepStats {
 
 impl TurnStepStats {
     pub(super) fn add_step(&mut self, u: StepUsage) {
-        self.api_calls += 1;
+        self.requests.record_step(u.observed);
         if !u.observed {
             return;
         }
-        self.observed = true;
-        self.usage_steps += 1;
         self.accounting = u.accounting;
         self.input_tokens = self.input_tokens.saturating_add(u.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(u.output_tokens);
@@ -159,21 +203,21 @@ impl TurnStepStats {
     /// Convert per-turn stats into the uniform `TurnResult.usage` JSON shape consumed by the kernel.
     #[must_use]
     pub(super) fn to_turn_usage_value(&self) -> Option<Value> {
-        if !self.observed {
+        if self.requests.http_attempts == 0 {
             return None;
         }
-        Some(json!({
-            "accounting": self.accounting,
-            "api_calls": self.api_calls,
-            "usage_steps": self.usage_steps,
-            "usage_complete": self.api_calls > 0 && self.usage_steps == self.api_calls,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "cache_read_tokens": self.cache_read_tokens,
-            "cache_write_tokens": self.cache_write_tokens,
-            "reasoning_tokens": self.reasoning_tokens,
-            "last_context_tokens": self.last_context_tokens,
-        }))
+        let mut usage = json!(self.requests);
+        // Preserve request counts even when there are no observed token totals.
+        if self.requests.usage_steps > 0 {
+            usage["accounting"] = json!(self.accounting);
+            usage["input_tokens"] = json!(self.input_tokens);
+            usage["output_tokens"] = json!(self.output_tokens);
+            usage["cache_read_tokens"] = json!(self.cache_read_tokens);
+            usage["cache_write_tokens"] = json!(self.cache_write_tokens);
+            usage["reasoning_tokens"] = json!(self.reasoning_tokens);
+            usage["last_context_tokens"] = json!(self.last_context_tokens);
+        }
+        Some(usage)
     }
 }
 
@@ -187,11 +231,27 @@ fn is_zero_u64(v: &u64) -> bool {
 pub(super) struct TurnMark {
     pub(super) event_id: String,
     pub(super) end_msg_idx: usize,
+    // A subsequent Anthropic turn can append blocks to the same trailing user message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_block_idx: Option<usize>,
+    // Stable across front trims. Legacy sessions with an unknown offset remain ID-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct ForkPoint {
+    target: String,
+    event_id: String,
+    turn: Option<usize>,
+    message_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_block_idx: Option<usize>,
 }
 
 /// Persisted conversation state for one session ID (`state/sessions/<id>.json`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(super) struct StoredSession {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StoredSession {
     pub(super) system: Option<String>,
     pub(super) messages: Vec<Value>,
     #[serde(default)]
@@ -200,25 +260,149 @@ pub(super) struct StoredSession {
     pub(super) trim_count: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) turn_marks: Vec<TurnMark>,
+    // Retain the high-water mark even when all bookmarks have been evicted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_marked_turn: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) forked_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) forked_from_addr: Option<Address>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) forked_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) forked_at: Option<ForkPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compacted_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compacted_ms: Option<u64>,
+}
+
+impl Default for StoredSession {
+    fn default() -> Self {
+        Self {
+            system: None,
+            messages: Vec::new(),
+            usage: SessionUsage::default(),
+            trim_count: 0,
+            turn_marks: Vec::new(),
+            // New sessions can trim during their first turn. Missing on older files
+            // means the original turn count must be established before numbering.
+            last_marked_turn: Some(0),
+            forked_from: None,
+            forked_from_addr: None,
+            forked_ms: None,
+            forked_at: None,
+            compacted_from: None,
+            compacted_ms: None,
+        }
+    }
 }
 
 impl StoredSession {
-    /// Record the end-of-turn message boundary for `event_id`.
-    pub(super) fn record_turn_mark(&mut self, event_id: &str) {
-        let end_msg_idx = self.messages.len();
-        if let Some(existing) = self
-            .turn_marks
-            .iter_mut()
-            .rev()
-            .find(|m| m.event_id == event_id)
-        {
-            existing.end_msg_idx = end_msg_idx;
-        } else {
-            self.turn_marks.push(TurnMark {
-                event_id: event_id.to_string(),
-                end_msg_idx,
-            });
+    fn number_legacy_marks(&mut self) {
+        if self.last_marked_turn.is_none() && self.trim_count == 0 {
+            for (idx, mark) in self.turn_marks.iter_mut().enumerate() {
+                mark.turn = Some(idx + 1);
+            }
+            self.last_marked_turn = Some(self.turn_marks.len());
         }
+    }
+
+    /// Record the first completed boundary for this event. A redelivery must never
+    /// advance an earlier bookmark past unrelated turns.
+    pub(super) fn record_turn_mark(&mut self, event_id: &str) {
+        if self.turn_marks.iter().rev().any(|m| m.event_id == event_id) {
+            return;
+        }
+        self.number_legacy_marks();
+        self.last_marked_turn = self.last_marked_turn.and_then(|n| n.checked_add(1));
+        let end_block_idx = self
+            .messages
+            .last()
+            .filter(|msg| msg["role"] == "user")
+            .and_then(|msg| msg["content"].as_array())
+            .map(Vec::len);
+        self.turn_marks.push(TurnMark {
+            event_id: event_id.to_string(),
+            end_msg_idx: self.messages.len(),
+            end_block_idx,
+            turn: self.last_marked_turn,
+        });
+    }
+
+    /// Cut only at a known boundary. A stale index must never silently select a later turn.
+    fn truncate_at(&mut self, target: &str) -> crate::error::Result<ForkPoint> {
+        self.number_legacy_marks();
+        let marks = &self.turn_marks;
+        let selected = marks.iter().position(|m| m.event_id == target).or_else(|| {
+            let n = target.parse::<usize>().ok()?;
+            marks.iter().position(|m| m.turn == Some(n))
+        });
+        let Some(idx) = selected else {
+            let ids = marks
+                .iter()
+                .map(|m| m.event_id.as_str())
+                .collect::<Vec<_>>();
+            return Err(Error::invalid_input(format!(
+                "turn mark {target:?} unavailable (unknown or trimmed). Available event IDs: {}",
+                ids.join(", ")
+            )));
+        };
+        let mark = &marks[idx];
+        let unavailable = || {
+            Error::invalid_input(format!(
+                "turn mark {target:?} unavailable: missing or invalid message/block boundary"
+            ))
+        };
+        let last = mark
+            .end_msg_idx
+            .checked_sub(1)
+            .and_then(|i| self.messages.get_mut(i))
+            .ok_or_else(unavailable)?;
+        if let Some(n) = mark.end_block_idx {
+            if last["role"] != "user" {
+                return Err(unavailable());
+            }
+            let blocks = last
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .filter(|blocks| n > 0 && n <= blocks.len())
+                .ok_or_else(unavailable)?;
+            blocks.truncate(n);
+        } else if last["role"] == "user" && last["content"].is_array() {
+            // A legacy user-array mark cannot distinguish pre- and post-cancellation blocks.
+            return Err(unavailable());
+        }
+        let point = ForkPoint {
+            target: target.to_string(),
+            event_id: mark.event_id.clone(),
+            turn: mark.turn,
+            message_count: mark.end_msg_idx,
+            end_block_idx: mark.end_block_idx,
+        };
+        self.messages.truncate(mark.end_msg_idx);
+        self.last_marked_turn = mark.turn;
+        self.turn_marks.truncate(idx + 1);
+        Ok(point)
+    }
+
+    /// Set the immediate parent of this new session, replacing any inherited fork point.
+    /// The child gets its own runtime prompt and usage. Shared files and memory stay live.
+    pub(crate) fn prepare_fork(
+        &mut self,
+        src_sid: &str,
+        src_addr: &Address,
+        target: Option<&str>,
+    ) -> crate::error::Result<Option<Value>> {
+        self.forked_at = target.map(|t| self.truncate_at(t)).transpose()?;
+        self.forked_from = Some(src_sid.to_string());
+        self.forked_from_addr = Some(src_addr.clone());
+        self.forked_ms = Some(now_ms());
+        self.usage = SessionUsage::default();
+        if target.is_some() {
+            self.system = None;
+        }
+        Ok(self.forked_at.as_ref().map(|point| json!(point)))
     }
 
     /// Shift or drop older turn bookmarks after Stage 2 front drops, optional Stage 3 inner
@@ -246,8 +430,8 @@ impl StoredSession {
             if added > 0 && insert_idx < shifted {
                 shifted = shifted.saturating_add(added);
             }
-            mark.end_msg_idx = shifted.min(max_len);
-            mark.end_msg_idx > 0
+            mark.end_msg_idx = shifted;
+            shifted > 0 && shifted <= max_len
         });
     }
 
@@ -281,7 +465,30 @@ pub(super) struct TrimReport {
     pub(super) archive_path: Option<PathBuf>,
 }
 
+/// A session can be atomically replaced by a different endpoint's engine between
+/// turns. Bind cached history to the file generation, not just the logical ID.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Generation {
+    device: u64,
+    inode: u64,
+    length: u64,
+    changed: (i64, i64),
+}
+
+impl Generation {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        meta.is_file().then(|| Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            length: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
 struct CachedSession {
+    generation: Generation,
     session: StoredSession,
     bytes: usize,
 }
@@ -301,21 +508,23 @@ impl LruCache {
         }
     }
 
-    fn peek(&self, key: &str) -> Option<&StoredSession> {
-        self.map.get(key).map(|e| &e.session)
+    fn peek(&self, key: &str, path: &Path) -> Option<&StoredSession> {
+        let entry = self.map.get(key)?;
+        (entry.generation == Generation::of(path)?).then_some(&entry.session)
     }
 
-    fn get(&mut self, key: &str) -> Option<StoredSession> {
-        let val = self.map.get(key)?.session.clone();
+    fn get(&mut self, key: &str, path: &Path) -> Option<StoredSession> {
+        let val = self.peek(key, path)?.clone();
         self.touch(key);
         Some(val)
     }
 
-    fn put(&mut self, key: String, val: StoredSession) {
+    fn put(&mut self, key: String, val: StoredSession, generation: Generation) {
         let bytes = val.estimated_bytes();
         if let Some(prev) = self.map.insert(
             key.clone(),
             CachedSession {
+                generation,
                 session: val,
                 bytes,
             },
@@ -388,7 +597,7 @@ impl SessionStore {
     pub(super) fn has_system_prompt(&self, session_id: &str) -> bool {
         {
             let guard = self.cache.lock().expect("session cache lock poisoned");
-            if let Some(found) = guard.peek(session_id) {
+            if let Some(found) = guard.peek(session_id, &self.session_path(session_id)) {
                 return found
                     .system
                     .as_deref()
@@ -396,84 +605,86 @@ impl SessionStore {
             }
         }
         let path = self.session_path(session_id);
-        fs::read_to_string(&path)
+        crate::store::read_regular_file_nofollow(&path)
             .ok()
+            .flatten()
             .and_then(|s| serde_json::from_str::<StoredSession>(&s).ok())
             .and_then(|sess| sess.system)
             .is_some_and(|s| !s.trim().is_empty())
     }
 
-    /// Load `session_id` from bounded LRU cache or disk, backing up corrupt JSON files instead of
-    /// silently overwriting them and repairing any unpaired tool calls left by an earlier crash.
-    /// Returns `(session, repaired_tool_calls)`.
-    pub(super) fn load(&self, session_id: &str, protocol: ApiProtocol) -> (StoredSession, usize) {
-        let mut session = {
-            let mut guard = self.cache.lock().expect("session cache lock poisoned");
-            guard.get(session_id)
-        }
-        .unwrap_or_else(|| {
-            let path = self.session_path(session_id);
-            match fs::read_to_string(&path) {
-                Ok(raw) => match serde_json::from_str::<StoredSession>(&raw) {
-                    Ok(sess) => sess,
-                    Err(err) => {
-                        let backup = path.with_extension(format!("json.corrupt-{}", now_ms()));
-                        let _ = fs::rename(&path, &backup);
-                        eprintln!(
-                            "api_engine: backed up corrupt session {} -> {} ({err})",
-                            path.display(),
-                            backup.display()
-                        );
-                        StoredSession::default()
-                    }
-                },
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => StoredSession::default(),
-                Err(err) => {
-                    eprintln!(
-                        "api_engine: failed reading session {} ({err}); starting fresh in-memory state",
-                        path.display()
-                    );
-                    StoredSession::default()
+    /// Only a genuinely missing session starts empty. A failed read must never
+    /// cause the next checkpoint to replace the user's original history.
+    pub(super) fn load(
+        &self,
+        session_id: &str,
+        protocol: ApiProtocol,
+    ) -> crate::error::Result<(StoredSession, usize)> {
+        let path = self.session_path(session_id);
+        let cached = self
+            .cache
+            .lock()
+            .expect("session cache lock poisoned")
+            .get(session_id, &path);
+        let mut session = match cached {
+            Some(session) => session,
+            None => {
+                match crate::store::read_regular_file_nofollow(&path).map_err(Error::session)? {
+                    None => StoredSession::default(),
+                    Some(raw) => serde_json::from_str(&raw).map_err(|err| {
+                        Error::session(Error::json(format!("reading {}", path.display()), err))
+                    })?,
                 }
             }
-        });
+        };
         let repaired = repair_unpaired_tool_calls(&mut session.messages, protocol);
-        (session, repaired)
+        Ok((session, repaired))
     }
 
     /// Persist `session` synchronously and atomically in compact JSON to disk BEFORE updating the
     /// LRU cache so a failed checkpoint write never diverges RAM from disk.
-    pub(super) fn save_checkpoint(&self, session_id: &str, session: &StoredSession) {
-        self.save_checkpoint_inner(session_id, session, true);
+    pub(super) fn save_checkpoint(
+        &self,
+        session_id: &str,
+        session: &StoredSession,
+    ) -> crate::error::Result<()> {
+        self.save_checkpoint_inner(session_id, session, true)
     }
 
     /// Persist a mid-turn checkpoint atomically (`0600` temp + rename) without per-step `fsync`,
     /// eliminating redundant overlayfs `fsync` stalls while keeping durable `fsync` at turn end.
-    pub(super) fn save_checkpoint_ephemeral(&self, session_id: &str, session: &StoredSession) {
-        self.save_checkpoint_inner(session_id, session, false);
+    pub(super) fn save_checkpoint_ephemeral(
+        &self,
+        session_id: &str,
+        session: &StoredSession,
+    ) -> crate::error::Result<()> {
+        self.save_checkpoint_inner(session_id, session, false)
     }
 
-    fn save_checkpoint_inner(&self, session_id: &str, session: &StoredSession, synced: bool) {
+    fn save_checkpoint_inner(
+        &self,
+        session_id: &str,
+        session: &StoredSession,
+        synced: bool,
+    ) -> crate::error::Result<()> {
         let path = self.session_path(session_id);
         let res = if synced {
             write_json_compact_atomic(&path, session)
         } else {
             write_json_compact_atomic_ephemeral(&path, session)
         };
-        match res {
-            Ok(()) => {
-                let mut guard = self.cache.lock().expect("session cache lock poisoned");
-                guard.put(session_id.to_string(), session.clone());
-            }
-            Err(err) => {
-                eprintln!(
-                    "api_engine: failed checkpointing session {}: {err}",
-                    path.display()
-                );
-                let mut guard = self.cache.lock().expect("session cache lock poisoned");
-                guard.remove(session_id);
-            }
+        // Mid-turn checkpoints are never used by this turn. Avoid cloning a large
+        // transcript until the durable save, and invalidate on any failed write.
+        let mut guard = self.cache.lock().expect("session cache lock poisoned");
+        if let Some(generation) = (synced && res.is_ok())
+            .then(|| Generation::of(&path))
+            .flatten()
+        {
+            guard.put(session_id.to_string(), session.clone(), generation);
+        } else {
+            guard.remove(session_id);
         }
+        res.map_err(Error::session)
     }
 
     /// Evict `session_id` from the in-memory LRU cache and remove its on-disk files.
@@ -711,7 +922,7 @@ pub(super) struct TrimOutcome {
     pub(super) compacted_outputs: usize,
     /// Total character savings across both drops and in-place compactions.
     pub(super) saved_chars: usize,
-    /// Number of messages removed from the very front of `messages` (Stage 2 prior turns).
+    /// Front message slots retired for bookmarks, including a split active root (Stage 2).
     pub(super) front_dropped: usize,
     /// Start index and count of messages removed inside Stage 3 (after `front_dropped` was drained).
     pub(super) inner_cut_start: usize,
@@ -1037,7 +1248,10 @@ pub(super) fn trim_history_low_water_at_root(
                 }
             }
             out.saved_chars += sizes[..start].iter().sum::<usize>() + split_saved_chars;
-            out.front_dropped = start;
+            // A split removes the prior turn's last user blocks even though the
+            // active root still occupies their message slot. No completed bookmark
+            // can follow that root. Retire marks ending in the split slot as well.
+            out.front_dropped = start + usize::from(split_prefix_archive.is_some());
             out.dropped_messages += start;
             out.archived.extend(messages.drain(0..start));
             if let Some(prefix_msg) = split_prefix_archive {
@@ -1454,47 +1668,99 @@ mod tests {
 
     #[test]
     fn adjust_turn_marks_after_trim_drops_evicted_and_shifts_surviving_marks() {
-        let mut sess = StoredSession {
-            system: None,
-            messages: (0..6)
-                .map(|i| json!({"role": "user", "content": i}))
-                .collect(),
-            usage: SessionUsage::default(),
-            trim_count: 0,
-            turn_marks: vec![
-                TurnMark {
-                    event_id: "ev-1".into(),
-                    end_msg_idx: 2,
-                },
-                TurnMark {
-                    event_id: "ev-2".into(),
-                    end_msg_idx: 4,
-                },
-                TurnMark {
-                    event_id: "ev-3".into(),
-                    end_msg_idx: 6,
-                },
-            ],
-        };
-        // Simulate Stage 2 dropping first 2 messages, then inserting 1 trim notice at index 0
-        // (so messages.len() becomes 6 - 2 + 1 = 5).
+        let mut sess = StoredSession::default();
+        for i in 1..=3 {
+            sess.messages.push(json!({"role":"user", "content":i}));
+            sess.messages.push(json!({"role":"assistant", "content":i}));
+            sess.record_turn_mark(&format!("ev-{i}"));
+        }
         sess.messages.drain(0..2);
         sess.messages
-            .insert(0, json!({"role": "user", "content": "trim note"}));
+            .insert(0, json!({"role":"user", "content":"trim note"}));
         sess.adjust_turn_marks_after_trim(2, 0, 0, 0, 1);
+        assert_eq!(sess.turn_marks.len(), 2);
+        assert_eq!(sess.turn_marks[0].end_msg_idx, 3);
+        assert_eq!(sess.turn_marks[1].end_msg_idx, 5);
 
-        assert_eq!(
-            sess.turn_marks,
-            vec![
-                TurnMark {
-                    event_id: "ev-2".into(),
-                    end_msg_idx: 3,
-                },
-                TurnMark {
-                    event_id: "ev-3".into(),
-                    end_msg_idx: 5,
-                },
-            ]
+        // Numeric bookmarks must keep their original identity after front eviction.
+        assert!(sess.truncate_at("ev-1").is_err());
+        assert!(sess.truncate_at("1").is_err());
+        let point = sess.truncate_at("2").expect("surviving bookmark");
+        assert_eq!(point.event_id, "ev-2");
+        assert_eq!(sess.messages.len(), 3);
+        sess.messages
+            .push(json!({"role":"user", "content":"branch"}));
+        sess.record_turn_mark("ev-branch");
+        assert_eq!(sess.turn_marks.last().unwrap().turn, Some(3));
+    }
+
+    #[test]
+    fn split_anthropic_root_retires_cancelled_turn_without_reusing_its_number() {
+        let mut session = StoredSession {
+            trim_count: 1,
+            messages: vec![
+                json!({"role":"user", "content":[{"type":"text","text":"x".repeat(5000)}]}),
+                json!({"role":"assistant", "content":[{"type":"text","text":"prior"}]}),
+                json!({"role":"user", "content":[{"type":"text","text":"cancelled"}]}),
+            ],
+            ..Default::default()
+        };
+        session.record_turn_mark("cancel");
+        assert_eq!(session.turn_marks[0].turn, Some(1));
+        session.messages[2]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"text","text":"later"}));
+        let trim = trim_history_low_water_at_root(
+            &mut session.messages,
+            1000,
+            ApiProtocol::Anthropic,
+            2,
+            1,
+            false,
+            None,
         );
+        assert_eq!(session.messages[0]["content"][0]["text"], "later");
+        session.adjust_turn_marks_after_trim(
+            trim.front_dropped,
+            trim.inner_cut_start,
+            trim.inner_dropped,
+            0,
+            0,
+        );
+        session.record_turn_mark("later");
+        assert!(session.truncate_at("cancel").is_err());
+        assert!(session.truncate_at("1").is_err());
+        assert_eq!(session.truncate_at("2").unwrap().event_id, "later");
+    }
+
+    #[test]
+    fn legacy_and_invalid_bookmarks_fail_closed_when_the_boundary_is_unknown() {
+        let mut legacy: StoredSession = serde_json::from_value(json!({
+            "messages":[
+                {"role":"assistant", "content":"first"},
+                {"role":"user", "content":[{"type":"text","text":"new"}]}
+            ],
+            "turn_marks":[
+                {"event_id":"old", "end_msg_idx":1},
+                {"event_id":"ambiguous", "end_msg_idx":2},
+                {"event_id":"beyond", "end_msg_idx":42},
+                {"event_id":"oversized", "end_msg_idx":2, "end_block_idx":5}
+            ]
+        }))
+        .unwrap();
+        assert!(legacy.truncate_at("ambiguous").is_err());
+        assert!(legacy.truncate_at("beyond").is_err());
+        assert!(legacy.truncate_at("oversized").is_err());
+        assert_eq!(legacy.truncate_at("1").unwrap().event_id, "old");
+
+        let mut trimmed: StoredSession = serde_json::from_value(json!({
+            "messages":[{"role":"assistant", "content":"survivor"}],
+            "turn_marks":[{"event_id":"survivor", "end_msg_idx":1}],
+            "trim_count":1
+        }))
+        .unwrap();
+        assert!(trimmed.truncate_at("1").is_err());
+        assert_eq!(trimmed.truncate_at("survivor").unwrap().turn, None);
     }
 }

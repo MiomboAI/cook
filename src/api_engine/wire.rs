@@ -1904,7 +1904,7 @@ fn read_openai_responses_response(
                     let idx = ev
                         .get("output_index")
                         .and_then(Value::as_u64)
-                        .map_or_else(|| done_items.len(), |n| n as usize);
+                        .map_or(done_items.len(), |n| n as usize);
                     if !done_items.contains_key(&idx) && done_items.len() >= MAX_SSE_BLOCKS {
                         return Err(Error::invalid_input(
                             "OpenAI Responses SSE output item count exceeded safety limit",

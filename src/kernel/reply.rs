@@ -11,7 +11,7 @@ pub(super) fn is_reset_command(text: &str) -> bool {
 
 /// Detect transient concurrency/burst rate limits while excluding permanent quota exhaustion or cancellations.
 pub(super) fn is_transient_rate_limit(err: &Error) -> bool {
-    if err.kind() == ErrorKind::Cancelled || err.had_side_effects() {
+    if matches!(err.kind(), ErrorKind::Cancelled | ErrorKind::Session) || err.had_side_effects() {
         return false;
     }
     if err.kind() == ErrorKind::RateLimited {
@@ -50,10 +50,13 @@ pub(super) fn is_transient_rate_limit(err: &Error) -> bool {
 /// Detect upstream quota, rate-limit, auth-expiry, or overload failures eligible for 1-hop failover.
 /// Never triggers on operator cancellations or ordinary local tool/prompt errors.
 pub(super) fn is_failover_eligible(err: &Error) -> bool {
-    if err.kind() == ErrorKind::Cancelled || err.had_side_effects() || err.applied_steers() > 0 {
+    if matches!(err.kind(), ErrorKind::Cancelled | ErrorKind::Session)
+        || err.had_side_effects()
+        || err.applied_steers() > 0
+    {
         return false;
     }
-    if err.kind() == ErrorKind::RateLimited || is_transient_rate_limit(err) {
+    if err.kind() == ErrorKind::PreflightUnavailable || is_transient_rate_limit(err) {
         return true;
     }
     let low = err.to_string().to_ascii_lowercase();
@@ -93,31 +96,9 @@ pub(super) fn is_failover_eligible(err: &Error) -> bool {
         || low.contains("限额")
 }
 
-/// Detect external CLI failures caused by an expired, missing, or wrong-project session ID so
-/// the kernel can recover automatically with a fresh session instead of wedging the thread.
+/// Only a pre-execution rejection justifies restarting a session.
 pub(super) fn is_unresumable_session_error(err: &Error) -> bool {
-    if matches!(err.kind(), ErrorKind::Cancelled | ErrorKind::RateLimited) {
-        return false;
-    }
-    let lower = err.to_string().to_ascii_lowercase();
-    if lower.contains("rate limit")
-        || lower.contains("usage limit")
-        || lower.contains("unauthorized")
-        || lower.contains("not signed in")
-    {
-        return false;
-    }
-    lower.contains("no conversation found with session id")
-        || lower.contains("session found in different project")
-        || lower.contains("fork this session")
-        || lower.contains("session not found")
-        || lower.contains("conversation not found")
-        || lower.contains("thread not found")
-        || lower.contains("unknown session")
-        || lower.contains("invalid session")
-        || lower.contains("could not find session")
-        || lower.contains("failed to resume session")
-        || lower.contains("no such session")
+    err.kind() == ErrorKind::StaleSession && !err.had_side_effects() && err.applied_steers() == 0
 }
 
 /// Strip `<think>...</think>` reasoning blocks (case-insensitive) from model output.
@@ -307,6 +288,10 @@ mod tests {
             failure_notice_signature("(turn failed: HTTP 401 unauthorized)"),
             "auth"
         );
+        assert!(is_unresumable_session_error(&Error::with_kind(
+            ErrorKind::StaleSession,
+            "preflight failure"
+        )));
         for stale in [
             "No conversation found with session ID: d7d874e2",
             "Session found in different project: /root/projects/q-agent\nFork this session into current directory? [y/N]",
@@ -315,8 +300,8 @@ mod tests {
             "invalid session id",
         ] {
             assert!(
-                is_unresumable_session_error(&Error::msg(stale)),
-                "expected stale session detection for {stale:?}"
+                !is_unresumable_session_error(&Error::msg(stale)),
+                "plain text cannot authorize replay: {stale:?}"
             );
         }
         for keep in [

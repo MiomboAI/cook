@@ -892,13 +892,18 @@ impl ThreadStore {
     /// Returns an error if the file exists but cannot be read or parsed.
     pub fn load(&self, addr: &Address) -> Result<Option<ThreadRecord>> {
         let path = self.path_for(addr);
-        match fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw)
-                .map(Some)
-                .map_err(|err| Error::json(format!("parsing {}", path.display()), err)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(Error::io(format!("reading {}", path.display()), err)),
+        let Some(raw) = read_regular_file_nofollow(&path)? else {
+            return Ok(None);
+        };
+        let record: ThreadRecord = serde_json::from_str(&raw)
+            .map_err(|err| Error::json(format!("parsing {}", path.display()), err))?;
+        if &record.addr != addr {
+            return Err(Error::invalid_input(format!(
+                "thread address mismatch in {}",
+                path.display()
+            )));
         }
+        Ok(Some(record))
     }
 
     /// Persist `record` atomically under a brief cross-process thread lock.

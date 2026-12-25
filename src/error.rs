@@ -22,6 +22,12 @@ pub enum ErrorKind {
     Timeout,
     /// Transient upstream rate limit or overload.
     RateLimited,
+    /// The plugin rejected an unknown session before starting any work.
+    StaleSession,
+    /// The plugin reported unavailability before starting any work.
+    PreflightUnavailable,
+    /// Local session persistence failed. Provider failover cannot repair it.
+    Session,
     /// Uncategorized runtime error.
     Other,
 }
@@ -79,6 +85,13 @@ impl Error {
         }
     }
 
+    pub(crate) fn session(source: Self) -> Self {
+        Self {
+            source: Some(Box::new(source)),
+            ..Self::with_kind(ErrorKind::Session, "session state unavailable")
+        }
+    }
+
     /// Construct a cancellation error.
     #[must_use]
     pub fn cancelled(message: impl Into<String>) -> Self {
@@ -115,14 +128,14 @@ impl Error {
         matches!(self.kind, ErrorKind::Timeout)
     }
 
-    /// Tag this error as having occurred after at least one side-effecting tool execution.
+    /// Tag this error as unsafe to replay because external effects are possible.
     #[must_use]
     pub const fn with_side_effects(mut self) -> Self {
         self.after_side_effects = true;
         self
     }
 
-    /// Whether side-effecting work had already executed before this error occurred.
+    /// Whether side-effecting work may have executed before this error occurred.
     #[must_use]
     pub const fn had_side_effects(&self) -> bool {
         self.after_side_effects

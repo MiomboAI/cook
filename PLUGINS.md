@@ -31,6 +31,18 @@ plugins/engines/my-llm/
   or plain text (preserved verbatim as `response`, keeping the prior `session_id`).
 - **Exit status:** `0` on success; non-zero on failure (stderr is logged and reported).
 
+### Rejecting a turn before execution
+
+A trusted wrapper that has **yet to start the agent or perform any action** can exit with code 78, leave stdout completely empty, and write exactly one of these records to stderr (optional final newline).
+
+| Record | Kernel action |
+| --- | --- |
+| `COOK_PREFLIGHT_V1 stale_session` | Restart once without the rejected session ID if one was supplied |
+| `COOK_PREFLIGHT_V1 rate_limited` | Wait three seconds, checking for cancellation, then retry once |
+| `COOK_PREFLIGHT_V1 unavailable` | Use the configured fallback once |
+
+Generate these records from the wrapper's own preflight checks. Never translate agent output, provider banners or an uncertain process exit into a preflight rejection. Cook will surface an ambiguous failure to a direct caller and will leave any completed work in place. An empty response or quota banner cannot trigger a second execution.
+
 Use `plugins/lib/cook_plugin.py` (`read_prompt`, `emit_turn`, `run_cli`) for a ~25-line Python plugin, or write a pure-tmux direct-API engine plugin with zero changes to Rust.
 
 ---

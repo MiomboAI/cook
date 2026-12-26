@@ -263,26 +263,54 @@ class _SafeSlackRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-def download_slack_file(
-    root: Path,
-    bot_token: str,
-    file_obj: dict[str, Any],
-    ts_tag: str,
-) -> dict[str, Any]:
-    """Download one Slack private file safely into `state/attachments/slack/` (mode 0600)."""
+def _extract_file_metadata(file_obj: dict[str, Any]) -> dict[str, Any]:
+    """Extract lossless searchable metadata (title, alt_text, comment, transcript) from a Slack file object."""
     fid = str(file_obj.get("id") or "file").strip()
     name = str(file_obj.get("name") or file_obj.get("title") or f"{fid}.bin").strip()
+    title = str(file_obj.get("title") or "").strip()
+    if title.lower() == name.lower():
+        title = ""
+    alt_text = str(file_obj.get("alt_text") or "").strip()
     mime = str(file_obj.get("mimetype") or "application/octet-stream").strip()
+    pretty_type = str(file_obj.get("pretty_type") or file_obj.get("filetype") or "").strip()
     size = file_obj.get("size") if isinstance(file_obj.get("size"), int) else None
     permalink = str(file_obj.get("permalink") or "").strip()
-    url = str(file_obj.get("url_private_download") or file_obj.get("url_private") or "").strip()
-    limit_bytes = MAX_IMAGE_DOWNLOAD_BYTES if mime.lower().startswith("image/") else MAX_DOWNLOAD_BYTES
-    info: dict[str, Any] = {
+
+    init_comment = ""
+    raw_ic = file_obj.get("initial_comment")
+    if isinstance(raw_ic, dict):
+        init_comment = str(raw_ic.get("comment") or "").strip()
+    elif isinstance(raw_ic, str):
+        init_comment = raw_ic.strip()
+
+    transcript = ""
+    tr_obj = file_obj.get("transcription")
+    if isinstance(tr_obj, dict):
+        prev = tr_obj.get("preview")
+        if isinstance(prev, dict) and isinstance(prev.get("content"), str):
+            transcript = prev["content"].strip()
+        elif isinstance(tr_obj.get("content"), str):
+            transcript = tr_obj["content"].strip()
+    if not transcript:
+        for k in ("plain_text", "preview_plain_text"):
+            val = file_obj.get(k)
+            if isinstance(val, str) and val.strip():
+                transcript = val.strip()
+                break
+    if len(transcript) > MAX_INLINE_TEXT_CHARS:
+        transcript = transcript[:MAX_INLINE_TEXT_CHARS]
+
+    return {
         "id": fid,
         "name": name,
+        "title": title,
+        "alt_text": alt_text,
         "mimetype": mime,
+        "pretty_type": pretty_type,
         "size": size,
         "permalink": permalink,
+        "initial_comment": init_comment,
+        "transcript": transcript,
         "local_path": None,
         "view_path": None,
         "view_mimetype": None,
@@ -290,6 +318,22 @@ def download_slack_file(
         "inline_preview": None,
         "note": None,
     }
+
+
+def download_slack_file(
+    root: Path,
+    bot_token: str,
+    file_obj: dict[str, Any],
+    ts_tag: str,
+) -> dict[str, Any]:
+    """Download one Slack private file safely into `state/attachments/slack/` (mode 0600)."""
+    info = _extract_file_metadata(file_obj)
+    fid = info["id"]
+    name = info["name"]
+    mime = info["mimetype"]
+    size = info["size"]
+    url = str(file_obj.get("url_private_download") or file_obj.get("url_private") or "").strip()
+    limit_bytes = MAX_IMAGE_DOWNLOAD_BYTES if mime.lower().startswith("image/") else MAX_DOWNLOAD_BYTES
     if not url or not bot_token:
         info["note"] = "no downloadable URL"
         return info
@@ -437,7 +481,10 @@ def extract_blocks_summary(blocks: list[Any], base_text: str = "") -> list[str]:
             title_obj = blk.get("title")
             title = str(title_obj.get("text") or "").strip() if isinstance(title_obj, dict) else ""
             if url:
-                label = title or alt or "image"
+                if title and alt and alt.lower() != title.lower():
+                    label = f"{title} (alt: {alt})"
+                else:
+                    label = title or alt or "image"
                 extras.append(f"[Block image: {label} -> {url}]")
         elif btype == "table":
             rows = blk.get("rows") or []
@@ -508,26 +555,27 @@ def enrich_inbound_event(
     if text.strip():
         sections.append(text.strip())
 
-    # 1. Slack uploaded files & images
+    # 1. Slack uploaded files & images (preserving searchable metadata verbatim at $0 ingest cost)
     files = raw_event.get("files")
     if isinstance(files, list) and files:
         file_lines: list[str] = []
+        base_text_norm = " ".join(text.split()).lower()
         for fobj in files:
             if not isinstance(fobj, dict):
                 continue
             if root is not None and bot_token:
                 dl = download_slack_file(root, bot_token, fobj, ts)
             else:
-                dl = {
-                    "name": str(fobj.get("name") or fobj.get("title") or "file"),
-                    "mimetype": str(fobj.get("mimetype") or "application/octet-stream"),
-                    "size": fobj.get("size") if isinstance(fobj.get("size"), int) else None,
-                    "permalink": str(fobj.get("permalink") or ""),
-                    "local_path": None,
-                    "inline_preview": None,
-                    "note": None,
-                }
-            meta = f"{dl['name']} ({dl['mimetype']}, {_human_size(dl['size'])})"
+                dl = _extract_file_metadata(fobj)
+            mime_label = dl["mimetype"]
+            if mime_label == "application/octet-stream" and dl.get("pretty_type"):
+                mime_label = f"{mime_label}; {dl['pretty_type']}"
+            meta_parts = [f"{mime_label}", _human_size(dl["size"])]
+            if dl.get("title"):
+                meta_parts.append(f'title="{dl["title"]}"')
+            if dl.get("alt_text"):
+                meta_parts.append(f'alt="{dl["alt_text"]}"')
+            meta = f"{dl['name']} ({', '.join(meta_parts)})"
             if dl["local_path"]:
                 if dl.get("view_path"):
                     line = (
@@ -543,8 +591,13 @@ def enrich_inbound_event(
             else:
                 note = f" ({dl['note']})" if dl["note"] else ""
                 line = f"[Attached file: {meta}{note}]"
+            init_comment = str(dl.get("initial_comment") or "").strip()
+            if init_comment and " ".join(init_comment.split()).lower() not in base_text_norm:
+                line += f"\nComment: {init_comment}"
             if dl.get("inline_preview"):
                 line += f"\n```\n{dl['inline_preview']}\n```"
+            elif dl.get("transcript"):
+                line += f"\nTranscript/preview:\n```\n{dl['transcript']}\n```"
             file_lines.append(line)
         if file_lines:
             sections.append("\n".join(file_lines))
@@ -633,8 +686,16 @@ def _fetch_thread_context(
         if user_cache and txt:
             txt = user_cache.annotate_mentions(txt)
         if not txt and isinstance(msg.get("files"), list) and msg["files"]:
-            names = ", ".join(str(f.get("name") or "file") for f in msg["files"] if isinstance(f, dict))
-            txt = f"[files: {names}]"
+            fdesc = []
+            for f in msg["files"]:
+                if not isinstance(f, dict):
+                    continue
+                fname = str(f.get("name") or "file")
+                ftitle = str(f.get("title") or "").strip()
+                falt = str(f.get("alt_text") or "").strip()
+                extras = [x for x in (ftitle if ftitle.lower() != fname.lower() else "", falt) if x]
+                fdesc.append(f"{fname} ({'; '.join(extras)})" if extras else fname)
+            txt = f"[files: {', '.join(fdesc)}]"
         if txt:
             out.append(f"- {who}: {txt[:400]}")
     return out[-THREAD_CONTEXT_LIMIT:]

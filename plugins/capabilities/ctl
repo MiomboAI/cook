@@ -29,7 +29,8 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from cook_plugin import cook_root, parse_env_file
 
-DEFAULT_MCP_TIMEOUT_SECS = 15.0
+DEFAULT_MCP_TIMEOUT_SECS = float(os.environ.get("COOK_MCP_TIMEOUT_SECS", "15.0"))
+DEFAULT_MCP_CALL_TIMEOUT_SECS = float(os.environ.get("COOK_MCP_CALL_TIMEOUT_SECS", os.environ.get("COOK_MCP_TIMEOUT_SECS", "120.0")))
 
 
 # ---------------------------------------------------------------------------
@@ -806,12 +807,22 @@ def main() -> int:
                 "tools": tools_res.get("tools") or [],
             }, separators=(",", ":"), ensure_ascii=False))
         elif cmd == "mcp-call":
-            if len(rest) < 2:
-                raise ValueError("usage: cook ctl capabilities mcp-call <server> <tool> [json-args]")
-            server, tool = rest[0], rest[1]
+            timeout = DEFAULT_MCP_CALL_TIMEOUT_SECS
+            filtered_rest: list[str] = []
+            idx_c = 0
+            while idx_c < len(rest):
+                if rest[idx_c] == "--timeout" and idx_c + 1 < len(rest):
+                    timeout = float(rest[idx_c + 1])
+                    idx_c += 2
+                else:
+                    filtered_rest.append(rest[idx_c])
+                    idx_c += 1
+            if len(filtered_rest) < 2:
+                raise ValueError("usage: cook ctl capabilities mcp-call <server> <tool> [json-args] [--timeout SECS]")
+            server, tool = filtered_rest[0], filtered_rest[1]
             tool_args: dict[str, Any] = {}
             if tool.lstrip().startswith("{"):
-                env_obj = json.loads(" ".join(rest[1:]))
+                env_obj = json.loads(" ".join(filtered_rest[1:]))
                 if not isinstance(env_obj, dict):
                     raise ValueError("usage: cook ctl capabilities mcp-call <server> <tool> '<json-args>'")
                 extracted_tool = env_obj.get("tool") or env_obj.get("name")
@@ -822,8 +833,8 @@ def main() -> int:
                 if not isinstance(raw_params, dict):
                     raise ValueError("mcp-call arguments must be a JSON object")
                 tool_args = raw_params
-            elif len(rest) >= 3:
-                raw_json = " ".join(rest[2:])
+            elif len(filtered_rest) >= 3:
+                raw_json = " ".join(filtered_rest[2:])
                 parsed_args = json.loads(raw_json)
                 if not isinstance(parsed_args, dict):
                     raise ValueError("mcp-call arguments must be a JSON object")
@@ -832,7 +843,7 @@ def main() -> int:
             if server not in mcps:
                 raise ValueError(f"MCP server not found: {server!r}")
             _, result = _mcp_session(
-                mcps[server], root, "tools/call", {"name": tool, "arguments": tool_args}
+                mcps[server], root, "tools/call", {"name": tool, "arguments": tool_args}, timeout_secs=timeout
             )
             print(json.dumps({"server": server, "tool": tool, "result": result}, separators=(",", ":"), ensure_ascii=False))
         elif cmd == "doctor":

@@ -6463,6 +6463,65 @@ class TestAstraRound5Gates(unittest.TestCase):
             r_nh = ts_mod.check_memory_reconcile_text(bad_non_ascii_or_huge)
             self.assertFalse(all(r_nh.values()), f"non-ascii/huge seq must fail cleanly: {r_nh}")
 
+    def test_slack_multimodal_metadata_and_mcp_call_timeout(self) -> None:
+        sys.path.insert(0, str(REPO / "plugins" / "comms" / "slack"))
+        import inbound
+
+        # 1) Slack multimodal inbound metadata preserves title, alt_text, initial_comment, transcript, and block image alt.
+        norm = {"addr": "slack:dm:D1", "sender": "U1", "text": "Sharing latest architecture screenshot"}
+        raw_ev = {
+            "ts": "1700000.1",
+            "channel": "D1",
+            "files": [
+                {
+                    "id": "FIMG1",
+                    "name": "IMG_4821.png",
+                    "title": "Q4 Latency Dashboard",
+                    "alt_text": "Line chart showing p99 drop to 18ms",
+                    "mimetype": "image/png",
+                    "size": 12000,
+                    "permalink": "https://files.slack.com/FIMG1",
+                    "initial_comment": {"comment": "Captured after Redis tuning"},
+                },
+                {
+                    "id": "FAUD1",
+                    "name": "standup.m4a",
+                    "mimetype": "audio/mp4",
+                    "size": 55000,
+                    "transcription": {"preview": {"content": "Ship v0.6.2 after zero-regression A/B passes"}},
+                },
+            ],
+            "blocks": [
+                {
+                    "type": "image",
+                    "image_url": "https://example.com/chart.png",
+                    "title": {"type": "plain_text", "text": "Throughput"},
+                    "alt_text": "Throughput climbed 4x",
+                }
+            ],
+        }
+        enriched = inbound.enrich_inbound_event(norm, raw_ev)
+        txt = enriched["text"]
+        self.assertIn('title="Q4 Latency Dashboard"', txt)
+        self.assertIn('alt="Line chart showing p99 drop to 18ms"', txt)
+        self.assertIn("Comment: Captured after Redis tuning", txt)
+        self.assertIn("Ship v0.6.2 after zero-regression A/B passes", txt)
+        self.assertIn("[Block image: Throughput (alt: Throughput climbed 4x) -> https://example.com/chart.png]", txt)
+
+        # 2) `capabilities mcp-call` parses optional `--timeout` cleanly without mutating JSON args.
+        cap_ctl = str(REPO / "plugins" / "capabilities" / "ctl")
+        root = Path(tempfile.mkdtemp(prefix="cook-cap-to-"))
+        try:
+            env = {**os.environ, "COOK_ROOT": str(root), "COOK_CAPABILITIES_LOCAL_ONLY": "1"}
+            proc = subprocess.run(
+                [cap_ctl, "mcp-call", "missing_srv", "ping", "{}", "--timeout", "90"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("MCP server not found: 'missing_srv'", proc.stderr)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

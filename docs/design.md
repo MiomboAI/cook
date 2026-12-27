@@ -2,7 +2,7 @@
 
 # Design & Ethos
 
-**TL;DR:** Strip the harness down to general primitives—two tools, verbatim on-disk logs, and a 3.1 MiB static Rust binary—so agent performance scales directly with frontier model intelligence instead of framework complexity.
+**TL;DR:** Strip a persistent agent down to general primitives—two tools, verbatim on-disk logs, and a 3.2 MiB static Rust binary—so performance scales directly with frontier model intelligence instead of framework complexity.
 
 ## Core Principles
 

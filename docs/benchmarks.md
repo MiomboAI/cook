@@ -2,7 +2,7 @@
 
 # Official Container Benchmarks
 
-**TL;DR:** Across **12 frontier and open model families** and **6 open harnesses** (`1,152` uniform Terminal-Bench 2.0 Docker trials, `112` paired tasks against every lab's official first-party CLI, `432` offline zero-judge Miombo Apex-12 trials, and `192/198` verified cells across the 3-suite uniform cube), Cook finishes **#1** on pass rate, reliability, and footprint (**3.2 MiB** static Rust binary · **3.84 MiB RAM**). Interactive 2D/3D explorer: [miombo.com/cook/#harness-compare](https://miombo.com/cook/#harness-compare).
+**TL;DR:** Across **12 frontier and open model families** and **6 leading persistent and coding agents** (`1,152` uniform Terminal-Bench 2.0 Docker trials, `112` paired tasks against every lab's official first-party CLI, `432` offline zero-judge Miombo Apex-12 trials, and `192/198` verified cells across the 3-suite uniform cube), Cook—our persistent Rust agent—finishes **#1** on pass rate, reliability, and footprint (**3.2 MiB** static Rust binary · **3.84 MiB RAM**). Interactive 2D/3D explorer: [miombo.com/cook/#harness-compare](https://miombo.com/cook/#harness-compare).
 
 <p align="center">
   <picture>

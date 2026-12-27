@@ -2,7 +2,7 @@
 
 # Memory Without a Memory System
 
-**TL;DR:** Cook has no vector database, embedding pipeline, or ingest-time LLM summarizer. Plain verbatim `events.jsonl` plus deterministic SQLite FTS5 (`$0.00` ingest) scales with zero memory-code changes to **`99.0%` (`495/500`)** on Full-500 LongMemEval-S (`Claude Opus 5.6`), **`94.4%` (`472/500`)** on `GPT-6.3 Astra`, and **`90.2%` (`451/500`)** on `GPT-6 Luna`—beating Full Context at **8.4× lower cost** and finishing **#1 across all 6 open harnesses** on both LongMemEval-S and BEAM `10M` tokens with **`0` context overflows**.
+**TL;DR:** Cook has no vector database, embedding pipeline, or ingest-time LLM summarizer. Plain verbatim `events.jsonl` plus deterministic SQLite FTS5 (`$0.00` ingest) scales with zero memory-code changes to **`99.0%` (`495/500`)** on Full-500 LongMemEval-S (`Claude Opus 5.6`), **`94.4%` (`472/500`)** on `GPT-6.3 Astra`, and **`90.2%` (`451/500`)** on `GPT-6 Luna`—beating Full Context at **8.4× lower cost** and finishing **#1 across all 6 persistent and coding agents** on both LongMemEval-S and BEAM `10M` tokens with **`0` context overflows**.
 
 Interactive explorer: [miombo.com/cook/#flagship-three](https://miombo.com/cook/#flagship-three) · Full tables: [Preprint v6 (PDF)](../paper/cook_paper.pdf).
 
@@ -31,11 +31,11 @@ Both `Claude Opus 5.6` and `GPT-6.3 Astra` swept all five public memory suites (
 | **BEAM `10M` Tokens (`100q`)** | **81.0%** (`88/100` pass, `15.5 s` med, `$6.16`) | **80.5%** (`89/100` pass, `15.7 s` med, `$14.73`) |
 | **BEAM 4-Scale `100K–10M` (`400q`)** | **79.4%** (`344/400` pass, `11.3 s` med, `$20.91`) | **73.2%** (`320/400` pass, `17.8 s` med, `$55.31`) |
 
-## 3. Fixed-Model 6-Harness Memory Showdowns (`GPT-6 Luna`)
+## 3. Fixed-Model 6-Agent Memory Showdowns (`GPT-6 Luna`)
 
-Holding `GPT-6 Luna` strictly fixed across all six open harnesses:
+Holding `GPT-6 Luna` strictly fixed across all six persistent and coding agents:
 
-| Harness | BEAM `10M` (`100q`) | BEAM `10M` Med Latency | LongMemEval-S `sub100` | LongMemEval-S Med Latency |
+| Agent | BEAM `10M` (`100q`) | BEAM `10M` Med Latency | LongMemEval-S `sub100` | LongMemEval-S Med Latency |
 | :--- | ---: | ---: | ---: | ---: |
 | **Cook** | **66.1% (`76/100` pass)** | **12.3 s** (`$0.44`) | **91.0% (`91/100`)** | **3.4 s** (`$0.14`) |
 | Hermes | 64.0% (`72/100` pass) | 65.2 s *(5.3× slower)* | 91.0% (`91/100`) | 60.2 s *(17.6× slower)* |

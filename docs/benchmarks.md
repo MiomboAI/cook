@@ -2,16 +2,30 @@
 
 # Official Container Benchmarks
 
-**TL;DR:** Across **12 frontier and open model families** and **6 leading persistent and coding agents** (`1,152` uniform Terminal-Bench 2.0 Docker trials, `112` paired tasks against every lab's official first-party CLI, `432` offline zero-judge Miombo Apex-12 trials, and `192/198` verified cells across the 3-suite uniform cube), Cook—our persistent Rust agent—finishes **#1** on pass rate, reliability, and footprint (**3.2 MiB** static Rust binary · **3.84 MiB RAM**). Interactive 2D/3D explorer: [miombo.com/cook/#harness-compare](https://miombo.com/cook/#harness-compare).
+**TL;DR:** We are evaluating Cook (`v0.6.1+`) head-to-head against all five persistent-agent peers (`FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`) across the **five work suites featured in FreeHand's README** (`Terminal-Bench 4`, `Terminal-Bench Science`, `Agents' Last Exam`, `OSWorld 2.1`, `AutomationBench`). Below are the live 5-suite status table and our completed historical 3-suite matrix (`TB2-16`, `CRUST-18`, `Compile-15` across 10–12 models, `112` paired 1st-party CLI trials, `432` Apex-12 trials, and full `89`-task TB2). Interactive explorer: [miombo.com/cook/benchmarks/](https://miombo.com/cook/benchmarks/).
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-benchmarks-3suite-dark.png">
-    <img src="../charts/cook-benchmarks-3suite-light.png" width="840" alt="Cook 3-suite task reliability across 10 shared models and 6 persistent & coding agents: Cook 90.5% macro avg (88.8% TB2-16, 82.8% CRUST-18, 100.0% Compile-15), OpenCode 85.2%, FreeHand 84.2%, Hermes 83.7% (CRUST-18 best 85.6%), OpenClaw 82.1%, Pi 79.2%.">
+    <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-work-dark.png">
+    <img src="../charts/cook-work-light.png" width="880" alt="Five work benchmarks from FreeHand's README: public task scope, historical FreeHand scope, and live 6-agent verification status.">
   </picture>
 </p>
 
-## 1. Three-Suite Common Cohort (`10` Shared Models · `490` Tasks / Agent)
+## 0. Five FreeHand README Work Suites (Active 6-Agent Evaluation)
+
+Matched six-agent evaluation (`Cook`, `FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`) on the five benchmark families in [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand) ([arXiv:2612.02442v2](https://arxiv.org/abs/2612.02442v2)):
+
+| Suite | Public Scope | Historical FreeHand Scope | Primary Metric | Status |
+| :--- | ---: | ---: | :--- | :--- |
+| **Terminal-Bench 4** | `66` tasks (`63` core) | `63 × 5` | Pass rate | In progress (6-agent sweep) |
+| **Terminal-Bench Science** | `70` tasks | `70 × 3` | Pass rate | Queued (6-agent sweep) |
+| **Agents' Last Exam** | `99` Docker tasks | `105 × 3` | Mean credit | Awaiting gated HF dataset access |
+| **OSWorld 2.1** | `108` Ubuntu KVM tasks | `108 × 3` | Mean credit | Awaiting gated HF dataset access |
+| **AutomationBench** | `30` public (`1.5.0.1`) | `600 × 2` | Pass rate | Running (6-agent DeepSeek & GLM 5.4) |
+
+<sub>Same five benchmark families as FreeHand's README; public task sets, current peer releases, and model versions differ from `arXiv:2612.02442v2`, so historical FreeHand numbers are never merged into new charts. Rows populate from verified ledgers as each 6-agent suite completes.</sub>
+
+## 1. Historical Three-Suite Common Cohort (`10` Shared Models · `490` Tasks / Agent)
 
 Across all ten models where every agent has verified full-suite coverage (`GPT-6.3 Astra`, `Claude Opus 5.6`, `Muse Wonder`, `GPT-6.2 Sol`, `DeepSeek V4.1`, `Kimi K3.1 Pro`, `Qwen 4 Max`, `Mistral Large 4`, `Kimi K3.2 Flash`, `GPT-6 Luna`), equal weight per suite:
 
@@ -31,10 +45,10 @@ Following the task-clustered paired methodology in [Freehand Appendix G](https:/
 - **Where peers lead:** Hermes led `CRUST-18` (`85.6%` vs FreeHand `83.9%` vs Cook `82.8%`). Cook and FreeHand tied at `100.0%` on `Compile-15`. All of Cook's 3-suite macro lead over FreeHand (`+6.3 pp`) comes from `TB2-16` (`+20.0 pp`).
 - **Environment-failure sensitivity bound:** On `TB2-16`, FreeHand `0.1.3` failed immediately on two minimal Docker images lacking OS CA roots (`polyglot-rust-c`, `write-compressor`), whereas Cook embeds `webpki-roots` statically (`0` TLS errors). Even granting FreeHand `20/20` passes on those two images across all ten models, Cook retains a **`+2.1 pp`** 3-suite macro lead (`90.5%` vs `88.4%`).
 - **Task-clustered TB2-16 paired inference (`10` interleaved models):**
-  - All `16` task clusters: Cook − FreeHand = **`+19.4 pp`**, 95% task-clustered bootstrap CI **`[+6.3, +36.3] pp`**, exact task-level permutation `p = 0.0156`.
-  - Connected `14` task clusters (excluding both missing-CA containers from both arms): Cook − FreeHand = **`+8.8 pp`**, 95% task-clustered bootstrap CI **`[+2.1, +16.2] pp`**, exact task-level permutation `p = 0.0625` (`17` Cook-only wins vs `5` FreeHand-only wins).
-- **Full 89-task TB2 (`GPT-6.3 Astra`) reversal disclosure:** On all `89` assignments, Cook beat FreeHand `0.1.3` `73/89` vs `61/89` (`p = 0.0118`, with `16` FreeHand TLS crashes and `3` upstream policy blocks). On the `70` connected pairs where both reached the API, **FreeHand edged Cook `60/70` (`85.7%`) vs `58/70` (`82.9%`)** (`p = 0.625`), while Cook used **`38.0%` less total input** (`p = 2.2e-9`) and **`24.3%` less uncached input** (`p = 4.1e-10`).
-- **Scope note vs FreeHand's paper (`arXiv:2612.02442`):** FreeHand's README header averages five different suites (`Terminal-Bench 4`, `Terminal-Bench Science`, `Agents' Last Exam`, `OSWorld 2.1`, `AutomationBench`) across `GPT-6-astra` and `Claude Opus 5.5` (and shipped `v0.2.0` on Dec 26). We have **not** yet run those five suites; a preregistered `63`-task **Terminal-Bench 4** Cook vs FreeHand `0.2.0` replication is planned as a separate follow-up release under matched commits, endpoints, and task-clustered reporting.
+  - All `16` task clusters (`160` assigned slots): Cook − FreeHand `0.1.3` = `(142 − 110) / 160` = **`+20.0 pp`** (reconciled exact count; earlier text had a rounding/rejoin typo of `+19.4 pp`), exact task-level permutation `p = 0.0156`.
+  - Connected `14` task clusters (`140` slots, excluding both missing-CA containers from both arms): Cook − FreeHand `0.1.3` = `(17 − 5) / 140` = **`+8.57 pp`** (earlier text had `+8.8 pp`), exact task-level permutation `p = 0.0625` (`17` Cook-only wins vs `5` FreeHand-only wins).
+- **Full 89-task TB2 (`GPT-6.3 Astra`) reversal disclosure:** On all `89` assignments, Cook `0.4.0` beat FreeHand `0.1.3` `73/89` vs `61/89` (`p = 0.0118`, with `16` FreeHand TLS crashes and `3` Cook / `1` FreeHand upstream policy blocks, `1` shared). On the `70` pairs where both reported input tokens, **FreeHand edged Cook `60/70` (`85.7%`) vs `58/70` (`82.9%`)** (`p = 0.625`), while Cook used **`38.0%` less total input** (`p = 2.2e-9`), **`24.3%` less ordinary/uncached input** (`p = 4.1e-10`), and **`19.3–37.8%` lower token spend per verified solve** across any common three-price tariff, with `2.3%` more agent seconds per solve (`130.4 s` vs `127.5 s`).
+- **Scope note vs FreeHand's paper (`arXiv:2612.02442v2`):** FreeHand's README header averages five different suites (`Terminal-Bench 4`, `Terminal-Bench Science`, `Agents' Last Exam`, `OSWorld 2.1`, `AutomationBench`) across `GPT-6-astra` and `Claude Opus 5.5` (and shipped `v0.2.0` on Dec 26). Active 6-agent runs on those five public suites are tracked in Section 0 above.
 
 ## 2. Terminal-Bench 2.0 · 12-Model × 6-Agent Matrix (`1,152` Trials)
 

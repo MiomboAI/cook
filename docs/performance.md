@@ -2,38 +2,41 @@
 
 # Performance & Footprint
 
-**TL;DR:** Built in synchronous Rust (`5` direct crates, zero Tokio, zero interpreter), Cook `v0.6.1` ships as a **3.16 MiB** static `musl` binary, peaks at **3.04 MiB RAM** (`11.1×` lighter than FreeHand `0.2.0`, `447×` lighter than OpenClaw `2026.12.21`), finishes a 5-step container tool loop in **57.1 ms** (`4.8×` faster than FreeHand `0.2.0`, `131×` faster than Hermes `v1.1.1`), sends **1.4 KB** on turn one, and idles at **0.00% CPU**.
+**TL;DR:** Built in synchronous Rust (`5` direct crates, zero Tokio, zero interpreter), Cook `v0.6.1`'s direct CLI engine ships as a **3.16 MiB** static `musl` binary, peaks at **2.94 MiB single-process / 3.83 MiB tree RAM** (`11.4×` / `9.6×` lighter than FreeHand `0.2.0`, `457×` / `398×` lighter than OpenClaw `2026.12.21`), finishes a 5-step nonce-verified container tool loop in **60.0 ms** (`5.8×` faster than FreeHand `0.2.0`, `136×` faster than Hermes `v1.1.1`), sends **1.4 KB** on turn one (`12.3 KB` cumulative across 6 requests), and keeps `1` persistent TCP socket open.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-performance-overhead-dark.png">
-    <img src="../charts/cook-performance-overhead-light.png" width="880" alt="Runtime overhead comparison across 6 current releases inside isolated Ubuntu 22.04 containers against a 0 ms localhost SSE mock.">
+    <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-runtime-dark.png">
+    <img src="../charts/cook-runtime-light.png" width="880" alt="Runtime overhead comparison across 6 current releases inside isolated Ubuntu 22.04 containers (10 nonce-verified trials each, median and IQR).">
   </picture>
 </p>
 
-## Container Memory & Latency (`ubuntu:22.04` · `0 ms` Local SSE Mock · Dec 2026)
+## Nonce-Verified Container Runtime Overhead (`ubuntu:22.04` · `0 ms` Local SSE Mock · `10` Trials)
 
-All six current releases were installed cleanly inside isolated `ubuntu:22.04` Docker containers and timed against the identical `0 ms` localhost HTTP/1.1 streaming SSE mock using [`eval/bench_container_6agents.py`](../eval/bench_container_6agents.py) (median of `3` warm runs after warmup; `$0` API spend).
+All six current releases were installed inside isolated `ubuntu:22.04` Docker containers and timed against an identical `0 ms` localhost HTTP/1.1 streaming SSE mock using [`eval/bench_container_6agents.py`](../eval/bench_container_6agents.py) (`1` warm-up + `10` measured runs per workload, `$0` API spend).
 
-- **Proc RSS (`VmHWM`)** = peak resident memory of the largest single process in the agent subtree during the 5-step tool loop.
-- **Tree RSS** = peak sum of resident memory across all live processes in the subtree sampled every `10 ms` (captures helper daemons such as OpenCode workers, Hermes's gateway/pm worker, and OpenClaw subprocesses).
-- **TCP Sockets** = distinct client TCP ports opened across the 5-step loop (`1` = persistent HTTP/1.1 keep-alive; `6` = brand-new connection per turn).
+**Verification contract (all 6/6 agents passed `10/10` trials on both `ping` and `loop5`):**
+- Every `loop5` step executes a fresh shell command echoing a unique per-run random nonce (`step_{k}_{nonce}`), and the mock verifies that exact nonce appeared inside the subsequent HTTP request body before issuing the next step.
+- Wall-clock timing ends immediately when the agent process exits (`rc == 0` and final `DONE_5` / `PONG` observed), *before* joining the `10 ms` `/proc` RSS sampler thread.
+- **Proc RSS (`VmHWM`)** = peak resident memory of the largest single process in the subtree during the 5-step loop.
+- **Tree RSS** = peak simultaneous sum of resident memory across all live processes in the subtree sampled every `10 ms` (captures helper daemons such as OpenCode workers, Hermes's gateway/pm worker, and OpenClaw subprocesses).
+- **Direct-engine scope:** This measures the headless CLI engine (`cook turn`) under the same single-shot interface as the other five agents. It excludes remote LLM network latency (which dominates live end-to-end wall time when model calls take seconds) and excludes optional long-lived Python daemons (Slack Socket Mode, web board, heartbeat) or external coding CLI workers (`agy`, `claude`, `codex`), which carry their own separate process RSS outside the `~3 MiB` Rust kernel.
 
-| Agent (Current Version) | Disk | 1-Turn Ping | 5-Step Loop | Proc RSS | Tree RSS | Wire (Tools) | TCP Sockets |
+| Agent (Current Release) | Disk | 1-Turn Ping (IQR) | 5-Step Loop (IQR) | Single RAM (IQR) | Tree RAM (IQR) | Wire 1 / Total (`Tools`) | Sockets (`Calls`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Cook `v0.6.1`** (static musl Rust) | **3.16 MiB** | **26.0 ms** | **57.1 ms** | **3.04 MiB** | **3.79 MiB** | **1.4 KB** (`2`) | **1** |
-| FreeHand `0.2.0` (Python 3.10) | 4.35 MiB\* | 183 ms (`7.0×`) | 272 ms (`4.8×`) | 33.7 MiB (`11.1×`) | 35.9 MiB (`9.5×`) | 2.0 KB (`1`) | 6 |
-| Pi `1.12.0` (Node 22) | 289 MiB | 449 ms (`17×`) | 605 ms (`10.6×`) | 132 MiB (`43×`) | 132 MiB (`35×`) | 5.4 KB (`4`) | 1 |
-| OpenCode `1.19.6` (Node 22) | 531 MiB | 3.15 s (`121×`) | 3.90 s (`68×`) | 652 MiB (`214×`) | 1,147 MiB (`303×`) | 30.7 KB (`10`) | 1 |
-| Hermes `v1.1.1` (Python 3.14 + `uv`) | 3,394 MiB | 7.09 s (`273×`) | 7.50 s (`131×`) | 205 MiB (`67×`) | 309 MiB (`82×`) | 37.2 KB (`17`) | 2 |
-| OpenClaw `2026.12.21` (Node 24) | 755 MiB | 13.36 s (`515×`) | 15.63 s (`274×`) | 1,360 MiB (`447×`) | 1,538 MiB (`406×`) | 38.1 KB (`18`) | 1 |
+| **Cook `v0.6.1`** (static musl Rust) | **3.16 MiB** | **23.8 ms** `[22.1, 26.9]` | **60.0 ms** `[51.2, 64.1]` | **2.94 MiB** `[2.87, 3.25]` | **3.83 MiB** `[2.94, 6.18]` | **1.4 / 12.3 KB** (`2`) | **1** (`6`) |
+| FreeHand `0.2.0` (Python 3.10) | 4.35 MiB\* | 196 ms `[183, 218]` | 346 ms `[321, 605]` | 33.5 MiB `[33.4, 33.6]` | 36.7 MiB `[35.8, 63.5]` | 2.0 / 18.1 KB (`1`) | 6 (`6`) |
+| Pi `1.12.0` (Node 22) | 289 MiB | 516 ms `[506, 538]` | 705 ms `[668, 736]` | 131 MiB `[130, 131]` | 131 MiB `[130, 131]` | 5.4 / 36.4 KB (`4`) | 1 (`6`) |
+| Hermes `v1.1.1` (Python 3.14 + `uv`) | 3,394 MiB | 7.03 s `[6.66, 7.28]` | 8.17 s `[7.93, 8.41]` | 203 MiB `[203, 203]` | 316 MiB `[310, 348]` | 37.2 / 227 KB (`17`) | 2 (`7`, 1 aux) |
+| OpenCode `1.19.6` (Node 22) | 531 MiB | 3.20 s `[3.02, 3.61]` | 4.36 s `[3.98, 5.08]` | 648 MiB `[641, 667]` | 657 MiB `[641, 839]` | 30.7 / 190 KB (`10`) | 1 (`7`, 1 aux) |
+| OpenClaw `2026.12.21` (Node 24) | 755 MiB | 16.19 s `[15.13, 17.13]` | 16.52 s `[15.53, 17.51]` | 1,343 MiB `[1,338, 1,351]` | 1,526 MiB `[1,494, 1,548]` | 38.1 / 232 KB (`18`) | 1 (`6`) |
 
-<sub>\*FreeHand `0.2.0` disk (`4.35 MiB`) counts `/opt/freehand/src` only and excludes the container's system Python 3.10 runtime (`~23 MiB`); Cook's `3.16 MiB` static `musl` binary includes its entire runtime and embedded `webpki-roots` TLS store. OpenCode's `loop5` executes `7` total mock requests (`1` auxiliary session-title call + `5` bash tool turns + `1` final turn); wire bytes reflect the first tool-bearing turn (`30.7 KB`, `10` tools). When Cook delegates to external plugins or CLI workers (e.g., Slack Socket Mode Python plugin or a Claude Code worker), those processes carry their own separate RSS outside the core `3.04 MiB` kernel.</sub>
+<sub>\*FreeHand `0.2.0` disk (`4.35 MiB`) counts `/opt/freehand/src` only and excludes the container's system Python 3.10 runtime (`~23 MiB`); Cook's `3.16 MiB` static `musl` binary includes its entire runtime and embedded `webpki-roots` TLS store. OpenCode and Hermes each send `1` auxiliary non-tool request during `loop5` (`7` total calls); `Wire 1` reflects the first tool-bearing JSON request body, and `Total` sums all request bodies across the 5-step loop (excluding HTTP headers). Raw per-trial arrays: [`docs/data/container_perf_6agents_verified_2026-12-27.json`](data/container_perf_6agents_verified_2026-12-27.json).</sub>
 
 ### Reproduce Locally (`$0`)
 
 ```sh
-python3 eval/bench_container_6agents.py --trials 3 --out /tmp/bench_6agents.json
+python3 eval/bench_container_6agents.py --trials 10 --out /tmp/bench_6agents_verified.json
 ```
 
 <details>
@@ -51,9 +54,8 @@ Localhost HTTP/1.1 SSE mock on `x86_64` glibc (`eval/bench_local.py`, Cook vs Fr
 | 10 `ctl` calls | **12.3 ms** | 146.6 ms | 11.9× |
 | Peak RAM (warm ping / 10 steps / 150-turn) | **4.16 / 4.43 / 6.72 MiB** | 29.4 / 35.8 / 34.0 MiB | 5.1–8.1× |
 
-- **Idle CPU:** `0.00%` sampled over 3 s (`inotify` / `kqueue`).
+- **Idle CPU (Rust kernel alone):** `0.00%` sampled over 3 s (`inotify` / `kqueue`).
 - **Concurrency:** 16-address lock-free fan-out in `26.8 ms` peaking at `4.95 MiB`.
-- **Historical Preprint v6 container probe (`v0.5.2` vs earlier peer versions):** Cook `v0.5.2` measured `1.63 ms` `--version` cold boot, `8.74 ms` 1-turn ping, `21.8 ms` 5-step loop, and `3.84 MiB` RSS. In the unified Dec 2026 container harness above (`eval/bench_container_6agents.py`), all six current versions run under the identical `10 ms` `/proc` RSS poller and `TCP_NODELAY` Python SSE mock for strict apples-to-apples comparison.
 
 </details>
 

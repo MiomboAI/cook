@@ -71,11 +71,13 @@ Summarize what Step 1 found in 2–3 lines, then present **recommended defaults*
      - Update `identity.md` with their preferences and remove this starter section.
      ```
 2. **Orchestrator & Workers (Engine, Model & Effort)**
-   - **Front-end orchestrator (`COOK_ENGINE`, `COOK_MODEL`, optional `COOK_EFFORT`):** Handles chat, memory, and coordination. Recommend the best detected option, and confirm the exact model & thinking effort:
-     - **Native Rust direct API (`openai` or `anthropic`):** lowest overhead (`~4 MB` RAM, `0.00%` idle CPU), works with any OpenAI- or Anthropic-compatible endpoint (`COOK_API_URL`, `COOK_API_KEY`, `COOK_MODEL`).
-     - **Coding CLI plugin (`claude`, `codex`, `agy`, `pi`, `kimi`, `grok`, `muse`):** uses an existing flat-rate coding subscription or multi-provider CLI with any model it supports.
-     - **If `pi` is selected:** run `pi --list-models` (and inspect `~/.pi/agent/models.json` if present) so the user can pick any `provider/model` (e.g. `zai/glm-5.4`, `qwen/qwen4-max`, custom endpoints, or `provider/model:effort`) instead of falling back to the plugin default.
-   - **Detached workers (`cook ctl workers`):** Confirm which detected CLIs Cook may spawn asynchronously for long/parallel coding jobs, and optionally configure separate worker defaults (`SUBAGENT_ENGINE`, `SUBAGENT_MODEL`, `SUBAGENT_EFFORT` — e.g. a fast front-end orchestrator paired with a stronger or subscription-backed worker engine). Record approved worker CLIs in `identity.md`.
+   - **Subscription-first coding CLI (`agy`, `claude`, `codex` — `$0` extra direct API charges):** Run Cook entirely on top of the signed-in coding CLI and subscription you already pay for (Antigravity `agy`, Claude Code `claude`, or OpenAI `codex`; plus `kimi`, `muse`, `grok`, or `pi`). To keep direct API billing off:
+     - Set `COOK_ENGINE` to your signed-in CLI (`agy`, `claude`, or `codex`) and `COOK_MODEL` to a model included in your plan.
+     - Set `SUBAGENT_ENGINE` (and `SUBAGENT_MODEL`) to the same subscription CLI if using detached workers, or leave workers off.
+     - Leave `COOK_FALLBACK_ENGINE`, `COOK_API_KEY`, and paid provider API keys unset in `$INSTANCE_DIR/.env`, and verify the CLI itself is authenticated via subscription login (not a metered API key / overage setting). Your subscription's normal plan limits still apply.
+   - **Native Rust direct API (`openai` or `anthropic`):** Bring an API key for the lowest local overhead (`3.16 MiB` static binary, `~3 MiB` RAM, `0.00%` idle CPU); works with any OpenAI- or Anthropic-compatible endpoint (`COOK_API_URL`, `COOK_API_KEY`, `COOK_MODEL`). Provider API usage is billed separately.
+   - **If `pi` is selected:** run `pi --list-models` (and inspect `~/.pi/agent/models.json` if present) so the user can pick any `provider/model` (e.g. `zai/glm-5.4`, `qwen/qwen4-max`, custom endpoints, or `provider/model:effort`) instead of falling back to the plugin default.
+   - **Detached workers (`cook ctl workers`):** Confirm which detected CLIs Cook may spawn asynchronously for long/parallel coding jobs, and record approved worker CLIs in `identity.md`.
 3. **Where to Talk to It (Comms)**
    - **`board` (Built-in Local / Tailscale Web UI — fastest, zero external accounts):** Slack-like realtime Web UI over local SQLite. Ask for the user's handle (`--owners <handle>`).
    - **`slack` (Socket Mode — best for phone/team):** Substitute `<NAME>` in the manifest below and hand it to the user:

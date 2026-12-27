@@ -1,177 +1,118 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/cook-lockup-dark.svg">
-    <img src="assets/cook-lockup-light.svg" width="200" alt="Cook">
+    <img src="assets/cook-lockup-light.svg" width="180" alt="Cook">
   </picture>
 </p>
 
-<p align="center">
-  <strong>Small tools for smarter models.</strong><br>
-  A minimal persistent agent in Rust.
-</p>
+# Cook
 
-<p align="center">
-  <a href="https://github.com/MiomboAI/cook/releases/tag/v0.6.1"><img src="https://img.shields.io/badge/release-v0.6.1-08634E?style=flat-square" alt="v0.6.1"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-193536?style=flat-square" alt="MIT License"></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-3.2%20MiB-963E24?style=flat-square" alt="Rust 3.2 MiB"></a>
-</p>
+Cook is a minimal **persistent agent**—like OpenClaw, Hermes Agent, or FreeHand—that can pick up where you left off.
 
-<p align="center">
-  <a href="#install">Install</a> &nbsp;·&nbsp;
-  <a href="#benchmarks">Benchmarks</a> &nbsp;·&nbsp;
-  <a href="docs/security.md">Security</a> &nbsp;·&nbsp;
-  <a href="https://miombo.com/cook/">Website</a>
-</p>
+**Already use Antigravity, Claude Code, or Codex?**
+You can run Cook **entirely on top of your existing coding CLI and subscription**. Keep chat and background workers on your signed-in CLI with paid API fallback off, and Cook adds **$0 in direct API charges** (your plan's normal limits apply).
 
----
+Cook lives in Slack out of the box (or a local web board or terminal), keeps every conversation verbatim in plain files you can search months later, and lets you write front-ends or plugins in stdlib Python—no `pip` or build step.
 
-Cook is a **persistent agent**—like OpenClaw, Hermes Agent, or FreeHand—built around [the Bitter Lesson](https://arxiv.org/abs/2612.02442) that less is more.
+**Prefer an API key?**
+Cook's direct engine is a single **3.16 MiB** static Rust binary built around [the Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) that less is more: two tools (`bash` and `view_image`), no approval popups, and no artificial self-blocking. You enforce the sandbox at the OS ([Security](docs/security.md) · [Containers](docs/container.md)).
 
-Modern models already plan well and know how to use a shell. Cook gets out of their way: one 3.2 MiB static Rust binary, two tools (`bash` and `view_image`), plain verbatim files for memory, and zero-dependency Python plugins for everything else.
+## Get started
 
-> Cook gives the model room to work without approval popups or artificial refusals. **You set the OS boundary**—run it in Docker, `bwrap`, a microVM, or a dedicated account ([Security](docs/security.md) · [Containers](docs/container.md)).
-
-### Three ideas
-
-- **It stays with you.** Works in Slack out of the box over Socket Mode (threads, buttons, file uploads, live worker cards—no webhook server). Hands long coding jobs to detached workers using the CLI subscriptions you already pay for (Claude Code, Codex, Kimi Code, Muse, Grok, Antigravity, Pi).
-- **It stays small.** One 3.2 MiB static Rust binary (`5` crates, embedded TLS roots), ~3 MiB RAM, and `0.00%` idle CPU—so dozens of isolated agents fit on modest hardware.
-- **Make it yours.** Front-ends, memory helpers, and engines are plain Python 3 stdlib scripts over `0600` JSON file spools (zero `pip` installs). Every conversation stays readable in `events.jsonl`, threads fork at any turn, and `cook boot` rolls back automatically on crash.
-
-<details>
-<summary>See a Slack thread, architecture sketch &amp; comparison</summary>
-
-```text
-You (#infra):     @cook Nightly build broke on arm64 — can you track it down?
-Cook (thread):    Spawning Claude Code worker on repo/arm64-fix...
-                  [worker done · 4m 12s · 3 files edited · cargo test green · PR #418]
-
-You (next week):  @cook What exact flag fixed that arm64 build last Tuesday?
-Cook (thread):    From events.jsonl (2026-12-20): RUSTFLAGS="-C target-feature=+crt-static".
-```
-
-```text
-  Slack · CLI · Board · Your frontend     (Python 3 stdlib or any language)
-                   │  atomic 0600 JSON file spools
-                   ▼
-         ┌─────────────────────┐
-         │   cook (3.2 MiB)    │  bash · view_image · events.jsonl + SQLite FTS5
-         └─────────┬───────────┘
-        ┌──────────┴───────────┐
-        ▼                      ▼
-  Direct LLM APIs      CLI Subscription Workers
-  (OpenAI / Anthropic  (Claude Code · Codex · Kimi
-   / Gemini SSE)        · Muse · Grok · AGY · Pi)
-```
-
-| Typical persistent agent | Cook |
-| :--- | :--- |
-| 10–30 custom tools & wrappers | `bash` and `view_image` |
-| Heavy Node / Python daemon (`130–1,400+ MiB`) | Single `3.2 MiB` static Rust binary (`~3 MiB` RAM) |
-| Approval popups & rigid prompt guardrails | Full shell room inside your OS boundary |
-| Vector DB + background LLM summarizers | Verbatim `events.jsonl` + SQLite FTS5 (`$0` ingest) |
-
-</details>
-
-## Install
-
-Hand the agent-first runbook to your current coding tool:
+Give your coding CLI this request:
 
 ```text
 Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md
-and set up Cook for me on this machine.
+Help me set up Cook with this signed-in CLI and my subscription.
+Use it for chat and any workers. Leave paid API fallback off.
+Show me how to start a conversation.
 ```
 
-Or install the SHA-256 verified binary directly:
+[Setup guide](INSTALL.md) · [Run in a container](docs/container.md) · [Website](https://miombo.com/cook/)
+
+## Benchmarks
+
+<p align="center">
+  <a href="docs/benchmarks.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="charts/cook-work-dark.png">
+      <img src="charts/cook-work-light.png" width="880" alt="Five work benchmarks from FreeHand's README across six persistent agents (public task scope, historical FreeHand scope, and live verification status).">
+    </picture>
+  </a><br>
+  <a href="docs/memory.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="charts/cook-memory-dark.png">
+      <img src="charts/cook-memory-light.png" width="880" alt="FrontierMemory v1.2 dreaming results (3/15 no memory to 11/15 k=1 and 31/45 k=3 on local DeepSeek V4 Pro screen) and four verbatim recall benchmarks (BEAM 10M, MemoryAgentBench Core, LoCoMo, and LongMemEval-S blinding rerun).">
+    </picture>
+  </a><br>
+  <a href="docs/performance.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="charts/cook-runtime-dark.png">
+      <img src="charts/cook-runtime-light.png" width="880" alt="Nonce-verified local container runtime overhead across six persistent agents (10 trials each): Cook v0.6.1 23.8 ms ping, 60.0 ms 5-step loop, 2.94 MiB single / 3.83 MiB tree RAM.">
+    </picture>
+  </a>
+</p>
+
+<details>
+<summary>Task scores, losses and setup failures</summary>
+
+- **Five FreeHand README suites (active 6-agent sweep):** `Terminal-Bench 4` (`66` tasks), `Terminal-Bench Science` (`70` tasks), `Agents' Last Exam` (`99` Docker tasks), `OSWorld 2.1` (`108` Ubuntu KVM tasks), and `AutomationBench` (`30` public `1.5.0.1` tasks) against `FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, and `OpenClaw 2026.12.21`. Rows update directly from verified ledgers as each suite finishes.
+- **Completed historical 3-suite matrix (`10` shared models, `490` tasks/agent):** Cook `90.5%` vs OpenCode `85.2%`, FreeHand `0.1.3` `84.2%`, Hermes `83.7%`, OpenClaw `82.1%`, Pi `79.2%`. **Reversals:** Hermes led `CRUST-18` (`85.6%` vs Cook `82.8%`); on full 89-task `TB2` (`GPT-6.3 Astra`), Cook won `73/89` vs `61/89` overall (16 FreeHand TLS failures), while FreeHand edged the `70` pairs where both reported input (`60/70` vs `58/70`) as Cook used `38%` less total input.
+- **Full tables & interactive explorer:** [docs/benchmarks.md](docs/benchmarks.md) · [miombo.com/cook/benchmarks/](https://miombo.com/cook/benchmarks/)
+
+</details>
+
+<details>
+<summary>Dreaming, recall and what the scores measure</summary>
+
+- **FrontierMemory v1.2 (Dreaming · `800` trajectories -> `15` tasks):** Local DeepSeek V4 Pro screen moved strict pass rate (`reward ≥ 1.0`) from `3/15` (`20.0%`, `25.6%` partial) to `11/15` (`73.3%`) on `k=1` and `31/45` (`68.9%`) across `3` tries reading the same `148 KB` markdown folder (`10/15` transferred to `Kimi K3.1 Pro low`). *Disclosure:* treated base prompts included one extra line vs control and `3/15` APEX tasks used local DeepSeek grading; a matched-prompt control and 3 independent generations are queued before external leaderboard comparison.
+- **Verbatim recall (`$0` ingest LLM tokens · `events.jsonl` + SQLite FTS5):**
+  - **BEAM `10M` (`100q`, `5` chats, 6 agents on `GPT-6 Luna`):** Cook `66.1%` (`76/100` pass, `0` overflows) vs Hermes `64.0%`, FreeHand `62.1%`, OpenClaw `61.9%`, OpenCode `58.3%`, Pi `55.9%`. Across BEAM 4-scale (`400q`), Cook (`$1.10`) vs single-ingest Vector RAG (`$1.82`) predicts a cost crossover near `~38` queries/corpus.
+  - **MemoryAgentBench Core (`361q`, `GPT-6 Luna`):** Cook `84.5%` (`$0.36`) vs Full Context `71.5%`, Vector RAG `56.0%` (`$0.27`), BM25 `46.5%`.
+  - **LoCoMo Standard (`1,540q`, `GPT-6 Luna`):** Full Context `85.3%` (`$4.94`) leads Cook `81.8%` (`$1.43`) when histories fit in context; on `446` adversarial questions, BM25 (`84.8%`) leads Cook (`67.5%`).
+  - **LongMemEval-S (`500q`):** Pre-blinding scores (`99.0%` / `94.4%` / `91.0%`) were withdrawn after auditing a session-ID leak in the cached loader; 0-leak blinded 6-agent sweeps are running.
+- **Full tables & audit trail:** [docs/memory.md](docs/memory.md) · [arXiv:2610.29823](https://arxiv.org/abs/2610.29823) · [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)
+
+</details>
+
+<details>
+<summary>Runtime measurements and how to repeat them</summary>
+
+Measured inside isolated `ubuntu:22.04` containers against a `0 ms` localhost streaming SSE mock (`10/10` nonce-verified trials per workload per agent; timer stopped before RSS sampler join; direct headless CLI engine only — excludes remote model latency and optional Python daemons / external CLI workers):
+
+| Agent | Disk | 1-Turn Ping (IQR) | 5-Step Loop (IQR) | Single RAM | Tree RAM | Wire 1 / Total | Sockets |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **Cook `v0.6.1`** | **3.16 MiB** | **23.8 ms** `[22.1, 26.9]` | **60.0 ms** `[51.2, 64.1]` | **2.94 MiB** | **3.83 MiB** | **1.4 / 12.3 KB** | **1** |
+| FreeHand `0.2.0` | 4.35 MiB\* | 196 ms `[183, 218]` | 346 ms `[321, 605]` | 33.5 MiB | 36.7 MiB | 2.0 / 18.1 KB | 6 |
+| Pi `1.12.0` | 289 MiB | 516 ms `[506, 538]` | 705 ms `[668, 736]` | 131 MiB | 131 MiB | 5.4 / 36.4 KB | 1 |
+| Hermes `v1.1.1` | 3,394 MiB | 7.03 s `[6.66, 7.28]` | 8.17 s `[7.93, 8.41]` | 203 MiB | 316 MiB | 37.2 / 227 KB | 2 |
+| OpenCode `1.19.6` | 531 MiB | 3.20 s `[3.02, 3.61]` | 4.36 s `[3.98, 5.08]` | 648 MiB | 657 MiB | 30.7 / 190 KB | 1 |
+| OpenClaw `2026.12.21` | 755 MiB | 16.19 s `[15.13, 17.13]` | 16.52 s `[15.53, 17.51]` | 1,343 MiB | 1,526 MiB | 38.1 / 232 KB | 1 |
+
+<sub>\*FreeHand disk excludes system Python 3.10 (`~23 MiB`). Reproduce locally for `$0`: `python3 eval/bench_container_6agents.py --trials 10 --out /tmp/bench.json`.</sub>
+
+[Full distributions & methodology](docs/performance.md) · [Verified JSON (2026-12-27)](docs/data/container_perf_6agents_verified_2026-12-27.json)
+
+</details>
+
+<details>
+<summary>Direct install, Slack, Python plugins, paper &amp; citation</summary>
+
+Install the SHA-256 verified Rust binary directly (Linux `x86_64` static musl or macOS Apple Silicon):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MiomboAI/cook/main/install.sh | sh
 ```
 
-<details>
-<summary>Run in Docker or build from source</summary>
-
-```sh
-docker run --rm -it -v "$(pwd)":/work -w /work \
-  -e OPENAI_API_KEY="$OPENAI_API_KEY" \
-  ubuntu:22.04 /usr/local/bin/cook turn openai
-```
+Or build from source:
 
 ```sh
 git clone https://github.com/MiomboAI/cook.git && cd cook
 cargo build --release && ./target/release/cook selftest
 ```
 
-See [docs/container.md](docs/container.md) and [INSTALL.md](INSTALL.md).
-
-</details>
-
-## Benchmarks
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-benchmarks-3suite-dark.png">
-    <img src="charts/cook-benchmarks-3suite-light.png" width="880" alt="Three-suite task reliability across 10 shared models and 6 agents: Cook 90.5% average, OpenCode 85.2%, FreeHand 84.2%, Hermes 83.7% (CRUST-18 best 85.6%), OpenClaw 82.1%, Pi 79.2%.">
-  </picture>
-</p>
-
-<details>
-<summary>Full benchmark tables, reversals &amp; methodology</summary>
-
-- **10-model 3-suite average (`490` tasks/agent):** Cook `90.5%` vs OpenCode `85.2%`, FreeHand `0.1.3` `84.2%`, Hermes `83.7%`, OpenClaw `82.1%`, Pi `79.2%`.
-- **Reversals & sensitivity:** Hermes led CRUST-18 (`85.6%` vs Cook `82.8%`). Cook and FreeHand tied `100.0%` on Compile-15. Granting FreeHand `20/20` on two bare-TLS TB2 containers still leaves Cook `+2.1 pp` ahead (`90.5%` vs `88.4%`; connected TB2-16: `+8.8 pp`, 95% task-clustered CI `[+2.1, +16.2] pp`). On full 89-task TB2 (`GPT-6.3 Astra`), Cook finished `73/89` vs `61/89` overall while FreeHand edged the `70` connected pairs `60/70` vs `58/70` as Cook used `38%` less total input.
-- **Full tables, 12-model TB2, official vendor CLIs & Apex-12:** [docs/benchmarks.md](docs/benchmarks.md) · [Interactive 2D/3D Explorer](https://miombo.com/cook/benchmarks/)
-
-</details>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-performance-overhead-dark.png">
-    <img src="charts/cook-performance-overhead-light.png" width="880" alt="Runtime overhead across 6 current releases inside Ubuntu 22.04 containers: Cook v0.6.1 3.04 MiB RAM and 57.1 ms 5-step loop vs FreeHand 0.2.0 33.7 MiB / 272 ms, Pi 1.12.0 132 MiB / 605 ms, OpenCode 1.19.6 652 MiB / 3.90 s, Hermes v1.1.1 205 MiB / 7.50 s, and OpenClaw 2026.12.21 1,360 MiB / 15.63 s.">
-  </picture>
-</p>
-
-<details>
-<summary>Full 6-agent runtime metrics &amp; $0 reproduction script</summary>
-
-All six current releases were measured together inside isolated `ubuntu:22.04` containers against a `0 ms` localhost streaming SSE mock (median of 3 warm runs; `3.04 MiB` proc RSS / `3.79 MiB` tree RSS / `1.4 KB` turn-1 wire / `1` persistent TCP socket for Cook `v0.6.1`).
-
-- **Reproduce locally (`$0`):** `python3 eval/bench_container_6agents.py --trials 3 --out /tmp/bench.json`
-- **Full table & raw JSON:** [docs/performance.md](docs/performance.md) · [container_perf_6agents_2026-12-27.json](docs/data/container_perf_6agents_2026-12-27.json)
-
-</details>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="charts/cook-memory-benchmarks-dark.png">
-    <img src="charts/cook-memory-benchmarks-light.png" width="880" alt="Fixed-model GPT-6 Luna memory benchmarks across 6 agents on LongMemEval-S and BEAM 10M tokens, plus separate Cook frontier scaling to 99.0% on Claude Opus 5.6 and 94.4% on GPT-6.3 Astra.">
-  </picture>
-</p>
-
-<details>
-<summary>Full 13,760-trial memory benchmarks &amp; citations</summary>
-
-Cook stores every turn verbatim in `events.jsonl` (`$0` ingest LLM tokens) and searches it on demand with SQLite FTS5—avoiding lossy ingest summarization ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)).
-
-- **Fixed-model 6-agent comparison (`GPT-6 Luna`):** Cook tied Hermes on LongMemEval-S (`91.0%`) at `17.6×` faster median latency (`3.4 s` vs `60.2 s`) and scored highest on BEAM `10M` tokens (`66.1%` rubric / `76/100` passing, `0` overflows).
-- **Zero-code frontier scaling (Full-500 LongMemEval-S):** `99.0%` (`495/500`) on Claude Opus 5.6 and `94.4%` (`472/500`) on GPT-6.3 Astra.
-- **Full tables across all 4 suites:** [docs/memory.md](docs/memory.md)
-
-</details>
-
----
-
-<p align="center">
-  <a href="docs/design.md">Design</a> ·
-  <a href="ARCHITECTURE.md">Architecture</a> ·
-  <a href="PLUGINS.md">Plugins</a> ·
-  <a href="docs/security.md">Security</a> ·
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="paper/cook_paper.pdf">Paper v6 (PDF)</a>
-</p>
-
-<details>
-<summary>Citation (BibTeX)</summary>
+- **Docs:** [Design](docs/design.md) · [Architecture](ARCHITECTURE.md) · [Plugins](PLUGINS.md) · [Security](docs/security.md) · [Containers](docs/container.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+- **Research:** [Preprint v6 (PDF)](paper/cook_paper.pdf) · [Interactive Explorer](https://miombo.com/cook/benchmarks/) · [License (MIT)](LICENSE)
 
 ```bibtex
 @misc{miombo2026cook,
@@ -186,5 +127,5 @@ Cook stores every turn verbatim in `events.jsonl` (`$0` ingest LLM tokens) and s
 
 <p align="center">
   <br><em>Let your model cook.</em><br><br>
-  <sub><a href="https://miombo.com">Miombo AI</a> · <a href="https://miombo.com/cook/">Cook Web</a> · <a href="LICENSE">MIT License</a> © 2026 Miombo Inc.</sub>
+  <sub><a href="https://miombo.com">Miombo AI</a> · <a href="https://miombo.com/cook/">miombo.com/cook</a> · <a href="LICENSE">MIT License</a> © 2026 Miombo Inc.</sub>
 </p>

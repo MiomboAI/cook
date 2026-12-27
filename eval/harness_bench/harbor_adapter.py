@@ -61,8 +61,13 @@ Keep communication concise; report results and any genuine remaining limitations
 class CookHarborAgent(BaseAgent):
     """Run Cook's native Rust direct-API engine (`cook turn`) inside a Harbor container."""
 
-    capabilities = BaseAgent.capabilities.model_copy(
-        update={"skills": True, "reasoning_effort": True, "base_url": True}
+    capabilities = (
+        BaseAgent.capabilities.model_copy(
+            update={"skills": True, "reasoning_effort": True, "base_url": True}
+        )
+        if hasattr(BaseAgent, "capabilities")
+        and hasattr(BaseAgent.capabilities, "model_copy")
+        else None
     )
     _ROOT_CANDIDATES = ("/tmp/.cook", "$HOME/.cook", "/var/tmp/.cook")
 

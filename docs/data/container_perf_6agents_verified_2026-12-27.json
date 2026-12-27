@@ -1,0 +1,791 @@
+{
+  "trials": 10,
+  "results": [
+    {
+      "agent": "cook",
+      "version": "cook 0.6.1",
+      "disk_mib": 3.16,
+      "ping": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 23.75,
+        "wall_iqr_ms": [
+          22.1,
+          26.89
+        ],
+        "proc_rss_mib": 2.82,
+        "proc_rss_iqr_mib": [
+          2.78,
+          2.88
+        ],
+        "tree_rss_mib": 2.82,
+        "tree_rss_iqr_mib": [
+          2.78,
+          2.88
+        ],
+        "wire_bytes": 1402,
+        "total_req_bytes": 1402,
+        "tool_count": 2,
+        "tcp_sockets": 1,
+        "calls": 1,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          21.28,
+          30.0,
+          23.39,
+          24.1,
+          22.64,
+          27.18,
+          22.13,
+          24.34,
+          22.01,
+          26.79
+        ],
+        "raw_proc_rss_mib": [
+          2.88,
+          2.82,
+          2.82,
+          2.88,
+          2.76,
+          2.81,
+          2.88,
+          2.76,
+          2.88,
+          2.79
+        ],
+        "raw_tree_rss_mib": [
+          2.88,
+          2.82,
+          2.82,
+          2.88,
+          2.76,
+          2.81,
+          2.88,
+          2.76,
+          2.88,
+          2.79
+        ]
+      },
+      "loop5": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 60.02,
+        "wall_iqr_ms": [
+          51.19,
+          64.1
+        ],
+        "proc_rss_mib": 2.94,
+        "proc_rss_iqr_mib": [
+          2.87,
+          3.25
+        ],
+        "tree_rss_mib": 3.83,
+        "tree_rss_iqr_mib": [
+          2.94,
+          6.18
+        ],
+        "wire_bytes": 1402,
+        "total_req_bytes": 12282,
+        "tool_count": 2,
+        "tcp_sockets": 1,
+        "calls": 6,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          62.11,
+          70.06,
+          46.39,
+          51.23,
+          111.51,
+          60.72,
+          60.6,
+          54.62,
+          59.43,
+          51.06
+        ],
+        "raw_proc_rss_mib": [
+          3.23,
+          2.88,
+          2.82,
+          2.95,
+          3.32,
+          2.89,
+          3.36,
+          3.05,
+          2.93,
+          2.83
+        ],
+        "raw_tree_rss_mib": [
+          6.29,
+          4.31,
+          3.3,
+          2.95,
+          6.14,
+          2.89,
+          6.3,
+          5.23,
+          3.36,
+          2.83
+        ]
+      }
+    },
+    {
+      "agent": "freehand",
+      "version": "FreeHand 0.2.0",
+      "disk_mib": 4.35,
+      "ping": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 196.26,
+        "wall_iqr_ms": [
+          183.31,
+          217.92
+        ],
+        "proc_rss_mib": 33.55,
+        "proc_rss_iqr_mib": [
+          33.32,
+          33.58
+        ],
+        "tree_rss_mib": 33.55,
+        "tree_rss_iqr_mib": [
+          33.32,
+          33.58
+        ],
+        "wire_bytes": 2011,
+        "total_req_bytes": 2011,
+        "tool_count": 1,
+        "tcp_sockets": 1,
+        "calls": 1,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          218.76,
+          195.03,
+          169.63,
+          217.64,
+          197.49,
+          209.08,
+          183.81,
+          188.0,
+          181.82,
+          244.48
+        ],
+        "raw_proc_rss_mib": [
+          33.58,
+          33.54,
+          33.59,
+          33.57,
+          33.29,
+          33.33,
+          33.3,
+          33.55,
+          33.55,
+          33.59
+        ],
+        "raw_tree_rss_mib": [
+          33.5,
+          33.54,
+          33.59,
+          33.57,
+          33.29,
+          33.33,
+          33.3,
+          33.55,
+          33.55,
+          33.59
+        ]
+      },
+      "loop5": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 345.86,
+        "wall_iqr_ms": [
+          320.95,
+          605.14
+        ],
+        "proc_rss_mib": 33.48,
+        "proc_rss_iqr_mib": [
+          33.38,
+          33.55
+        ],
+        "tree_rss_mib": 36.66,
+        "tree_rss_iqr_mib": [
+          35.83,
+          63.49
+        ],
+        "wire_bytes": 2011,
+        "total_req_bytes": 18051,
+        "tool_count": 1,
+        "tcp_sockets": 6,
+        "calls": 6,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          314.56,
+          431.77,
+          307.95,
+          654.92,
+          588.55,
+          798.8,
+          327.16,
+          323.56,
+          323.08,
+          364.56
+        ],
+        "raw_proc_rss_mib": [
+          33.41,
+          33.67,
+          33.45,
+          33.4,
+          33.51,
+          33.18,
+          33.56,
+          33.3,
+          33.52,
+          33.55
+        ],
+        "raw_tree_rss_mib": [
+          36.64,
+          35.88,
+          35.68,
+          63.4,
+          36.68,
+          63.14,
+          35.88,
+          35.29,
+          63.8,
+          63.77
+        ]
+      }
+    },
+    {
+      "agent": "pi",
+      "version": "Pi 1.12.0",
+      "disk_mib": 289.28,
+      "ping": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 516.02,
+        "wall_iqr_ms": [
+          505.88,
+          537.95
+        ],
+        "proc_rss_mib": 114.98,
+        "proc_rss_iqr_mib": [
+          114.69,
+          115.52
+        ],
+        "tree_rss_mib": 114.98,
+        "tree_rss_iqr_mib": [
+          114.69,
+          115.52
+        ],
+        "wire_bytes": 5447,
+        "total_req_bytes": 5447,
+        "tool_count": 4,
+        "tcp_sockets": 1,
+        "calls": 1,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          519.22,
+          513.32,
+          518.71,
+          563.49,
+          504.81,
+          504.12,
+          567.72,
+          529.44,
+          506.23,
+          507.85
+        ],
+        "raw_proc_rss_mib": [
+          114.76,
+          115.55,
+          116.22,
+          114.55,
+          115.51,
+          114.55,
+          115.1,
+          114.74,
+          114.87,
+          115.39
+        ],
+        "raw_tree_rss_mib": [
+          114.76,
+          115.55,
+          116.22,
+          114.55,
+          115.51,
+          114.55,
+          115.1,
+          114.74,
+          114.87,
+          115.39
+        ]
+      },
+      "loop5": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 704.68,
+        "wall_iqr_ms": [
+          668.22,
+          736.17
+        ],
+        "proc_rss_mib": 130.77,
+        "proc_rss_iqr_mib": [
+          130.13,
+          131.43
+        ],
+        "tree_rss_mib": 130.74,
+        "tree_rss_iqr_mib": [
+          130.07,
+          131.44
+        ],
+        "wire_bytes": 5447,
+        "total_req_bytes": 36357,
+        "tool_count": 4,
+        "tcp_sockets": 1,
+        "calls": 6,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          699.66,
+          712.13,
+          672.27,
+          735.51,
+          656.06,
+          646.18,
+          679.61,
+          738.15,
+          709.7,
+          790.65
+        ],
+        "raw_proc_rss_mib": [
+          130.61,
+          130.93,
+          130.59,
+          129.79,
+          130.25,
+          128.09,
+          131.69,
+          131.28,
+          131.39,
+          131.55
+        ],
+        "raw_tree_rss_mib": [
+          130.54,
+          130.88,
+          130.59,
+          129.79,
+          130.16,
+          128.06,
+          131.61,
+          131.28,
+          131.39,
+          152.84
+        ]
+      }
+    },
+    {
+      "agent": "opencode",
+      "version": "OpenCode 1.19.6",
+      "disk_mib": 530.71,
+      "ping": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 3196.63,
+        "wall_iqr_ms": [
+          3021.22,
+          3606.57
+        ],
+        "proc_rss_mib": 603.62,
+        "proc_rss_iqr_mib": [
+          596.21,
+          608.86
+        ],
+        "tree_rss_mib": 603.47,
+        "tree_rss_iqr_mib": [
+          596.21,
+          608.86
+        ],
+        "wire_bytes": 30702,
+        "total_req_bytes": 33177,
+        "tool_count": 10,
+        "tcp_sockets": 1,
+        "calls": 2,
+        "aux_calls": 1,
+        "raw_wall_ms": [
+          3096.91,
+          3296.35,
+          2939.78,
+          3534.23,
+          3823.58,
+          3083.48,
+          3048.37,
+          3857.24,
+          2825.13,
+          3518.72
+        ],
+        "raw_proc_rss_mib": [
+          608.11,
+          463.05,
+          600.68,
+          608.42,
+          593.6,
+          597.08,
+          599.52,
+          612.22,
+          610.19,
+          606.55
+        ],
+        "raw_tree_rss_mib": [
+          608.11,
+          463.05,
+          600.4,
+          608.42,
+          593.6,
+          597.08,
+          599.52,
+          611.96,
+          610.19,
+          606.55
+        ]
+      },
+      "loop5": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 4359.01,
+        "wall_iqr_ms": [
+          3982.38,
+          5078.37
+        ],
+        "proc_rss_mib": 648.25,
+        "proc_rss_iqr_mib": [
+          640.68,
+          667.01
+        ],
+        "tree_rss_mib": 657.35,
+        "tree_rss_iqr_mib": [
+          640.87,
+          839.27
+        ],
+        "wire_bytes": 30702,
+        "total_req_bytes": 190332,
+        "tool_count": 10,
+        "tcp_sockets": 1,
+        "calls": 7,
+        "aux_calls": 1,
+        "raw_wall_ms": [
+          3953.23,
+          3645.72,
+          4343.15,
+          3992.09,
+          5077.1,
+          5082.17,
+          4374.88,
+          4187.08,
+          6721.56,
+          4472.0
+        ],
+        "raw_proc_rss_mib": [
+          663.98,
+          661.38,
+          641.51,
+          676.09,
+          699.26,
+          628.41,
+          653.32,
+          641.26,
+          638.96,
+          643.17
+        ],
+        "raw_tree_rss_mib": [
+          1314.11,
+          661.38,
+          641.51,
+          676.09,
+          699.26,
+          626.48,
+          653.32,
+          1259.3,
+          638.96,
+          643.14
+        ]
+      }
+    },
+    {
+      "agent": "openclaw",
+      "version": "OpenClaw OpenClaw 2026.12.21 (65b513a)",
+      "disk_mib": 754.57,
+      "ping": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 16187.47,
+        "wall_iqr_ms": [
+          15128.67,
+          17129.49
+        ],
+        "proc_rss_mib": 773.35,
+        "proc_rss_iqr_mib": [
+          771.21,
+          775.91
+        ],
+        "tree_rss_mib": 921.64,
+        "tree_rss_iqr_mib": [
+          919.78,
+          924.6
+        ],
+        "wire_bytes": 38091,
+        "total_req_bytes": 38091,
+        "tool_count": 18,
+        "tcp_sockets": 1,
+        "calls": 1,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          17763.47,
+          15992.69,
+          16181.14,
+          15486.39,
+          16873.93,
+          16193.79,
+          17905.71,
+          16918.17,
+          14055.51,
+          13301.2
+        ],
+        "raw_proc_rss_mib": [
+          771.06,
+          773.48,
+          773.4,
+          771.26,
+          773.3,
+          771.42,
+          770.15,
+          779.8,
+          774.62,
+          780.88
+        ],
+        "raw_tree_rss_mib": [
+          918.52,
+          920.97,
+          922.32,
+          920.83,
+          922.31,
+          920.2,
+          917.79,
+          928.32,
+          923.36,
+          930.86
+        ]
+      },
+      "loop5": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 16515.87,
+        "wall_iqr_ms": [
+          15532.97,
+          17507.83
+        ],
+        "proc_rss_mib": 1343.05,
+        "proc_rss_iqr_mib": [
+          1337.92,
+          1351.14
+        ],
+        "tree_rss_mib": 1525.79,
+        "tree_rss_iqr_mib": [
+          1494.05,
+          1547.52
+        ],
+        "wire_bytes": 38091,
+        "total_req_bytes": 232191,
+        "tool_count": 18,
+        "tcp_sockets": 1,
+        "calls": 6,
+        "aux_calls": 0,
+        "raw_wall_ms": [
+          16013.36,
+          18135.49,
+          16496.62,
+          16535.12,
+          17174.0,
+          17599.13,
+          17477.4,
+          15612.71,
+          14973.43,
+          15293.75
+        ],
+        "raw_proc_rss_mib": [
+          1358.66,
+          1377.74,
+          1341.43,
+          1327.4,
+          1287.75,
+          1342.75,
+          1343.34,
+          1348.63,
+          1344.59,
+          1342.07
+        ],
+        "raw_tree_rss_mib": [
+          1527.18,
+          1524.39,
+          1543.04,
+          1492.12,
+          1494.69,
+          1486.98,
+          1550.41,
+          1497.65,
+          1546.56,
+          2055.14
+        ]
+      }
+    },
+    {
+      "agent": "hermes",
+      "version": "Hermes Agent v1.1.1 (2026.9.24) \u00b7 stable \u00b7 local 4f19896848cf",
+      "disk_mib": 3394.32,
+      "ping": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 7032.54,
+        "wall_iqr_ms": [
+          6659.64,
+          7279.11
+        ],
+        "proc_rss_mib": 203.12,
+        "proc_rss_iqr_mib": [
+          202.34,
+          203.5
+        ],
+        "tree_rss_mib": 312.36,
+        "tree_rss_iqr_mib": [
+          282.16,
+          320.23
+        ],
+        "wire_bytes": 37160,
+        "total_req_bytes": 37181,
+        "tool_count": 17,
+        "tcp_sockets": 2,
+        "calls": 2,
+        "aux_calls": 1,
+        "raw_wall_ms": [
+          5252.83,
+          5943.39,
+          7269.54,
+          6898.39,
+          7307.82,
+          8032.46,
+          7085.34,
+          7117.07,
+          6979.74,
+          6912.77
+        ],
+        "raw_proc_rss_mib": [
+          188.36,
+          201.21,
+          203.46,
+          203.68,
+          203.61,
+          202.72,
+          203.21,
+          202.91,
+          203.44,
+          203.02
+        ],
+        "raw_tree_rss_mib": [
+          188.36,
+          201.21,
+          320.35,
+          309.15,
+          312.95,
+          309.86,
+          312.3,
+          320.19,
+          312.41,
+          389.66
+        ]
+      },
+      "loop5": {
+        "ok": true,
+        "n": 10,
+        "n_attempted": 10,
+        "verified_steps_all": true,
+        "wall_ms": 8171.77,
+        "wall_iqr_ms": [
+          7927.52,
+          8414.5
+        ],
+        "proc_rss_mib": 203.05,
+        "proc_rss_iqr_mib": [
+          202.77,
+          203.3
+        ],
+        "tree_rss_mib": 315.93,
+        "tree_rss_iqr_mib": [
+          310.46,
+          348.28
+        ],
+        "wire_bytes": 37160,
+        "total_req_bytes": 226821,
+        "tool_count": 17,
+        "tcp_sockets": 2,
+        "calls": 7,
+        "aux_calls": 1,
+        "raw_wall_ms": [
+          8674.12,
+          8121.07,
+          8183.3,
+          8381.89,
+          8160.25,
+          8341.26,
+          7946.16,
+          7658.88,
+          7871.61,
+          8512.35
+        ],
+        "raw_proc_rss_mib": [
+          202.78,
+          202.72,
+          202.68,
+          203.29,
+          203.04,
+          203.34,
+          202.91,
+          203.05,
+          203.2,
+          203.52
+        ],
+        "raw_tree_rss_mib": [
+          328.46,
+          395.25,
+          303.79,
+          312.71,
+          336.49,
+          315.05,
+          304.04,
+          316.81,
+          312.6,
+          383.66
+        ]
+      }
+    }
+  ]
+}

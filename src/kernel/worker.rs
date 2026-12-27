@@ -2970,7 +2970,9 @@ impl KernelCore {
                     }
                 } else if matches!(
                     turn.outcome,
-                    TurnOutcome::BudgetStopped | TurnOutcome::MaxTokensTruncated
+                    TurnOutcome::BudgetStopped
+                        | TurnOutcome::MaxTokensTruncated
+                        | TurnOutcome::EmptyResponse
                 ) {
                     if let Some(ref mut prog) = final_progress {
                         prog.finalize(TaskStatus::Error);

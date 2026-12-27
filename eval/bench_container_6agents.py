@@ -35,6 +35,7 @@ DEFAULT_COOK_MUSL = REPO_ROOT / "target" / "x86_64-unknown-linux-musl" / "releas
 INNER_RUNNER = r'''#!/usr/bin/env python3
 import json
 import os
+import secrets
 import shlex
 import socket
 import statistics
@@ -77,28 +78,91 @@ def pick_bash_tool(tools):
     return candidates[0] if candidates else ("bash", "command")
 
 
+def _extract_tool_result_text(body: dict) -> str:
+    """Extract ONLY tool-result text (never assistant tool-call arguments) so verification proves real shell execution."""
+    chunks = []
+    # OpenAI Chat Completions: messages with role == "tool"
+    for msg in body.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        content = msg.get("content")
+        if role == "tool":
+            if isinstance(content, str):
+                chunks.append(content)
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        chunks.append(part["text"])
+        elif role == "user" and isinstance(content, list):
+            # Anthropic-style tool_result blocks
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "tool_result":
+                    c = part.get("content")
+                    if isinstance(c, str):
+                        chunks.append(c)
+                    elif isinstance(c, list):
+                        for sub in c:
+                            if isinstance(sub, dict) and isinstance(sub.get("text"), str):
+                                chunks.append(sub["text"])
+    # OpenAI Responses API: input items with type == "function_call_output"
+    for item in body.get("input") or []:
+        if isinstance(item, dict) and item.get("type") == "function_call_output":
+            out = item.get("output")
+            if isinstance(out, str):
+                chunks.append(out)
+    return "\n".join(chunks)
+
+
 class MockState:
     def __init__(self, target_steps: int):
         self.lock = threading.Lock()
         self.target_steps = target_steps
+        self.nonce = secrets.token_hex(4)
         self.calls = 0
         self.tool_calls = 0
+        self.aux_calls = 0
         self.wire_bytes = 0
+        self.total_req_bytes = 0
         self.tool_count = 0
         self.sockets = set()
+        self.issued_tokens = []
+        self.verified_tokens = set()
+        self.final_sent = False
 
-    def record(self, raw_len: int, tool_count: int, addr):
+    def record(self, raw_bytes: bytes, body: dict, tool_count: int, addr):
+        raw_len = len(raw_bytes)
+        tool_text = _extract_tool_result_text(body)
         with self.lock:
             self.calls += 1
+            self.total_req_bytes += raw_len
+            for tok in self.issued_tokens:
+                if tok in tool_text:
+                    self.verified_tokens.add(tok)
             if tool_count > 0:
                 self.tool_calls += 1
                 if self.tool_count == 0:
                     self.wire_bytes = raw_len
                     self.tool_count = tool_count
-            elif self.calls == 1:
-                self.wire_bytes = raw_len
+            else:
+                self.aux_calls += 1
+                if self.calls == 1:
+                    self.wire_bytes = raw_len
             self.sockets.add(addr)
             return self.calls, self.tool_calls
+
+    def issue_step_command(self, step_num: int) -> str:
+        """Issue a computed arithmetic command whose output never appears in the command string itself."""
+        a = 100_000 + secrets.randbelow(400_000)
+        b = 100_000 + secrets.randbelow(400_000)
+        expected = f"step_{step_num}_{a + b}"
+        with self.lock:
+            self.issued_tokens.append(expected)
+        return f"echo step_{step_num}_$(({a}+{b}))"
+
+    def mark_final(self):
+        with self.lock:
+            self.final_sent = True
 
 
 def start_mock(state: MockState):
@@ -117,13 +181,18 @@ def start_mock(state: MockState):
                 body = {}
             tools = body.get("tools") or []
             n_tools = len(tools) if isinstance(tools, list) else 0
-            call_n, tool_call_n = state.record(len(raw), n_tools, self.client_address)
+            call_n, tool_call_n = state.record(raw, body, n_tools, self.client_address)
             stream = bool(body.get("stream", False))
             model = str(body.get("model") or "mock-model")
             is_responses = "/responses" in self.path
             tool_name, cmd_key = pick_bash_tool(tools)
             need_tool = (n_tools > 0) and (tool_call_n <= state.target_steps)
-            cmd_str = f"echo step_{tool_call_n}"
+            if need_tool:
+                cmd_str = state.issue_step_command(tool_call_n)
+            else:
+                cmd_str = ""
+                if n_tools > 0 or state.target_steps == 0:
+                    state.mark_final()
             args_json = json.dumps({cmd_key: cmd_str})
             call_id = f"call_mock_{call_n}"
 
@@ -355,32 +424,55 @@ def run_once(cmd, env, stdin_data, target_steps: int, cwd: str, timeout_s: int =
     try:
         in_bytes = stdin_data.encode("utf-8") if stdin_data is not None else None
         out, err = proc.communicate(input=in_bytes, timeout=timeout_s)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        timed_out = False
     except subprocess.TimeoutExpired:
         proc.kill()
         out, err = proc.communicate()
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        timed_out = True
     finally:
         stop_flag.set()
         pt.join(timeout=1.0)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         srv.shutdown()
         srv.server_close()
 
     expected_calls = target_steps + 1
-    ok = (proc.returncode == 0 or state.calls >= expected_calls) and state.calls >= expected_calls
+    verified_steps = len(state.verified_tokens)
+    ok = (
+        (not timed_out)
+        and (proc.returncode == 0)
+        and (state.tool_calls >= expected_calls or (target_steps == 0 and state.calls >= 1))
+        and (verified_steps == target_steps)
+        and state.final_sent
+    )
     return {
         "ok": ok,
         "rc": proc.returncode,
+        "timed_out": timed_out,
         "calls": state.calls,
+        "tool_bearing_calls": state.tool_calls,
+        "aux_calls": state.aux_calls,
+        "verified_steps": verified_steps,
         "expected_calls": expected_calls,
         "wall_ms": round(elapsed_ms, 2),
         "proc_rss_mib": round(peak_single_kb / 1024.0, 2),
         "tree_rss_mib": round(peak_tree_kb / 1024.0, 2),
         "wire_bytes": state.wire_bytes,
+        "total_req_bytes": state.total_req_bytes,
         "tool_count": state.tool_count,
         "tcp_sockets": len(state.sockets),
         "stderr_tail": err.decode("utf-8", errors="replace")[-300:],
         "stdout_tail": out.decode("utf-8", errors="replace")[-200:],
     }
+
+
+def _iqr(vals):
+    if len(vals) < 2:
+        v = round(vals[0], 2) if vals else 0.0
+        return [v, v]
+    qs = statistics.quantiles(vals, n=4)
+    return [round(qs[0], 2), round(qs[2], 2)]
 
 
 def main():
@@ -389,6 +481,7 @@ def main():
     out = {"agent": spec["agent"], "version": spec.get("version", ""), "disk_mib": spec.get("disk_mib")}
     for mode, steps in (("ping", 0), ("loop5", 5)):
         runs = []
+        warmup = None
         # 1 warmup + `trials` measured
         for i in range(trials + 1):
             r = run_once(
@@ -399,28 +492,41 @@ def main():
                 cwd=spec.get("cwd", "/tmp/work"),
                 timeout_s=int(spec.get("timeout_s", 120)),
             )
-            if i > 0:
+            if i == 0:
+                warmup = r
+                if not r["ok"]:
+                    runs.append(r)
+                    break
+            else:
                 runs.append(r)
-            elif not r["ok"]:
-                # Include failed warmup details and still try 1 more to diagnose
-                runs.append(r)
-                break
         ok_runs = [r for r in runs if r["ok"]]
         if ok_runs:
+            walls = [r["wall_ms"] for r in ok_runs]
+            prss = [r["proc_rss_mib"] for r in ok_runs]
+            trss = [r["tree_rss_mib"] for r in ok_runs]
             out[mode] = {
                 "ok": True,
                 "n": len(ok_runs),
-                "wall_ms": round(statistics.median(r["wall_ms"] for r in ok_runs), 2),
-                "proc_rss_mib": round(statistics.median(r["proc_rss_mib"] for r in ok_runs), 2),
-                "tree_rss_mib": round(statistics.median(r["tree_rss_mib"] for r in ok_runs), 2),
-                "wire_bytes": ok_runs[0]["wire_bytes"],
+                "n_attempted": len(runs),
+                "verified_steps_all": all(r["verified_steps"] == steps for r in ok_runs),
+                "wall_ms": round(statistics.median(walls), 2),
+                "wall_iqr_ms": _iqr(walls),
+                "proc_rss_mib": round(statistics.median(prss), 2),
+                "proc_rss_iqr_mib": _iqr(prss),
+                "tree_rss_mib": round(statistics.median(trss), 2),
+                "tree_rss_iqr_mib": _iqr(trss),
+                "wire_bytes": int(statistics.median(r["wire_bytes"] for r in ok_runs)),
+                "total_req_bytes": int(statistics.median(r["total_req_bytes"] for r in ok_runs)),
                 "tool_count": ok_runs[0]["tool_count"],
-                "tcp_sockets": ok_runs[0]["tcp_sockets"],
+                "tcp_sockets": int(statistics.median(r["tcp_sockets"] for r in ok_runs)),
                 "calls": ok_runs[0]["calls"],
-                "raw_wall_ms": [r["wall_ms"] for r in ok_runs],
+                "aux_calls": ok_runs[0]["aux_calls"],
+                "raw_wall_ms": walls,
+                "raw_proc_rss_mib": prss,
+                "raw_tree_rss_mib": trss,
             }
         else:
-            out[mode] = {"ok": False, "last": runs[-1] if runs else {}}
+            out[mode] = {"ok": False, "warmup": warmup, "last": runs[-1] if runs else {}}
     print(json.dumps(out, indent=2))
 
 

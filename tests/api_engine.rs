@@ -1,7 +1,7 @@
 //! Offline integration tests for the native Rust OpenAI & Anthropic SSE direct-API engine
 //! and in-process `cook ctl` fast-path.
 
-use cook::api_engine::{ApiConfig, ApiEngine, ApiProtocol, CompletionCheck};
+use cook::api_engine::{ApiConfig, ApiEngine, ApiProtocol};
 use cook::ctl::{dispatch_ctl, CtlDispatch};
 use cook::engine::{
     Engine, InterruptCallback, InterruptMask, StreamCallback, TurnInterrupt, TurnRequest,
@@ -1628,8 +1628,8 @@ fn resource_budget_clock_appended_only_on_longer_turns() {
 }
 
 #[test]
-fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
-    let dir = temp_dir("turn1-allowance");
+fn single_truncation_authority_never_double_spools_and_reports_true_total_bytes() {
+    let dir = temp_dir("single-spool");
     let layout = Layout::new(dir.clone());
     layout.ensure_dirs().expect("dirs");
 
@@ -1642,14 +1642,14 @@ fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
             let n = step_bg.fetch_add(1, Ordering::SeqCst);
             let msgs = body["messages"].as_array().expect("messages");
             if n == 0 {
-                // Step 1: emit 20 KiB -> must NOT be spooled under 32 KiB Turn-1 allowance!
+                // Step 1: emit 50 KiB -> must stay 100% verbatim under the stateless 64 KiB cap!
                 MockReply::Sse(vec![
                     sse(json!({
                         "model": "ds-test",
                         "choices": [{"delta": {
                             "role": "assistant",
                             "tool_calls": [{"index": 0, "id": "t1", "type": "function",
-                                            "function": {"name": "bash", "arguments": r#"{"command":"python3 -c 'print(\"H1_\" + \"A\"*20000 + \"_T1\")'"}"#}}]
+                                            "function": {"name": "bash", "arguments": r#"{"command":"python3 -c 'print(\"H1_\" + \"A\"*50000 + \"_T1\")'"}"#}}]
                         }}]
                     })),
                     sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
@@ -1659,17 +1659,17 @@ fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
                 let txt = msgs.last().unwrap()["content"].as_str().unwrap_or("");
                 assert!(txt.contains("H1_") && txt.contains("_T1"), "lost markers");
                 assert!(
-                    !txt.contains("bytes omitted"),
-                    "20 KiB Turn-1 output should remain verbatim under 32 KiB initial credit: {txt}"
+                    !txt.contains("full output saved at"),
+                    "50 KiB output must remain verbatim under stateless 64 KiB cap"
                 );
-                // Step 2: emit 50 KiB -> exceeds remaining allowance, must spool with 40/60 head+tail!
+                // Step 2: emit 90 KiB -> single OutputSpool truncation with exact total bytes & direct file path!
                 MockReply::Sse(vec![
                     sse(json!({
                         "model": "ds-test",
                         "choices": [{"delta": {
                             "role": "assistant",
                             "tool_calls": [{"index": 0, "id": "t2", "type": "function",
-                                            "function": {"name": "bash", "arguments": r#"{"command":"python3 -c 'print(\"H2_\" + \"B\"*50000 + \"_T2\")'"}"#}}]
+                                            "function": {"name": "bash", "arguments": r#"{"command":"python3 -c 'print(\"H2_\" + \"B\"*90000 + \"_T2\")'"}"#}}]
                         }}]
                     })),
                     sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
@@ -1678,13 +1678,19 @@ fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
             } else {
                 let txt = msgs.last().unwrap()["content"].as_str().unwrap_or("");
                 assert!(
-                    txt.contains("H2_") && txt.contains("_T2") && txt.contains("bytes omitted"),
-                    "50 KiB output should spool preserving head, tail, and omitted count: {}",
-                    &txt[..300.min(txt.len())]
+                    txt.contains("H2_")
+                        && txt.contains("_T2")
+                        && txt.contains("of 90007 total bytes; full output saved at"),
+                    "90 KiB output must report exact true total bytes and direct spool path without double truncation: {}",
+                    &txt[..400.min(txt.len())]
+                );
+                assert!(
+                    !txt.contains("bytes omitted of"),
+                    "legacy Layer-2 double-truncation marker must never appear"
                 );
                 MockReply::Sse(vec![
                     sse(
-                        json!({"model": "ds-test", "choices": [{"delta": {"content": "ALLOW_OK"}}]}),
+                        json!({"model": "ds-test", "choices": [{"delta": {"content": "SPOOL_OK"}}]}),
                     ),
                     sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
                     "data: [DONE]\n\n".into(),
@@ -1693,7 +1699,13 @@ fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
         }),
     );
 
-    let cfg = ApiConfig::new(ApiProtocol::OpenAi, base_url, "k", "ds-test", layout);
+    let cfg = ApiConfig::new(
+        ApiProtocol::OpenAi,
+        base_url,
+        "k",
+        "ds-test",
+        layout.clone(),
+    );
     let engine = ApiEngine::new(cfg);
     let r = engine
         .run_turn(&TurnRequest {
@@ -1706,154 +1718,18 @@ fn turn_one_output_allowance_preserves_32k_and_spools_40_60_above_cap() {
             on_progress: None,
             poll_interrupt: None,
         })
-        .expect("turn1 allowance");
-    assert_eq!(r.response, "ALLOW_OK");
+        .expect("single spool authority");
+    assert_eq!(r.response, "SPOOL_OK");
+    // Exactly one .out spool file on disk containing the full 90,007-byte original stream!
+    let out_files: Vec<_> = fs::read_dir(layout.sessions_dir())
+        .expect("sessions dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("out"))
+        .collect();
+    assert_eq!(out_files.len(), 1, "expected exactly 1 spool file, not 2");
+    let raw_spool = fs::read_to_string(out_files[0].path()).expect("read spool");
+    assert_eq!(raw_spool.len(), 90_007);
     server.join().expect("server");
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn completion_check_once_resumes_tools_and_falls_back_on_checkpoint_error() {
-    let dir = temp_dir("completion-check");
-    let layout = Layout::new(dir.clone());
-    layout.ensure_dirs().expect("dirs");
-
-    // Case 1: Model produces provisional answer -> checkpoint fires ONCE -> model runs one more
-    // bash tool -> finalizes cleanly without triggering a second checkpoint.
-    let step = Arc::new(AtomicUsize::new(0));
-    let step_bg = Arc::clone(&step);
-    let sse = |v: Value| format!("data: {v}\n\n");
-    let (base_url, recorded, server) = spawn_mock_http(
-        4,
-        Box::new(move |_path, _headers, body| {
-            let n = step_bg.fetch_add(1, Ordering::SeqCst);
-            let msgs = body["messages"].as_array().expect("messages");
-            match n {
-                0 => MockReply::Sse(vec![
-                    sse(json!({
-                        "model": "ds-test",
-                        "choices": [{"delta": {
-                            "role": "assistant",
-                            "tool_calls": [{"index": 0, "id": "c1", "type": "function",
-                                            "function": {"name": "bash", "arguments": r#"{"command":"echo initial"}"#}}]
-                        }}]
-                    })),
-                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
-                    "data: [DONE]\n\n".into(),
-                ]),
-                1 => MockReply::Sse(vec![
-                    sse(
-                        json!({"model": "ds-test", "choices": [{"delta": {"content": "PROVISIONAL"}}]}),
-                    ),
-                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
-                    "data: [DONE]\n\n".into(),
-                ]),
-                2 => {
-                    let last = msgs.last().unwrap()["content"].as_str().unwrap_or("");
-                    assert!(
-                        last.contains("Before finishing, compare the actual result"),
-                        "expected completion checkpoint prompt, got: {last}"
-                    );
-                    MockReply::Sse(vec![
-                        sse(json!({
-                            "model": "ds-test",
-                            "choices": [{"delta": {
-                                "role": "assistant",
-                                "tool_calls": [{"index": 0, "id": "c2", "type": "function",
-                                                "function": {"name": "bash", "arguments": r#"{"command":"echo verified"}"#}}]
-                            }}]
-                        })),
-                        sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
-                        "data: [DONE]\n\n".into(),
-                    ])
-                }
-                _ => MockReply::Sse(vec![
-                    sse(
-                        json!({"model": "ds-test", "choices": [{"delta": {"content": "VERIFIED_FINAL"}}]}),
-                    ),
-                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
-                    "data: [DONE]\n\n".into(),
-                ]),
-            }
-        }),
-    );
-
-    let mut cfg = ApiConfig::new(
-        ApiProtocol::OpenAi,
-        base_url,
-        "k",
-        "ds-test",
-        layout.clone(),
-    );
-    cfg.completion_check = CompletionCheck::Once;
-    let engine = ApiEngine::new(cfg);
-    let r = engine
-        .run_turn(&TurnRequest {
-            system: Some("Sys"),
-            prompt: "Build and verify",
-            session_id: None,
-            workdir: &dir,
-            env: &[],
-            on_delta: None,
-            on_progress: None,
-            poll_interrupt: None,
-        })
-        .expect("completion check resume");
-    assert_eq!(r.response, "VERIFIED_FINAL");
-    server.join().expect("server");
-    assert_eq!(recorded.lock().expect("rec").len(), 4);
-
-    // Case 2: Checkpoint HTTP call fails with 400 -> must preserve PROVISIONAL_SAFE cleanly!
-    let step2 = Arc::new(AtomicUsize::new(0));
-    let step2_bg = Arc::clone(&step2);
-    let (base_url2, _rec2, server2) = spawn_mock_http(
-        3,
-        Box::new(move |_path, _headers, _body| {
-            let n = step2_bg.fetch_add(1, Ordering::SeqCst);
-            match n {
-                0 => MockReply::Sse(vec![
-                    sse(json!({
-                        "model": "ds-test",
-                        "choices": [{"delta": {
-                            "role": "assistant",
-                            "tool_calls": [{"index": 0, "id": "e1", "type": "function",
-                                            "function": {"name": "bash", "arguments": r#"{"command":"echo work"}"#}}]
-                        }}]
-                    })),
-                    sse(json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})),
-                    "data: [DONE]\n\n".into(),
-                ]),
-                1 => MockReply::Sse(vec![
-                    sse(
-                        json!({"model": "ds-test", "choices": [{"delta": {"content": "PROVISIONAL_SAFE"}}]}),
-                    ),
-                    sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
-                    "data: [DONE]\n\n".into(),
-                ]),
-                _ => MockReply::Status(
-                    400,
-                    json!({"error": {"message": "synthetic checkpoint error"}}),
-                ),
-            }
-        }),
-    );
-    let mut cfg2 = ApiConfig::new(ApiProtocol::OpenAi, base_url2, "k", "ds-test", layout);
-    cfg2.completion_check = CompletionCheck::Once;
-    let engine2 = ApiEngine::new(cfg2);
-    let r2 = engine2
-        .run_turn(&TurnRequest {
-            system: Some("Sys"),
-            prompt: "Do work",
-            session_id: None,
-            workdir: &dir,
-            env: &[],
-            on_delta: None,
-            on_progress: None,
-            poll_interrupt: None,
-        })
-        .expect("checkpoint error must fall back to provisional answer");
-    assert_eq!(r2.response, "PROVISIONAL_SAFE");
-    server2.join().expect("server2");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -5028,6 +4904,9 @@ fn openai_responses_pre_action_runaway_reasoning_recovers_on_retry() {
 
     assert_eq!(res.response, "RECOVERED_RUNAWAY");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let usage = res.usage.expect("usage recorded");
+    assert_eq!(usage["stream_aborts"].as_u64(), Some(1));
+    assert_eq!(usage["usage_complete"].as_bool(), Some(false));
     assert!(elapsed < Duration::from_secs(2), "elapsed={elapsed:?}");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -5341,4 +5220,164 @@ fn openai_max_tokens_400_limit_omits_cap_and_retries() {
     assert_eq!(bodies[0]["max_tokens"], 32_768);
     assert!(bodies[1].get("max_tokens").is_none());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn empty_reply_exhaustion_returns_empty_response_and_resets_after_tool_progress() {
+    for proto in [ApiProtocol::OpenAi, ApiProtocol::Anthropic] {
+        // Case 1: 3 consecutive empty replies -> TurnOutcome::EmptyResponse, no blank assistant saved.
+        let dir1 = temp_dir(&format!("empty-exhaust-{proto:?}"));
+        let layout1 = Layout::new(dir1.clone());
+        layout1.ensure_dirs().expect("dirs");
+        let calls1 = Arc::new(AtomicUsize::new(0));
+        let calls1_bg = Arc::clone(&calls1);
+        let (base_url1, _rec1, server1) = spawn_mock_http(
+            4,
+            Box::new(move |_p, _h, _body| {
+                let n = calls1_bg.fetch_add(1, Ordering::SeqCst);
+                match (proto, n) {
+                    (ApiProtocol::OpenAi, 0..=2) => MockReply::Json(json!({
+                        "model": "m-empty",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": ""}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 1}
+                    })),
+                    (ApiProtocol::Anthropic, 0..=2) => MockReply::Json(json!({
+                        "model": "m-empty",
+                        "stop_reason": "end_turn",
+                        "content": [],
+                        "usage": {"input_tokens": 10, "output_tokens": 1}
+                    })),
+                    (ApiProtocol::OpenAi, _) => MockReply::Json(json!({
+                        "model": "m-empty",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "RESUMED_OK"}}],
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 4}
+                    })),
+                    (ApiProtocol::Anthropic, _) => MockReply::Json(json!({
+                        "model": "m-empty",
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "RESUMED_OK"}],
+                        "usage": {"input_tokens": 12, "output_tokens": 4}
+                    })),
+                    _ => unreachable!(),
+                }
+            }),
+        );
+        let eng1 = ApiEngine::new(ApiConfig::new(proto, base_url1, "k", "m-empty", layout1));
+        let r1 = eng1
+            .run_turn(&TurnRequest {
+                system: None,
+                prompt: "hello",
+                session_id: None,
+                workdir: &dir1,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("exhausted empty must return Ok(EmptyResponse)");
+        assert_eq!(r1.outcome, cook::engine::TurnOutcome::EmptyResponse);
+        assert!(r1.response.is_empty());
+        assert_eq!(calls1.load(Ordering::SeqCst), 3);
+
+        let r2 = eng1
+            .run_turn(&TurnRequest {
+                system: None,
+                prompt: "try again",
+                session_id: r1.session_id.as_deref(),
+                workdir: &dir1,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("resume after EmptyResponse must succeed");
+        assert_eq!(r2.outcome, cook::engine::TurnOutcome::Completed);
+        assert_eq!(r2.response, "RESUMED_OK");
+        server1.join().expect("server1");
+        let _ = fs::remove_dir_all(&dir1);
+
+        // Case 2: 2 empty -> 1 tool call -> 2 empty -> text reply (counter MUST reset after tool!)
+        let dir2 = temp_dir(&format!("empty-reset-{proto:?}"));
+        let layout2 = Layout::new(dir2.clone());
+        layout2.ensure_dirs().expect("dirs");
+        let calls2 = Arc::new(AtomicUsize::new(0));
+        let calls2_bg = Arc::clone(&calls2);
+        let (base_url2, _rec2, server2) = spawn_mock_http(
+            6,
+            Box::new(move |_p, _h, _body| {
+                let n = calls2_bg.fetch_add(1, Ordering::SeqCst);
+                match (proto, n) {
+                    (ApiProtocol::OpenAi, 0 | 1 | 3 | 4) => MockReply::Json(json!({
+                        "model": "m-reset",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": ""}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 1}
+                    })),
+                    (ApiProtocol::Anthropic, 0 | 1 | 3 | 4) => MockReply::Json(json!({
+                        "model": "m-reset",
+                        "stop_reason": "end_turn",
+                        "content": [],
+                        "usage": {"input_tokens": 10, "output_tokens": 1}
+                    })),
+                    (ApiProtocol::OpenAi, 2) => MockReply::Json(json!({
+                        "model": "m-reset",
+                        "choices": [{
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{
+                                    "id": "call_reset_1",
+                                    "type": "function",
+                                    "function": {"name": "bash", "arguments": "{\"command\":\"echo ok\"}"}
+                                }]
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 8}
+                    })),
+                    (ApiProtocol::Anthropic, 2) => MockReply::Json(json!({
+                        "model": "m-reset",
+                        "stop_reason": "tool_use",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_reset_1",
+                            "name": "bash",
+                            "input": {"command": "echo ok"}
+                        }],
+                        "usage": {"input_tokens": 12, "output_tokens": 8}
+                    })),
+                    (ApiProtocol::OpenAi, _) => MockReply::Json(json!({
+                        "model": "m-reset",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "AFTER_RESET_OK"}}],
+                        "usage": {"prompt_tokens": 14, "completion_tokens": 4}
+                    })),
+                    (ApiProtocol::Anthropic, _) => MockReply::Json(json!({
+                        "model": "m-reset",
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "AFTER_RESET_OK"}],
+                        "usage": {"input_tokens": 14, "output_tokens": 4}
+                    })),
+                    _ => unreachable!(),
+                }
+            }),
+        );
+        let eng2 = ApiEngine::new(ApiConfig::new(proto, base_url2, "k", "m-reset", layout2));
+        let res = eng2
+            .run_turn(&TurnRequest {
+                system: None,
+                prompt: "run bash",
+                session_id: None,
+                workdir: &dir2,
+                env: &[],
+                on_delta: None,
+                on_progress: None,
+                poll_interrupt: None,
+            })
+            .expect("empty_retries reset after tool step must recover");
+        assert_eq!(res.outcome, cook::engine::TurnOutcome::Completed);
+        assert_eq!(res.response, "AFTER_RESET_OK");
+        assert_eq!(calls2.load(Ordering::SeqCst), 6);
+        server2.join().expect("server2");
+        let _ = fs::remove_dir_all(&dir2);
+    }
 }

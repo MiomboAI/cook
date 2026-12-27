@@ -137,6 +137,7 @@ pub(super) struct TurnStepStats {
     pub(super) cache_write_tokens: u64,
     pub(super) reasoning_tokens: u64,
     pub(super) last_context_tokens: u64,
+    pub(super) stream_aborts: u64,
 }
 
 impl TurnStepStats {
@@ -159,14 +160,15 @@ impl TurnStepStats {
     /// Convert per-turn stats into the uniform `TurnResult.usage` JSON shape consumed by the kernel.
     #[must_use]
     pub(super) fn to_turn_usage_value(&self) -> Option<Value> {
-        if !self.observed {
+        if !self.observed && self.stream_aborts == 0 {
             return None;
         }
         Some(json!({
             "accounting": self.accounting,
             "api_calls": self.api_calls,
             "usage_steps": self.usage_steps,
-            "usage_complete": self.api_calls > 0 && self.usage_steps == self.api_calls,
+            "usage_complete": self.api_calls > 0 && self.usage_steps == self.api_calls && self.stream_aborts == 0,
+            "stream_aborts": self.stream_aborts,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,

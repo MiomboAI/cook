@@ -115,12 +115,6 @@ class CookHarborAgent(BaseAgent):
         )
         self.http_timeout_ms = int(self.overrides.pop("http_timeout_ms", 600_000))
         self.max_history_chars = int(self.overrides.pop("max_history_chars", 480_000))
-        raw_cc = self.overrides.pop("completion_check", None)
-        self.completion_check: str | None = (
-            str(raw_cc).strip().lower()
-            if raw_cc not in (None, "")
-            else None
-        )
         self._user = "root"
         self._workdir = "/app"
         self._t0 = 0.0
@@ -251,13 +245,6 @@ class CookHarborAgent(BaseAgent):
         )
         if self.max_output_tokens is not None:
             run_env["COOK_MAX_TOKENS"] = str(self.max_output_tokens)
-        cc_mode = (
-            self.completion_check
-            or extra_env.get("COOK_COMPLETION_CHECK")
-            or os.environ.get("COOK_COMPLETION_CHECK")
-        )
-        if cc_mode:
-            run_env["COOK_COMPLETION_CHECK"] = str(cc_mode).strip().lower()
         if api_key and "OPENAI_API_KEY" not in run_env and "COOK_API_KEY" not in run_env:
             run_env["OPENAI_API_KEY"] = api_key
         cmd = f"{q_root}/cook turn {shlex.quote(self.protocol)} < {q_root}/task.md > {q_root}/result.json 2> {q_root}/stderr.log"
@@ -322,6 +309,43 @@ class CookHarborAgent(BaseAgent):
             pass
 
         usage = result_data.get("usage") if isinstance(result_data.get("usage"), dict) else None
+        usage_from_session_fallback = False
+        if usage is None:
+            # Recover partial token telemetry from saved session checkpoints when `cook turn`
+            # exits non-zero (e.g. HTTP 401/429 or external kill) without writing result.json.
+            sess_dir = self.logs_dir / "sessions"
+            if sess_dir.is_dir():
+                cands = sorted(
+                    sess_dir.glob("api-*.json"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                for sp in cands:
+                    try:
+                        sdata = json.loads(sp.read_text(encoding="utf-8"))
+                        su_raw = sdata.get("usage")
+                        if isinstance(su_raw, dict) and (
+                            int(su_raw.get("api_calls") or 0) > 0
+                            or int(su_raw.get("input_tokens") or 0) > 0
+                        ):
+                            usage = {
+                                "accounting": su_raw.get("accounting"),
+                                "api_calls": su_raw.get("api_calls"),
+                                "usage_steps": su_raw.get("usage_steps"),
+                                "usage_complete": False,
+                                "input_tokens": su_raw.get("input_tokens"),
+                                "output_tokens": su_raw.get("output_tokens"),
+                                "cache_read_tokens": su_raw.get("cache_read_tokens"),
+                                "cache_write_tokens": su_raw.get("cache_write_tokens"),
+                                "reasoning_tokens": su_raw.get("reasoning_tokens"),
+                                "last_context_tokens": su_raw.get("last_context_tokens"),
+                            }
+                            usage_from_session_fallback = True
+                            if not result_data.get("session_id"):
+                                result_data["session_id"] = sp.stem
+                            break
+                    except Exception:
+                        continue
 
         def _opt_int(val: Any) -> int | None:
             if isinstance(val, bool) or val is None:
@@ -445,6 +469,8 @@ class CookHarborAgent(BaseAgent):
             "outcome": result_data.get("outcome"),
             "usage_known": usage_known,
             "usage_complete": usage_complete if usage is not None else None,
+            "usage_from_session_fallback": usage_from_session_fallback,
+            "stream_aborts": _opt_int(usage.get("stream_aborts")) if usage else None,
             "served_model": result_data.get("served_model"),
             "session_id": result_data.get("session_id"),
             "api_calls": _opt_int(usage.get("api_calls")) if usage else None,

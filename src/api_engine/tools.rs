@@ -927,8 +927,11 @@ impl OutputSpool {
                 &raw_tail
             };
             let tail = String::from_utf8_lossy(snap_utf8_tail(tail_slice));
+            let omitted = self
+                .total_seen_bytes
+                .saturating_sub(head.len().saturating_add(tail.len()));
             return format!(
-                "{head}\n…(truncated {} bytes; disk spool unavailable; true final tail shown below)…\n{tail}",
+                "{head}\n…(truncated: omitted {omitted} of {} total bytes; disk spool unavailable; true final tail shown below)…\n{tail}",
                 self.total_seen_bytes
             );
         };
@@ -964,6 +967,9 @@ impl OutputSpool {
 
         let head = String::from_utf8_lossy(snap_utf8_head(&head_bytes));
         let tail = String::from_utf8_lossy(snap_utf8_tail(&tail_bytes));
+        let omitted = self
+            .total_seen_bytes
+            .saturating_sub(head.len().saturating_add(tail.len()));
         let path_note = match &self.file_path {
             Some(p) if self.spool_write_failed => format!(
                 "captured_bytes={} of total_bytes={} at {} (spool write/flush incomplete; true final tail shown below)",
@@ -979,55 +985,17 @@ impl OutputSpool {
                 SPOOL_MAX_BYTES / (1024 * 1024)
             ),
             Some(p) => format!(
-                "truncated {} bytes; full output saved at {}",
+                "truncated: omitted {omitted} of {} total bytes; full output saved at {}",
                 self.total_seen_bytes,
                 p.display()
             ),
-            None => format!("truncated {} bytes", self.total_seen_bytes),
+            None => format!(
+                "truncated: omitted {omitted} of {} total bytes",
+                self.total_seen_bytes
+            ),
         };
         format!("{head}\n…({path_note})…\n{tail}")
     }
-}
-
-/// Spool an oversized successful text tool output to a private `0600` file under `sessions_dir`
-/// and return an inline head+tail excerpt within `max_inline_bytes`. Returns `None` if the text
-/// already fits or if the disk spool cannot be written (preserving full fidelity on disk error).
-pub(super) fn spool_text_to_cap(
-    sessions_dir: &Path,
-    text: &str,
-    max_inline_bytes: usize,
-) -> Option<String> {
-    let bytes = text.as_bytes();
-    if bytes.len() <= max_inline_bytes || max_inline_bytes < 512 {
-        return None;
-    }
-    if create_private_dirs(sessions_dir).is_err() {
-        return None;
-    }
-    let path = sessions_dir.join(format!("{}.out", next_id("cmd")));
-    let mut f = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&path)
-        .ok()?;
-    if f.write_all(bytes).is_err() || f.flush().is_err() {
-        let _ = std::fs::remove_file(&path);
-        return None;
-    }
-    drop(f);
-    let head_len = ((max_inline_bytes * 40) / 100).min(bytes.len());
-    let tail_len = ((max_inline_bytes * 60) / 100).min(bytes.len().saturating_sub(head_len));
-    let omitted = bytes
-        .len()
-        .saturating_sub(head_len.saturating_add(tail_len));
-    let head = String::from_utf8_lossy(snap_utf8_head(&bytes[..head_len]));
-    let tail = String::from_utf8_lossy(snap_utf8_tail(&bytes[bytes.len() - tail_len..]));
-    Some(format!(
-        "{head}\n…[{omitted} bytes omitted of {} total; full output: {}]…\n{tail}",
-        bytes.len(),
-        path.display(),
-    ))
 }
 
 fn spawn_spool_reader<R: Read + Send + 'static>(

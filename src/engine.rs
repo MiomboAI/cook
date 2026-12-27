@@ -100,6 +100,8 @@ pub enum TurnOutcome {
     Refusal,
     /// Exhausted max_tokens continuation budget and returned a truncated response.
     MaxTokensTruncated,
+    /// Exhausted consecutive empty-reply retries without producing visible text or tool calls.
+    EmptyResponse,
 }
 
 impl TurnOutcome {
@@ -112,6 +114,7 @@ impl TurnOutcome {
             Self::BudgetStopped => "budget_stopped",
             Self::Refusal => "refusal",
             Self::MaxTokensTruncated => "truncated",
+            Self::EmptyResponse => "empty_response",
         }
     }
 }
@@ -714,6 +717,7 @@ pub fn parse_plugin_output(stdout: &str, fallback_session_id: Option<&str>) -> T
             Some("budget_stopped") => TurnOutcome::BudgetStopped,
             Some("refusal") => TurnOutcome::Refusal,
             Some("truncated") => TurnOutcome::MaxTokensTruncated,
+            Some("empty_response") => TurnOutcome::EmptyResponse,
             _ => TurnOutcome::Completed,
         };
         Some(TurnResult {

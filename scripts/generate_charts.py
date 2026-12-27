@@ -472,10 +472,11 @@ def main() -> None:
     ]
     for stem, builder in specs:
         for theme in ("light", "dark"):
-            svg = builder(data, theme)
+            raw_svg = builder(data, theme)
+            svg = "\n".join(line.rstrip() for line in raw_svg.splitlines()) + "\n"
             primary_svg = out_dirs[0] / f"{stem}-{theme}.svg"
             primary_png = out_dirs[0] / f"{stem}-{theme}.png"
-            primary_svg.write_text(svg + "\n", encoding="utf-8")
+            primary_svg.write_text(svg, encoding="utf-8")
             rasterize_svg_to_png(primary_svg, primary_png, THEMES[theme]["bg"])
             # Mirror identically into miombo.com website/charts/
             (out_dirs[1] / primary_svg.name).write_bytes(primary_svg.read_bytes())

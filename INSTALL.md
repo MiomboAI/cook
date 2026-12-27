@@ -34,9 +34,15 @@ Requirements: Linux or macOS, **Python 3.11+** (stdlib only — no `pip` or `nod
 
 ---
 
-## Step 2 — Build & Self-Test
+## Step 2 — Install Binary (or Build From Source)
 
-Clone the repo (or reuse an existing clone) and build the release binary:
+Install the prebuilt SHA-256 verified binary (Linux `x86_64` static musl or macOS Apple Silicon):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MiomboAI/cook/main/install.sh | sh
+```
+
+Or clone the repo (or reuse an existing clone) and build from source (required if you want Cook to modify its own Rust kernel):
 
 ```sh
 REPO_DIR="${HOME}/projects/cook"

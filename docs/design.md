@@ -15,9 +15,10 @@
 
 ## Further Reading
 
-- [The Cost of Letting the Model Cook — Preprint v5 (PDF)](../paper/cook_paper.pdf)
+- [The Cost of Letting the Model Cook — Preprint v6 (PDF)](../paper/cook_paper.pdf)
 - [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) — Rich Sutton
-- [MemoryTax](https://arxiv.org/abs/2610.29823) · [The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
+- [Freehand: The Bitter Lesson Comes to Agent Harnesses](https://arxiv.org/abs/2612.02442) — Zeng et al. (2026)
+- [MemoryTax: The Bitter Lesson of Agent Memory](https://arxiv.org/abs/2610.29823) — Peng (2026) · [Memory Tax: Dissecting the Net Value of Agent Memory](https://arxiv.org/abs/2610.34073)
 
 ---
 

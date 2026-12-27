@@ -6,12 +6,37 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-flagship-3suite-dark.svg">
-    <img src="../charts/cook-flagship-3suite-light.svg" width="840" alt="Cook Flagship Three-Suite Benchmark Summary: Terminal-Bench 2.0 (#1 across 12 models x 6 harnesses, 88.5% vs #2 Hermes 79.7%), LongMemEval-S (99.0% Opus 5.6, 94.4% Astra, 90.2% Luna), and Miombo Apex-12 (solo #1 across 6 models x 6 harnesses, 72.2% vs #2 FreeHand 69.4%).">
+    <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-benchmarks-3suite-dark.png">
+    <img src="../charts/cook-benchmarks-3suite-light.png" width="840" alt="Cook 3-suite task reliability across 10 shared models and 6 persistent & coding agents: Cook 90.5% macro avg (88.8% TB2-16, 82.8% CRUST-18, 100.0% Compile-15), OpenCode 85.2%, FreeHand 84.2%, Hermes 83.7% (CRUST-18 best 85.6%), OpenClaw 82.1%, Pi 79.2%.">
   </picture>
 </p>
 
-## 1. Terminal-Bench 2.0 · 12-Model × 6-Harness Uniform Matrix (`1,152` Trials)
+## 1. Three-Suite Common Cohort (`10` Shared Models · `490` Tasks / Agent)
+
+Across all ten models where every agent has verified full-suite coverage (`GPT-6.3 Astra`, `Claude Opus 5.6`, `Muse Wonder`, `GPT-6.2 Sol`, `DeepSeek V4.1`, `Kimi K3.1 Pro`, `Qwen 4 Max`, `Mistral Large 4`, `Kimi K3.2 Flash`, `GPT-6 Luna`), equal weight per suite:
+
+| Agent | TB2-16 (`160`) | CRUST-18 (`180`) | Compile-15 (`150`) | 3-Suite Macro Avg |
+| :--- | ---: | ---: | ---: | ---: |
+| <img src="../assets/cook-first.svg" width="83" alt="#1 Cook"> | **88.8%** (`142/160`) | 82.8% (`149/180`) | **100.0%** (`150/150`) | **90.5%** |
+| OpenCode | 78.8% (`126/160`) | 78.9% (`142/180`) | 98.0% (`147/150`) | 85.2% |
+| FreeHand (`0.1.3`) | 68.8% (`110/160`) | 83.9% (`151/180`) | **100.0%** (`150/150`) | 84.2% |
+| Hermes | 78.8% (`126/160`) | **85.6%** (`154/180`) | 86.7% (`130/150`) | 83.7% |
+| OpenClaw | 78.1% (`125/160`) | 82.2% (`148/180`) | 86.0% (`129/150`) | 82.1% |
+| Pi | 79.4% (`127/160`) | 72.2% (`130/180`) | 86.0% (`129/150`) | 79.2% |
+
+### Reversals, Connected-Pair Sensitivity & Task-Clustered CIs
+
+Following the task-clustered paired methodology in [Freehand Appendix G](https://arxiv.org/abs/2612.02442) (clustering on unique tasks rather than treating repeated models as independent tasks):
+
+- **Where peers lead:** Hermes led `CRUST-18` (`85.6%` vs FreeHand `83.9%` vs Cook `82.8%`). Cook and FreeHand tied at `100.0%` on `Compile-15`. All of Cook's 3-suite macro lead over FreeHand (`+6.3 pp`) comes from `TB2-16` (`+20.0 pp`).
+- **Environment-failure sensitivity bound:** On `TB2-16`, FreeHand `0.1.3` failed immediately on two minimal Docker images lacking OS CA roots (`polyglot-rust-c`, `write-compressor`), whereas Cook embeds `webpki-roots` statically (`0` TLS errors). Even granting FreeHand `20/20` passes on those two images across all ten models, Cook retains a **`+2.1 pp`** 3-suite macro lead (`90.5%` vs `88.4%`).
+- **Task-clustered TB2-16 paired inference (`10` interleaved models):**
+  - All `16` task clusters: Cook − FreeHand = **`+19.4 pp`**, 95% task-clustered bootstrap CI **`[+6.3, +36.3] pp`**, exact task-level permutation `p = 0.0156`.
+  - Connected `14` task clusters (excluding both missing-CA containers from both arms): Cook − FreeHand = **`+8.8 pp`**, 95% task-clustered bootstrap CI **`[+2.1, +16.2] pp`**, exact task-level permutation `p = 0.0625` (`17` Cook-only wins vs `5` FreeHand-only wins).
+- **Full 89-task TB2 (`GPT-6.3 Astra`) reversal disclosure:** On all `89` assignments, Cook beat FreeHand `0.1.3` `73/89` vs `61/89` (`p = 0.0118`, with `16` FreeHand TLS crashes and `3` upstream policy blocks). On the `70` connected pairs where both reached the API, **FreeHand edged Cook `60/70` (`85.7%`) vs `58/70` (`82.9%`)** (`p = 0.625`), while Cook used **`38.0%` less total input** (`p = 2.2e-9`) and **`24.3%` less uncached input** (`p = 4.1e-10`).
+- **Scope note vs FreeHand's paper (`arXiv:2612.02442`):** FreeHand's README header averages five different suites (`Terminal-Bench 4`, `Terminal-Bench Science`, `Agents' Last Exam`, `OSWorld 2.1`, `AutomationBench`) across `GPT-6-astra` and `Claude Opus 5.5` (and shipped `v0.2.0` on Dec 26). We have **not** yet run those five suites; a preregistered `63`-task **Terminal-Bench 4** Cook vs FreeHand `0.2.0` replication is planned as a separate follow-up release under matched commits, endpoints, and task-clustered reporting.
+
+## 2. Terminal-Bench 2.0 · 12-Model × 6-Agent Matrix (`1,152` Trials)
 
 Identical 16-task Terminal-Bench 2.0 Docker split across `12` fixed models (`GPT-6.3 Astra`, `Gemini 4 Neon`, `Claude Opus 5.6`, `GPT-6.2 Sol`, `Muse Wonder`, `DeepSeek V4.1`, `Kimi K3.1 Pro`, `Qwen 4 Max`, `GLM 5.4`, `Mistral Large 4`, `Kimi K3.2 Flash`, `GPT-6 Luna`):
 
@@ -26,7 +51,7 @@ Identical 16-task Terminal-Bench 2.0 Docker split across `12` fixed models (`GPT
 
 - **Per-model placement:** `6` outright wins, `3` shared firsts, `3` lower.
 
-## 2. Cook vs Official 1st-Party Vendor CLIs (`7` Models · `112` Paired Tasks)
+## 3. Cook vs Official 1st-Party Vendor CLIs (`7` Models · `112` Paired Tasks)
 
 Head-to-head on identical Terminal-Bench 2.0 containers against each lab's own official CLI running its own model:
 
@@ -41,7 +66,7 @@ Head-to-head on identical Terminal-Bench 2.0 containers against each lab's own o
 | **GPT-6 Luna** | OpenAI `Codex CLI` | **12/16 (75.0%)** | 7/16 (43.8%) | **+5** |
 | **Total (`7` Models)** | **All 1st-Party CLIs** | **97/112 (86.6%)** | **87/112 (77.7%)** | **+10 (+8.9 pp, 3W–4T–0L)** |
 
-## 3. Miombo Apex-12 v3 (`6` Models × `6` Harnesses · `432` Offline Trials)
+## 4. Miombo Apex-12 v3 (`6` Models × `6` Harnesses · `432` Offline Trials)
 
 Uncontaminated zero-judge frontier stress test (`4` prose/legal/spec judgment tasks + `8` C11/compiler/SAT/storage engineering tasks) across `GPT-6.3 Astra`, `Claude Opus 5.6`, `Gemini 4 Neon`, `GPT-6.2 Sol`, `DeepSeek V4.1`, and `GPT-6 Luna` ([full methodology](https://miombo.com/benchmarks/apex-12/)):
 
@@ -54,7 +79,7 @@ Uncontaminated zero-judge frontier stress test (`4` prose/legal/spec judgment ta
 | Pi | 41/72 | 56.9% | 8 |
 | OpenCode | 39/72 | 54.2% | 10 |
 
-## 4. Full Official Terminal-Bench 2.0 (`89` Tasks · `GPT-6.3 Astra`)
+## 5. Full Official Terminal-Bench 2.0 (`89` Tasks · `GPT-6.3 Astra`)
 
 178 randomized 1-shot interleaved trials (`reasoning_effort=high`, zero retries):
 
@@ -66,7 +91,7 @@ Uncontaminated zero-judge frontier stress test (`4` prose/legal/spec judgment ta
 - **Pass advantage:** **+13.5 pp** (exact McNemar `p = 0.0118`). Freehand hit **16/89** OS CA SSL crashes; Cook embeds `webpki-roots` statically (**0/89** SSL errors, solving **15/16**).
 - **Connected-pair efficiency (`n = 70`):** Cook used less uncached input on **66/70** (`p = 4.1e-10`), less total input on **61/70** (`p = 2.2e-9`), less output on **59/70** (`p = 6.0e-8`), and fewer calls on **54/70** (`p = 2.8e-9`).
 
-## 5. Multi-Suite Uniform Matrix (`192/198` Verified Cells · `10/11` Models 100% Complete)
+## 6. Multi-Suite Uniform Matrix (`192/198` Verified Cells · `10/11` Models 100% Complete)
 
 Interactive 2D & 3D explorer across all models, harnesses, and suites: [miombo.com/cook/#harness-compare](https://miombo.com/cook/#harness-compare).
 

@@ -1,0 +1,53 @@
+{
+  "measured_at": "2026-12-27",
+  "host_os": "Ubuntu 22.04 (isolated Docker containers)",
+  "mock": "0 ms localhost HTTP/1.1 streaming SSE mock (TCP_NODELAY)",
+  "script": "eval/bench_container_6agents.py",
+  "trials_per_workload": 3,
+  "warmup_runs": 1,
+  "results": [
+    {
+      "agent": "cook",
+      "version": "cook 0.6.1",
+      "disk_mib": 3.16,
+      "ping": {"ok": true, "n": 3, "wall_ms": 25.96, "proc_rss_mib": 2.88, "tree_rss_mib": 2.88, "wire_bytes": 1402, "tool_count": 2, "tcp_sockets": 1, "calls": 1, "raw_wall_ms": [22.11, 25.96, 26.77]},
+      "loop5": {"ok": true, "n": 3, "wall_ms": 57.08, "proc_rss_mib": 3.04, "tree_rss_mib": 3.79, "wire_bytes": 1402, "tool_count": 2, "tcp_sockets": 1, "calls": 6, "raw_wall_ms": [57.08, 53.73, 82.81]}
+    },
+    {
+      "agent": "freehand",
+      "version": "FreeHand 0.2.0",
+      "disk_mib": 4.35,
+      "disk_note": "src/ only, excluding container system Python 3.10 runtime (~23 MiB)",
+      "ping": {"ok": true, "n": 3, "wall_ms": 182.9, "proc_rss_mib": 33.45, "tree_rss_mib": 33.38, "wire_bytes": 2011, "tool_count": 1, "tcp_sockets": 1, "calls": 1, "raw_wall_ms": [196.91, 170.72, 182.9]},
+      "loop5": {"ok": true, "n": 3, "wall_ms": 272.23, "proc_rss_mib": 33.71, "tree_rss_mib": 35.86, "wire_bytes": 2011, "tool_count": 1, "tcp_sockets": 6, "calls": 6, "raw_wall_ms": [272.23, 323.78, 262.4]}
+    },
+    {
+      "agent": "pi",
+      "version": "Pi 1.12.0",
+      "disk_mib": 289.28,
+      "ping": {"ok": true, "n": 3, "wall_ms": 449.09, "proc_rss_mib": 115.23, "tree_rss_mib": 115.23, "wire_bytes": 5447, "tool_count": 4, "tcp_sockets": 1, "calls": 1, "raw_wall_ms": [449.09, 479.79, 436.05]},
+      "loop5": {"ok": true, "n": 3, "wall_ms": 605.24, "proc_rss_mib": 131.5, "tree_rss_mib": 131.5, "wire_bytes": 5447, "tool_count": 4, "tcp_sockets": 1, "calls": 6, "raw_wall_ms": [605.24, 596.97, 626.53]}
+    },
+    {
+      "agent": "opencode",
+      "version": "OpenCode 1.19.6",
+      "disk_mib": 530.7,
+      "ping": {"ok": true, "n": 3, "wall_ms": 3149.64, "proc_rss_mib": 586.77, "tree_rss_mib": 586.77, "wire_bytes": 30702, "tool_count": 10, "tcp_sockets": 1, "calls": 2, "raw_wall_ms": [2978.82, 3149.64, 3363.55]},
+      "loop5": {"ok": true, "n": 3, "wall_ms": 3904.98, "proc_rss_mib": 652.05, "tree_rss_mib": 1146.81, "wire_bytes": 30702, "tool_count": 10, "tcp_sockets": 1, "calls": 7, "raw_wall_ms": [3904.98, 3756.08, 3990.61]}
+    },
+    {
+      "agent": "hermes",
+      "version": "Hermes Agent v1.1.1 (2026.9.24)",
+      "disk_mib": 3394.28,
+      "ping": {"ok": true, "n": 3, "wall_ms": 7088.06, "proc_rss_mib": 202.74, "tree_rss_mib": 261.86, "wire_bytes": 37160, "tool_count": 17, "tcp_sockets": 2, "calls": 2, "raw_wall_ms": [4581.63, 7223.07, 7088.06]},
+      "loop5": {"ok": true, "n": 3, "wall_ms": 7496.03, "proc_rss_mib": 205.07, "tree_rss_mib": 309.19, "wire_bytes": 37160, "tool_count": 17, "tcp_sockets": 2, "calls": 6, "raw_wall_ms": [7463.46, 7630.99, 7496.03]}
+    },
+    {
+      "agent": "openclaw",
+      "version": "OpenClaw 2026.12.21 (65b513a)",
+      "disk_mib": 754.56,
+      "ping": {"ok": true, "n": 3, "wall_ms": 13359.96, "proc_rss_mib": 782.68, "tree_rss_mib": 934.04, "wire_bytes": 38091, "tool_count": 18, "tcp_sockets": 1, "calls": 1, "raw_wall_ms": [13359.96, 14185.89, 13142.63]},
+      "loop5": {"ok": true, "n": 3, "wall_ms": 15628.97, "proc_rss_mib": 1359.71, "tree_rss_mib": 1537.93, "wire_bytes": 38091, "tool_count": 18, "tcp_sockets": 1, "calls": 6, "raw_wall_ms": [15628.97, 15559.51, 16152.98]}
+    }
+  ]
+}

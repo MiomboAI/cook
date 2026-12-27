@@ -61,6 +61,9 @@ Keep communication concise; report results and any genuine remaining limitations
 class CookHarborAgent(BaseAgent):
     """Run Cook's native Rust direct-API engine (`cook turn`) inside a Harbor container."""
 
+    capabilities = BaseAgent.capabilities.model_copy(
+        update={"skills": True, "reasoning_effort": True, "base_url": True}
+    )
     _ROOT_CANDIDATES = ("/tmp/.cook", "$HOME/.cook", "/var/tmp/.cook")
 
     def __init__(
@@ -217,6 +220,8 @@ class CookHarborAgent(BaseAgent):
             )
 
         sys_prompt = CONTAINER_SYSTEM_PROMPT.format(workdir=self._workdir, user=self._user)
+        if getattr(self, "skills_dir", None):
+            sys_prompt += f"\nTask skills are available under `{self.skills_dir}` if relevant."
         extra_env = getattr(self, "_extra_env", None) or {}
         api_key = (
             extra_env.get("OPENAI_API_KEY")

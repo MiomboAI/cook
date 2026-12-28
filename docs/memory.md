@@ -4,7 +4,7 @@
 
 **TL;DR:** Cook separates two distinct memory problems without bolting a vector database or ingest daemon onto the core:
 1. **Verbatim recall (`$0` ingest LLM tokens):** Cook appends every turn verbatim to `events.jsonl` and searches it on demand with local SQLite FTS5 ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)). Under our completed 0-leak blinded 6-agent `deepseek-flash` sweep (cross-model `k3.2-flash` judge), Cook ranks **#1 outright on BEAM `10M` (`67.4%`, fastest at `22.0 s` median, `+15.2 pp` over FreeHand)**, **#1 outright on MemoryAgentBench Core (`91.4%`, `0` errors, `+4.4 pp` over FreeHand)**, and ties FreeHand statistically on blinded `500`-question `LongMemEval-S` (`93.0%` vs `94.0%`, McNemar `p = 0.405`) while spending **`26%` less** and reading **`33%` fewer input tokens**.
-2. **Continual learning / Dreaming (`FrontierMemory v1.2`):** An optional offline consolidation pass reads `800` prior execution trajectories (outcome-only feedback) into a portable plain-markdown memory folder (`MEMORY.md` + linked guides). Under our **clean matched-prompt 3-generation protocol** (zero domain checklists, byte-identical base prompt), dreaming lifted `deepseek-flash` strict task passes **`4.2×`** (`13.3% → 55.6%` mean across 3 independent generations) and transferred **`3.7×`** to `kimi-k3.1-pro` (`6.7% → 24.4%`).
+2. **Continual learning / Dreaming (`FrontierMemory v1.2`):** An optional offline consolidation pass reads `800` prior execution trajectories (outcome-only feedback) into a portable plain-markdown memory folder (`MEMORY.md` + linked guides). Under our **clean matched-prompt 3-generation protocol** (`clean-v2`: zero domain checklists, byte-identical base prompt, `0` exceptions across `45/45` trials), pure end-to-end `deepseek-flash` dreaming lifted strict task passes **`5.2×`** (`13.3% → 68.9%` mean across 3 independent generations: `10/15`, `10/15`, `11/15`, up `+13.3 pp` from `clean-v1`'s `55.6%`) and transferred **`3.7×`** to `kimi-k3.1-pro` (`6.7% → 24.4%`, `clean-v1`).
 
 Raw machine-readable dataset: [`docs/data/memory_blinded_deepseek_flash.json`](data/memory_blinded_deepseek_flash.json) · Reproduction guide: [`docs/running-benchmarks.md`](running-benchmarks.md).
 
@@ -28,10 +28,13 @@ Raw machine-readable dataset: [`docs/data/memory_blinded_deepseek_flash.json`](d
 
 **Protocol invariants:** Byte-identical base system prompt for control and treated runs, generic domain-agnostic consolidation instructions (zero task/domain checklists), and **3 independent memory generations** evaluated separately (`45` held-out trials per reader model):
 
-| Reader Model | No-Memory Control (`k=1`) | Gen 1 | Gen 2 | Gen 3 | 3-Gen Mean (`45` Trials) | Lift vs Control |
+| Reader Model (Protocol) | No-Memory Control (`k=1`) | Gen 1 | Gen 2 | Gen 3 | 3-Gen Mean (`45` Trials) | Lift vs Control |
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| **`deepseek/deepseek-flash`** | `2/15` (`13.3%`) | `9/15` (`60.0%`) | `8/15` (`53.3%`) | `8/15` (`53.3%`) | **`25/45` (`55.6%`)** | **`4.2×` (`+42.3 pp`)** |
-| **`kimi-k3.1-pro` (low)** | `1/15` (`6.7%`) | `3/15` (`20.0%`) | `3/15` (`20.0%`) | `5/15` (`33.3%`) | **`11/45` (`24.4%`)** | **`3.7×` (`+17.7 pp`)** |
+| **`deepseek/deepseek-flash` (`clean-v2`)** | `2/15` (`13.3%`) | `10/15` (`66.7%`) | `10/15` (`66.7%`) | `11/15` (`73.3%`) | **`31/45` (`68.9%`)** | **`5.2×` (`+55.6 pp`)** |
+| `deepseek/deepseek-flash` (`clean-v1` prior) | `2/15` (`13.3%`) | `9/15` (`60.0%`) | `8/15` (`53.3%`) | `8/15` (`53.3%`) | `25/45` (`55.6%`) | `4.2×` (`+42.3 pp`) |
+| **`kimi-k3.1-pro` (low, `clean-v1`)** | `1/15` (`6.7%`) | `3/15` (`20.0%`) | `3/15` (`20.0%`) | `5/15` (`33.3%`) | **`11/45` (`24.4%`)** | **`3.7×` (`+17.7 pp`)** |
+
+- **Consistency & cleanliness (`clean-v2`, pure `deepseek-flash`):** All `45/45` trials completed with `0` runtime/infra exceptions (`10–12` markdown files, `134–175 KiB` per dreamed folder); `9/15` held-out tasks passed **`3/3`** across all three independent memory generations and `12/15` (`80.0%`) passed in at least one generation. Compared to `clean-v1`, `clean-v2` replaced lossy single-pass compression with domain-agnostic unsupervised clustering + parallel PASS-vs-FAIL contrastive cluster mining into modular per-family guides (`+13.3 pp` with zero domain checklists).
 
 ---
 

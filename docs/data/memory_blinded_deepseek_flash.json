@@ -377,39 +377,64 @@
     }
   },
   "frontiermemory_v1_2_clean_3gen_dreaming": {
-    "protocol": "Byte-identical base prompt control, zero domain-specific consolidation checklists, 3 independent memory generations from 800 trajectories",
+    "protocol": "Byte-identical base prompt control, zero domain-specific consolidation checklists (clean-v2 domain-agnostic map-reduce), 3 independent memory generations from 800 trajectories (45/45 valid trials, 0 exceptions)",
     "deepseek_flash": {
+      "version": "clean-v2",
       "no_memory_control": {
         "passed": 2,
         "total": 15,
-        "pct": 13.3
+        "pct": 13.3,
+        "exceptions": 0
       },
       "generations": [
         {
           "gen": 1,
-          "passed": 9,
+          "passed": 10,
           "total": 15,
-          "pct": 60.0
+          "pct": 66.7,
+          "exceptions": 0,
+          "memory_files": 12,
+          "memory_kib": 175.4
         },
         {
           "gen": 2,
-          "passed": 8,
+          "passed": 10,
           "total": 15,
-          "pct": 53.3
+          "pct": 66.7,
+          "exceptions": 0,
+          "memory_files": 10,
+          "memory_kib": 133.8
         },
         {
           "gen": 3,
-          "passed": 8,
+          "passed": 11,
           "total": 15,
-          "pct": 53.3
+          "pct": 73.3,
+          "exceptions": 0,
+          "memory_files": 10,
+          "memory_kib": 135.8
         }
       ],
-      "mean_passed": 25,
+      "mean_passed": 31,
       "mean_total": 45,
-      "mean_pct": 55.6,
-      "lift_multiple": 4.2
+      "mean_pct": 68.9,
+      "lift_multiple": 5.2,
+      "pass_at_3_tasks": 12,
+      "consistent_3_of_3_tasks": 9,
+      "clean_v1_prior": {
+        "generations": [
+          {"gen": 1, "passed": 9, "total": 15, "pct": 60.0},
+          {"gen": 2, "passed": 8, "total": 15, "pct": 53.3},
+          {"gen": 3, "passed": 8, "total": 15, "pct": 53.3}
+        ],
+        "mean_passed": 25,
+        "mean_total": 45,
+        "mean_pct": 55.6,
+        "lift_multiple": 4.2
+      }
     },
     "kimi_k3_1_pro_low": {
+      "version": "clean-v1",
       "no_memory_control": {
         "passed": 1,
         "total": 15,

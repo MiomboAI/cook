@@ -140,8 +140,9 @@
     },
     "frontiermemory_v1_2_clean_3gen": {
       "deepseek_flash_nomem_pct": 13.3,
-      "deepseek_flash_dream_3gen_mean_pct": 55.6,
-      "deepseek_flash_lift": 4.2,
+      "deepseek_flash_dream_3gen_mean_pct": 68.9,
+      "deepseek_flash_lift": 5.2,
+      "deepseek_flash_clean_v1_prior_pct": 55.6,
       "kimi_k3_1_pro_nomem_pct": 6.7,
       "kimi_k3_1_pro_dream_3gen_mean_pct": 24.4,
       "kimi_k3_1_pro_lift": 3.7

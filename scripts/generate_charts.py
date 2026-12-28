@@ -147,13 +147,13 @@ PLATES = [
                 ],
             },
             {
-                "title": "Dreaming 4.2×",
+                "title": "Dreaming 5.2×",
                 "sub": "FrontierMemory v1.2, strict pass % (3-gen avg)",
                 "y_min": 0.0,
-                "y_max": 68.0,
+                "y_max": 80.0,
                 "axis_label": "0%",
                 "bars": [
-                    {"name": "Cook Dream", "sub": "DeepSeek Flash", "val": 55.6, "disp": "55.6%", "cook": True},
+                    {"name": "Cook Dream", "sub": "DeepSeek Flash", "val": 68.9, "disp": "68.9%", "cook": True},
                     {"name": "No Memory", "sub": "DeepSeek Flash", "val": 13.3, "disp": "13.3%"},
                     {"name": "Cook Dream", "sub": "Kimi K3.1", "val": 24.4, "disp": "24.4%", "cook": True},
                     {"name": "No Memory", "sub": "Kimi K3.1", "val": 6.7, "disp": "6.7%"},
@@ -163,7 +163,7 @@ PLATES = [
         "footer": [
             ("BEAM 10M Tokens", "Cook #1 at 67.4% (+15.2 pp vs FreeHand) &amp; fastest (22.0s)"),
             ("MemoryAgentBench 361", "6/6 blinded · Cook #1 at 91.4% (+4.4 pp vs FreeHand)"),
-            ("FrontierMemory v1.2", "800 trajectories → markdown dream · 4.2× control"),
+            ("FrontierMemory v1.2", "800 trajectories → markdown dream · 5.2× control"),
             ("LongMemEval-S 500", "Blinded 0-leak · 93.0% at $1.04 (−26% vs FreeHand)"),
         ],
     },

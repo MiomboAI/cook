@@ -1,590 +1,544 @@
 #!/usr/bin/env python3
-"""Generate Cook's three Miombo editorial benchmark plates (Light + Dark SVG & 2x PNG).
+"""Generate clean, high-readability, Miombo-branded Cook benchmark plates (3200x1800, 16:9).
 
-Order matches README and miombo.com/cook/ (zero interleaved text between the three plates):
-  01 · cook-work-{light,dark}.{svg,png}     — FreeHand README five work suites
-  02 · cook-memory-{light,dark}.{svg,png}   — FrontierMemory v1.2 dreaming + 4 verbatim recall suites
-  03 · cook-runtime-{light,dark}.{svg,png}  — 6-agent nonce-verified container runtime overhead (log10 dot + IQR)
+Follows FreeHand's ultra-clean 3-panel bar-chart density while honoring Miombo's
+Brand Bible (Daylight Rag Paper #FAF8F4, Nocturnal Canopy #0E1C1D, Cook Green
+#007549 / #2FD192 highlight, quiet mineral peer bars, readable Hanken Grotesk
++ Newsreader typography, explicit axis baselines, zero fine-print clutter).
 
-Design system: Miombo Brand Identity Bible v2.3 ("The Open Measure"):
-- Open Rag Paper (#FAF8F4) & Nocturnal Canopy (#0E1C1D) canvases — zero drop shadows, zero gradients.
-- Typography: Miombo Veld titles (one italic Copper hinge word), Hanken Grotesk labels, IBM Plex Mono tabular figures.
-- Locked canonical agent order: Cook, FreeHand, Pi, Hermes, OpenCode, OpenClaw (never re-sorted to hide losses).
-- Canvas: 1600 x 940 logical px rendered at 2x DPI (3200 x 1880) via headless Chromium.
+Outputs both Light and Dark PNGs (3200x1800) to:
+  - /root/projects/agent/charts/cook-{work,memory,runtime}-{light,dark}.png
+  - /root/projects/miombo/website/charts/cook-{work,memory,runtime}-{light,dark}.png
 """
-
 from __future__ import annotations
 
-import base64
-import html
-import json
-import math
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-FONTS_DIR = Path("/root/projects/miombo/website/assets/fonts")
-EMBLEM_LIGHT = Path("/root/projects/miombo/website/brand/emblems/cook.svg")
-EMBLEM_DARK = Path("/root/projects/miombo/website/brand/emblems/cook-dark.svg")
-CHROME_BIN = "/root/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
-
-CANONICAL_ORDER = ["cook", "freehand", "pi", "hermes", "opencode", "openclaw"]
-
-W = 1600
-H = 940
+CHROME = "/root/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
+OUT_DIRS = [
+    Path("/root/projects/agent/charts"),
+    Path("/root/projects/miombo/website/charts"),
+]
 
 THEMES = {
     "light": {
         "bg": "#FAF8F4",
-        "surface": "#F3F0E8",
         "ink": "#193536",
-        "body": "#364B4B",
-        "muted": "#586A69",
-        "edge": "#DCDDD6",
-        "grid": "#E6E5DD",
-        "track": "#ECEAE2",
-        "peer_bar": "#99A8A5",
-        "peer_dot": "#637573",
-        "iqr_peer": "#BAC6C3",
-        "cook_bar": "#193536",
-        "win": "#08634E",
-        "win_wash": "#E3F0E9",
-        "iqr_win": "#74B8A5",
-        "accent": "#963E24",
-        "warn": "#92400E",
-        "warn_wash": "#FBF1E3",
-        "pill_neutral": "#EFECE4",
+        "body": "#3C5151",
+        "muted": "#596A69",
+        "rule": "#DCDDD6",
+        "peer": "#DFDDD4",
+        "peer_val": "#4A5C5B",
+        "cook_top": "#008755",
+        "cook_bot": "#00643E",
+        "cook_val": "#006B43",
+        "gold_a": "#CFBA96",
+        "gold_b": "#8F805E",
+        "baseline_ink": "#6F7F7D",
     },
     "dark": {
         "bg": "#0E1C1D",
-        "surface": "#15292A",
         "ink": "#FAF8F4",
-        "body": "#C5D3D1",
-        "muted": "#8FA6A3",
-        "edge": "#2B4041",
-        "grid": "#203435",
-        "track": "#192F30",
-        "peer_bar": "#4D6869",
-        "peer_dot": "#95ABA8",
-        "iqr_peer": "#3B5556",
-        "cook_bar": "#C6D4D2",
-        "win": "#88DEBC",
-        "win_wash": "#153832",
-        "iqr_win": "#39886F",
-        "accent": "#F0A380",
-        "warn": "#F6C177",
-        "warn_wash": "#2D2518",
-        "pill_neutral": "#1A3031",
+        "body": "#BFCDCB",
+        "muted": "#9BB0AD",
+        "rule": "#2C4243",
+        "peer": "#213839",
+        "peer_val": "#B8CAC7",
+        "cook_top": "#3CE3A4",
+        "cook_bot": "#1AB37A",
+        "cook_val": "#52EAB1",
+        "gold_a": "#E6D1AD",
+        "gold_b": "#A6936D",
+        "baseline_ink": "#8CA3A0",
     },
 }
 
+PLATES = [
+    {
+        "slug": "cook-work",
+        "top_right": "<strong>Six persistent agents</strong> across 11–12 fixed models &amp; official vendor CLIs.",
+        "panels": [
+            {
+                "title": "Best overall",
+                "sub": "3-suite macro, % solved (11 models)",
+                "y_min": 50.0,
+                "y_max": 98.0,
+                "axis_label": "50%",
+                "bars": [
+                    {"name": "Cook", "val": 90.2, "disp": "90.2%", "cook": True},
+                    {"name": "FreeHand", "val": 84.2, "disp": "84.2%"},
+                    {"name": "Hermes", "val": 83.8, "disp": "83.8%"},
+                    {"name": "OpenCode", "val": 83.7, "disp": "83.7%"},
+                    {"name": "OpenClaw", "val": 80.7, "disp": "80.7%"},
+                    {"name": "Pi", "val": 77.0, "disp": "77.0%"},
+                ],
+            },
+            {
+                "title": "Terminal-Bench 2.0",
+                "sub": "12-model average, % solved (1,152 runs)",
+                "y_min": 50.0,
+                "y_max": 98.0,
+                "axis_label": "50%",
+                "bars": [
+                    {"name": "Cook", "val": 88.5, "disp": "88.5%", "cook": True},
+                    {"name": "Hermes", "val": 79.7, "disp": "79.7%"},
+                    {"name": "OpenClaw", "val": 78.6, "disp": "78.6%"},
+                    {"name": "Pi", "val": 78.1, "disp": "78.1%"},
+                    {"name": "OpenCode", "val": 77.1, "disp": "77.1%"},
+                    {"name": "FreeHand", "val": 68.8, "disp": "68.8%"},
+                ],
+            },
+            {
+                "title": "vs Official CLIs",
+                "sub": "7 paired models &amp; full 89-task TB2",
+                "y_min": 50.0,
+                "y_max": 98.0,
+                "axis_label": "50%",
+                "bars": [
+                    {"name": "Cook", "sub": "7 models", "val": 86.6, "disp": "86.6%", "cook": True},
+                    {"name": "1st-Party", "sub": "Vendor CLIs", "val": 77.7, "disp": "77.7%"},
+                    {"name": "Cook", "sub": "Full TB2-89", "val": 82.0, "disp": "82.0%", "cook": True},
+                    {"name": "FreeHand", "sub": "Full TB2-89", "val": 68.5, "disp": "68.5%"},
+                ],
+            },
+        ],
+        "footer": [
+            ("Terminal-Bench 2.0", "12 models × 6 agents · Cook #1 at 88.5% (+8.8 pp)"),
+            ("CRUST-18 & Compile-15", "11 models × 6 agents · 198/198 cells verified"),
+            ("Official 1st-Party CLIs", "Claude Code, Codex, Kimi & Antigravity · 3W–4T–0L"),
+            ("FreeHand 5-Suite Sweep", "DeepSeek Flash live across TB4, TB-Sci, ALE, OSWorld"),
+        ],
+    },
+    {
+        "slug": "cook-memory",
+        "top_right": "<strong>Blinded memory &amp; dreaming</strong> on DeepSeek Flash · $0 ingest LLM tokens.",
+        "panels": [
+            {
+                "title": "BEAM 10M score",
+                "sub": "10M-token archive, rubric % (higher wins)",
+                "y_min": 35.0,
+                "y_max": 76.0,
+                "axis_label": "35%",
+                "bars": [
+                    {"name": "Cook", "val": 67.4, "disp": "67.4%", "cook": True},
+                    {"name": "Pi", "val": 67.1, "disp": "67.1%"},
+                    {"name": "Hermes", "val": 64.8, "disp": "64.8%"},
+                    {"name": "OpenClaw", "val": 60.5, "disp": "60.5%"},
+                    {"name": "OpenCode", "val": 59.1, "disp": "59.1%"},
+                    {"name": "FreeHand", "val": 52.2, "disp": "52.2%"},
+                ],
+            },
+            {
+                "title": "Fastest at 10M",
+                "sub": "BEAM 10M median latency, seconds (lower wins)",
+                "y_min": 0.0,
+                "y_max": 148.0,
+                "axis_label": "0s",
+                "bars": [
+                    {"name": "Cook", "val": 22.1, "disp": "22.1s", "cook": True},
+                    {"name": "Pi", "val": 25.3, "disp": "25.3s"},
+                    {"name": "FreeHand", "val": 36.9, "disp": "36.9s"},
+                    {"name": "OpenClaw", "val": 60.5, "disp": "60.5s"},
+                    {"name": "Hermes", "val": 68.9, "disp": "68.9s"},
+                    {"name": "OpenCode", "val": 127.9, "disp": "128s"},
+                ],
+            },
+            {
+                "title": "Dreaming 4.2×",
+                "sub": "FrontierMemory v1.2, strict pass % (3-gen avg)",
+                "y_min": 0.0,
+                "y_max": 68.0,
+                "axis_label": "0%",
+                "bars": [
+                    {"name": "Cook Dream", "sub": "DeepSeek Flash", "val": 55.6, "disp": "55.6%", "cook": True},
+                    {"name": "No Memory", "sub": "DeepSeek Flash", "val": 13.3, "disp": "13.3%"},
+                    {"name": "Cook Dream", "sub": "Kimi K3.1", "val": 24.4, "disp": "24.4%", "cook": True},
+                    {"name": "No Memory", "sub": "Kimi K3.1", "val": 6.7, "disp": "6.7%"},
+                ],
+            },
+        ],
+        "footer": [
+            ("BEAM 10M Tokens", "Cook #1 at 67.4% (+15.2 pp vs FreeHand) & fastest"),
+            ("FrontierMemory v1.2", "800 trajectories → markdown dream · 4.2× control"),
+            ("LongMemEval-S 500", "Blinded 0-leak · 93.0% at $1.04 (−26% vs FreeHand)"),
+            ("MemoryAgentBench", "361 Qs · Cook leads at 91.4% vs FreeHand 87.0%"),
+        ],
+    },
+    {
+        "slug": "cook-runtime",
+        "top_right": "<strong>Direct CLI container overhead</strong> · 10 nonce-verified trials · Lower is better.",
+        "panels": [
+            {
+                "title": "Lowest memory",
+                "sub": "Peak process-tree RAM, MiB (lower wins)",
+                "y_min": 0.0,
+                "y_max": 1760.0,
+                "axis_label": "0",
+                "min_bar_pct": 1.3,
+                "bars": [
+                    {"name": "Cook", "val": 3.83, "disp": "3.8", "cook": True, "pct_override": 1.3},
+                    {"name": "FreeHand", "val": 36.7, "disp": "36.7", "pct_override": 2.9},
+                    {"name": "Pi", "val": 131.0, "disp": "131"},
+                    {"name": "Hermes", "val": 316.0, "disp": "316"},
+                    {"name": "OpenCode", "val": 657.0, "disp": "657"},
+                    {"name": "OpenClaw", "val": 1526.0, "disp": "1,526"},
+                ],
+            },
+            {
+                "title": "Fastest 5-step loop",
+                "sub": "5 verified shell steps, seconds (lower wins)",
+                "y_min": 0.0,
+                "y_max": 19.0,
+                "axis_label": "0s",
+                "min_bar_pct": 1.3,
+                "bars": [
+                    {"name": "Cook", "val": 0.06, "disp": "0.06s", "cook": True, "pct_override": 1.3},
+                    {"name": "FreeHand", "val": 0.346, "disp": "0.35s", "pct_override": 2.8},
+                    {"name": "Pi", "val": 0.705, "disp": "0.71s", "pct_override": 4.4},
+                    {"name": "OpenCode", "val": 4.36, "disp": "4.36s"},
+                    {"name": "Hermes", "val": 8.17, "disp": "8.17s"},
+                    {"name": "OpenClaw", "val": 16.52, "disp": "16.5s"},
+                ],
+            },
+            {
+                "title": "Fastest cold start",
+                "sub": "1-turn ping latency, seconds (lower wins)",
+                "y_min": 0.0,
+                "y_max": 18.6,
+                "axis_label": "0s",
+                "min_bar_pct": 1.3,
+                "bars": [
+                    {"name": "Cook", "val": 0.024, "disp": "0.02s", "cook": True, "pct_override": 1.3},
+                    {"name": "FreeHand", "val": 0.196, "disp": "0.20s", "pct_override": 2.7},
+                    {"name": "Pi", "val": 0.516, "disp": "0.52s", "pct_override": 4.1},
+                    {"name": "OpenCode", "val": 3.20, "disp": "3.20s"},
+                    {"name": "Hermes", "val": 7.03, "disp": "7.03s"},
+                    {"name": "OpenClaw", "val": 16.19, "disp": "16.2s"},
+                ],
+            },
+        ],
+        "footer": [
+            ("3.16 MiB Rust Binary", "Static musl · zero Node/Python runtime in core"),
+            ("3.83 MiB Tree RAM", "9.6× lighter than FreeHand · 398× vs OpenClaw"),
+            ("60 ms 5-Step Loop", "5.8× faster than FreeHand · 275× vs OpenClaw"),
+            ("Ubuntu 22.04 Container", "0 ms local SSE mock · 10/10 nonce-verified trials"),
+        ],
+    },
+]
 
-def _esc(s: Any) -> str:
-    return html.escape(str(s), quote=True)
 
-
-def _font_css() -> str:
-    reg = FONTS_DIR / "miombo-veld-regular.woff"
-    ita = FONTS_DIR / "miombo-veld-italic.woff"
-    parts = [
-        "@import url('https://fonts.googleapis.com/css2?family=Hanken+Grotesk:ital,wght@0,400..600;1,400..600&family=IBM+Plex+Mono:wght@400;500&display=swap');"
-    ]
-    if reg.is_file():
-        b64 = base64.b64encode(reg.read_bytes()).decode("ascii")
-        parts.append(
-            f"@font-face {{ font-family: 'Miombo Veld'; src: url('data:font/woff;base64,{b64}') format('woff'); font-style: normal; font-weight: 400; }}"
-        )
-    if ita.is_file():
-        b64 = base64.b64encode(ita.read_bytes()).decode("ascii")
-        parts.append(
-            f"@font-face {{ font-family: 'Miombo Veld'; src: url('data:font/woff;base64,{b64}') format('woff'); font-style: italic; font-weight: 400; }}"
-        )
-    return "\n".join(parts)
-
-
-def _emblem_inner(theme: str) -> str:
-    src = EMBLEM_DARK if theme == "dark" else EMBLEM_LIGHT
-    raw = src.read_text(encoding="utf-8")
-    start = raw.find(">") + 1
-    end = raw.rfind("</svg>")
-    return raw[start:end].replace("cook-gold", f"cook-gold-{theme}")
-
-
-def _header_svg(
-    t: dict[str, str],
-    theme: str,
-    kicker: str,
-    title_pre: str,
-    title_hinge: str,
-    title_post: str,
-    subtitle: str,
-) -> str:
-    emblem = _emblem_inner(theme)
-    return f"""
-  <!-- Top Institutional Header -->
-  <g transform="translate(64, 44)">
-    <g transform="translate(0, 0) scale(0.36)">
-      {emblem}
-    </g>
-    <text x="52" y="29" font-family="'Miombo Veld', Georgia, serif" font-size="28" fill="{t['ink']}" letter-spacing="-0.01em">Cook</text>
-    <line x1="128" y1="7" x2="128" y2="33" stroke="{t['edge']}" stroke-width="1.5"/>
-    <text x="144" y="25" font-family="'IBM Plex Mono', monospace" font-size="14" font-weight="500" fill="{t['accent']}" letter-spacing="0.08em">{_esc(kicker)}</text>
-    <text x="1472" y="25" text-anchor="end" font-family="'IBM Plex Mono', monospace" font-size="13.5" fill="{t['muted']}">{_esc(subtitle)}</text>
-    <line x1="0" y1="52" x2="1472" y2="52" stroke="{t['edge']}" stroke-width="1"/>
+def cook_emblem_svg(gold_a: str, gold_b: str) -> str:
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" width="68" height="68" fill="none">
+  <defs>
+    <linearGradient id="cg" gradientUnits="userSpaceOnUse" x1="15" y1="13" x2="97" y2="99">
+      <stop offset="0%" stop-color="{gold_a}"/>
+      <stop offset="100%" stop-color="{gold_b}"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#cg)" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M35.27 103.5 V82.9"/>
+    <path d="M76.73 103.5 V82.9"/>
+    <path d="M35.27 93.4 Q56 97.7 76.73 93.4"/>
+    <path d="M76.73 83.05 Q56 87.35 35.27 83.05"/>
+    <path d="M35.27 83.05 V68.4 C24.2 64 17 58 17 46.8 C17 35.6 26 27.5 37.7 28"/>
+    <path d="M76.73 83.05 V68.4 C87.8 64 95 58 95 46.8 C95 35.6 86 27.5 74.3 28"/>
+    <path d="M36.1 37.9 C34.6 24 43.3 15.3 56 15.3 C68.7 15.3 77.4 24 75.9 37.9"/>
+    <path d="M56 85.1 V29.1"/>
+    <path d="M45.64 84.65 V40.5"/>
+    <path d="M66.36 84.65 V40.5"/>
+    <path d="M45.64 61 L30.4 52.2"/>
+    <path d="M66.36 61 L81.6 52.2"/>
+    <path d="M35.26 103.5 A51.92 51.92 0 0 1 56 3.98"/>
+    <path d="M76.74 103.5 A51.92 51.92 0 0 0 56 3.98"/>
   </g>
-  <!-- Display Title -->
-  <text x="64" y="156" font-family="'Miombo Veld', Georgia, serif" font-size="46" fill="{t['ink']}" letter-spacing="-0.015em">
-    {_esc(title_pre)}<tspan font-style="italic" fill="{t['accent']}">{_esc(title_hinge)}</tspan>{_esc(title_post)}
-  </text>
-"""
+</svg>"""
 
 
-def _footer_svg(t: dict[str, str], caption: str, footnote_lines: list[str], source_right: str) -> str:
-    lines_svg = []
-    y = 852
-    for ln in footnote_lines[:2]:
-        lines_svg.append(
-            f'<text x="64" y="{y}" font-family="\'IBM Plex Mono\', monospace" font-size="13" fill="{t["muted"]}">{_esc(ln)}</text>'
-        )
-        y += 23
-    return f"""
-  <!-- Editorial Caption & Conditions Footer -->
-  <line x1="64" y1="784" x2="1536" y2="784" stroke="{t['edge']}" stroke-width="1"/>
-  <text x="64" y="820" font-family="'Hanken Grotesk', sans-serif" font-size="19" font-weight="500" fill="{t['ink']}">{_esc(caption)}</text>
-  {"".join(lines_svg)}
-  <text x="1536" y="875" text-anchor="end" font-family="'IBM Plex Mono', monospace" font-size="13" fill="{t['muted']}">{_esc(source_right)}</text>
-"""
+def render_html(plate: dict, theme_name: str) -> str:
+    th = THEMES[theme_name]
+    panels_html = []
+    for pan in plate["panels"]:
+        y_min = pan["y_min"]
+        y_max = pan["y_max"]
+        min_bar_pct = pan.get("min_bar_pct", 6.0)
+        bars_html = []
+        n_bars = len(pan["bars"])
+        for b in pan["bars"]:
+            pct = b.get("pct_override")
+            if pct is None:
+                pct = ((b["val"] - y_min) / (y_max - y_min)) * 100.0
+                pct = max(min_bar_pct, min(92.0, pct))
+            cls = "bar-col is-cook" if b.get("cook") else "bar-col"
+            sub_lbl = f'<span class="bar-sub">{b["sub"]}</span>' if b.get("sub") else ""
+            bars_html.append(f"""
+            <div class="{cls}">
+              <div class="bar-plot">
+                <span class="bar-val">{b["disp"]}</span>
+                <div class="bar-rect" style="height:{pct:.2f}%"></div>
+              </div>
+              <div class="bar-label">
+                <span class="bar-name">{b["name"]}</span>
+                {sub_lbl}
+              </div>
+            </div>""")
+        axis_html = f'<span class="axis-floor">{pan["axis_label"]}</span>' if pan.get("axis_label") else ""
+        panels_html.append(f"""
+        <section class="panel">
+          <h2 class="panel-title">{pan["title"]}</h2>
+          <p class="panel-sub">{pan["sub"]}</p>
+          <div class="chart-stage cols-{n_bars}">
+            {axis_html}
+            {"".join(bars_html)}
+          </div>
+        </section>""")
 
+    foot_html = []
+    for ftitle, fsub in plate["footer"]:
+        foot_html.append(f"""
+        <div class="foot-item">
+          <div class="foot-title">{ftitle}</div>
+          <div class="foot-sub">{fsub}</div>
+        </div>""")
 
-def build_plate1_work(data: dict[str, Any], theme: str) -> str:
-    """Plate 1: FreeHand README five work suites (status plan or verified 6-agent scores)."""
-    t = THEMES[theme]
-    blk = data["work"]
-    suites = blk["suites"]
-    has_any_scores = any(isinstance(s.get("scores"), dict) and len(s["scores"]) > 0 for s in suites)
-
-    title_pre, title_hinge, title_post = (
-        ("Work scores across ", "five", " benchmarks.")
-        if has_any_scores
-        else ("Five ", "work", " benchmarks.")
-    )
-
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">',
-        f"<style>{_font_css()}</style>",
-        f'<rect width="{W}" height="{H}" fill="{t["bg"]}"/>',
-        _header_svg(
-            t,
-            theme,
-            "01 · FREEHAND README WORK SUITES",
-            title_pre,
-            title_hinge,
-            title_post,
-            blk["subtitle"],
-        ),
-    ]
-
-    if not has_any_scores:
-        # Clean 5-row public comparison plan — honest scope counts, never empty bars.
-        y_head = 224
-        y_top = 264
-        row_h = 96
-
-        parts.append(f'<text x="64" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17" font-weight="600" fill="{t["ink"]}">Benchmark suite</text>')
-        parts.append(f'<text x="480" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17" font-weight="600" fill="{t["ink"]}">Public scope</text>')
-        parts.append(f'<text x="724" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17" font-weight="600" fill="{t["ink"]}">Historical FreeHand</text>')
-        parts.append(f'<text x="984" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17" font-weight="600" fill="{t["ink"]}">Primary metric</text>')
-        parts.append(f'<text x="1160" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17" font-weight="600" fill="{t["ink"]}">6-agent verification</text>')
-        parts.append(f'<line x1="64" y1="{y_head + 18}" x2="1536" y2="{y_head + 18}" stroke="{t["edge"]}" stroke-width="1.2"/>')
-
-        for idx, s in enumerate(suites):
-            ry = y_top + idx * row_h
-            if idx > 0:
-                parts.append(f'<line x1="64" y1="{ry}" x2="1536" y2="{ry}" stroke="{t["grid"]}" stroke-width="1"/>')
-            parts.append(f'<text x="64" y="{ry + 40}" font-family="\'Hanken Grotesk\', sans-serif" font-size="21" font-weight="600" fill="{t["ink"]}">{_esc(s["name"])}</text>')
-            parts.append(f'<text x="64" y="{ry + 65}" font-family="\'IBM Plex Mono\', monospace" font-size="13.5" fill="{t["muted"]}">{_esc(s["domain"])}</text>')
-
-            parts.append(f'<text x="480" y="{ry + 40}" font-family="\'IBM Plex Mono\', monospace" font-size="19" font-weight="500" fill="{t["ink"]}">{_esc(s["public_scope"])}</text>')
-            parts.append(f'<text x="480" y="{ry + 65}" font-family="\'IBM Plex Mono\', monospace" font-size="13" fill="{t["muted"]}">{_esc(s["public_note"])}</text>')
-
-            parts.append(f'<text x="724" y="{ry + 40}" font-family="\'IBM Plex Mono\', monospace" font-size="18" fill="{t["body"]}">{_esc(s["historical_scope"])}</text>')
-            parts.append(f'<text x="724" y="{ry + 65}" font-family="\'IBM Plex Mono\', monospace" font-size="13" fill="{t["muted"]}">arXiv:2612.02442v2</text>')
-
-            parts.append(f'<text x="984" y="{ry + 44}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17" fill="{t["body"]}">{_esc(s["metric"])}</text>')
-
-            st_kind = s.get("status_kind", "queued")
-            if st_kind == "running":
-                pill_bg, pill_fg, edge_col = t["win_wash"], t["win"], t["win"]
-            elif st_kind == "blocked":
-                pill_bg, pill_fg, edge_col = t["warn_wash"], t["warn"], t["warn"]
-            else:
-                pill_bg, pill_fg, edge_col = t["pill_neutral"], t["body"], t["edge"]
-            parts.append(f'<rect x="1160" y="{ry + 20}" width="376" height="52" fill="{pill_bg}"/>')
-            parts.append(f'<rect x="1160" y="{ry + 20}" width="3.5" height="52" fill="{edge_col}"/>')
-            parts.append(f'<text x="1176" y="{ry + 43}" font-family="\'IBM Plex Mono\', monospace" font-size="14" font-weight="500" fill="{pill_fg}">{_esc(s["status_label"])}</text>')
-            parts.append(f'<text x="1176" y="{ry + 62}" font-family="\'IBM Plex Mono\', monospace" font-size="12.5" fill="{t["muted"]}">{_esc(s["status_detail"])}</text>')
-    else:
-        # 6-column locked-order score grid with 0-100 scale dot tracks (squares for Cook, circles for peers)
-        peer_labels = [
-            ("cook", "Cook", blk.get("versions", {}).get("cook", "v0.6.1")),
-            ("freehand", "FreeHand", blk.get("versions", {}).get("freehand", "0.2.0")),
-            ("pi", "Pi", blk.get("versions", {}).get("pi", "1.12.0")),
-            ("hermes", "Hermes", blk.get("versions", {}).get("hermes", "v1.1.1")),
-            ("opencode", "OpenCode", blk.get("versions", {}).get("opencode", "1.19.6")),
-            ("openclaw", "OpenClaw", blk.get("versions", {}).get("openclaw", "2026.12")),
-        ]
-        y_head = 222
-        y_top = 266
-        row_h = 96
-        col_x0 = 436
-        col_w = 183
-
-        parts.append(f'<text x="64" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17" font-weight="600" fill="{t["ink"]}">Benchmark suite</text>')
-        parts.append(f'<text x="64" y="{y_head + 21}" font-family="\'IBM Plex Mono\', monospace" font-size="12.5" fill="{t["muted"]}">0–100% scale · higher wins</text>')
-        for ci, (aid, aname, aver) in enumerate(peer_labels):
-            cx = col_x0 + ci * col_w
-            is_c = aid == "cook"
-            parts.append(f'<text x="{cx + 8}" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17.5" font-weight="{"600" if is_c else "500"}" fill="{t["win"] if is_c else t["ink"]}">{_esc(aname)}</text>')
-            parts.append(f'<text x="{cx + 8}" y="{y_head + 21}" font-family="\'IBM Plex Mono\', monospace" font-size="12" fill="{t["muted"]}">{_esc(aver)}</text>')
-
-        parts.append(f'<line x1="64" y1="{y_head + 34}" x2="1536" y2="{y_head + 34}" stroke="{t["edge"]}" stroke-width="1.2"/>')
-
-        for idx, s in enumerate(suites):
-            ry = y_top + idx * row_h
-            if idx > 0:
-                parts.append(f'<line x1="64" y1="{ry}" x2="1536" y2="{ry}" stroke="{t["grid"]}" stroke-width="1"/>')
-            parts.append(f'<text x="64" y="{ry + 38}" font-family="\'Hanken Grotesk\', sans-serif" font-size="20" font-weight="600" fill="{t["ink"]}">{_esc(s["name"])}</text>')
-            parts.append(f'<text x="64" y="{ry + 62}" font-family="\'IBM Plex Mono\', monospace" font-size="13" fill="{t["muted"]}">{_esc(s["public_scope"])} · {_esc(s["metric"])}</text>')
-
-            sc = s.get("scores") or {}
-            if not sc:
-                parts.append(f'<rect x="{col_x0}" y="{ry + 24}" width="{col_w * 6 - 10}" height="44" fill="{t["pill_neutral"]}"/>')
-                parts.append(f'<text x="{col_x0 + 18}" y="{ry + 51}" font-family="\'IBM Plex Mono\', monospace" font-size="14" fill="{t["muted"]}">—  {_esc(s["status_label"])}: {_esc(s["status_detail"])}</text>')
-            else:
-                vals = [float(sc[k]) for k in CANONICAL_ORDER if k in sc and sc[k] is not None]
-                vmax = max(vals) if vals else -1.0
-                for ci, (aid, _aname, _aver) in enumerate(peer_labels):
-                    cx = col_x0 + ci * col_w
-                    v = sc.get(aid)
-                    if v is None:
-                        parts.append(f'<text x="{cx + 8}" y="{ry + 48}" font-family="\'IBM Plex Mono\', monospace" font-size="17" fill="{t["muted"]}">—</text>')
-                        continue
-                    vf = float(v)
-                    is_best = abs(vf - vmax) < 0.05
-                    is_c = aid == "cook"
-                    if is_best:
-                        parts.append(f'<rect x="{cx}" y="{ry + 8}" width="{col_w - 10}" height="{row_h - 16}" fill="{t["win_wash"]}"/>')
-                        parts.append(f'<rect x="{cx}" y="{ry + 8}" width="3" height="{row_h - 16}" fill="{t["win"]}"/>')
-                    parts.append(f'<text x="{cx + 12}" y="{ry + 40}" font-family="\'IBM Plex Mono\', monospace" font-size="21" font-weight="{"500" if (is_best or is_c) else "400"}" fill="{t["win"] if is_best else (t["ink"] if is_c else t["body"])}">{vf:.1f}%</text>')
-                    # Thin 0-100 scale track
-                    tx0, tw, ty = cx + 12, col_w - 34, ry + 64
-                    parts.append(f'<line x1="{tx0}" y1="{ty}" x2="{tx0 + tw}" y2="{ty}" stroke="{t["edge"]}" stroke-width="2"/>')
-                    px = tx0 + max(0.0, min(100.0, vf)) / 100.0 * tw
-                    if is_c:
-                        parts.append(f'<rect x="{px - 5:.1f}" y="{ty - 5:.1f}" width="10" height="10" fill="{t["win"] if is_best else t["ink"]}"/>')
-                    else:
-                        parts.append(f'<circle cx="{px:.1f}" cy="{ty}" r="4.5" fill="{t["win"] if is_best else t["peer_dot"]}"/>')
-
-    parts.append(
-        _footer_svg(
-            t,
-            blk["caption"],
-            blk["footnotes"],
-            "docs/benchmarks.md · 6 persistent agents",
-        )
-    )
-    parts.append("</svg>")
-    return "\n".join(parts)
-
-
-def build_plate2_memory(data: dict[str, Any], theme: str) -> str:
-    """Plate 2: FrontierMemory v1.2 dreaming (top band) + 4 verbatim recall suites (bottom band)."""
-    t = THEMES[theme]
-    blk = data["memory"]
-    dream = blk["frontier_memory"]
-    recall = blk["recall_rows"]
-
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">',
-        f"<style>{_font_css()}</style>",
-        f'<rect width="{W}" height="{H}" fill="{t["bg"]}"/>',
-        _header_svg(
-            t,
-            theme,
-            "02 · DREAMING & VERBATIM MEMORY",
-            "Learning from ",
-            "past",
-            " work.",
-            blk["subtitle"],
-        ),
-    ]
-
-    # --- TOP BAND: FrontierMemory v1.2 (Dreaming) ---
-    parts.append(f'<text x="64" y="206" font-family="\'IBM Plex Mono\', monospace" font-size="13.5" font-weight="500" fill="{t["accent"]}" letter-spacing="0.07em">FRONTIERMEMORY v1.2 · CONTINUAL LEARNING (DREAMING · 800 TRAJECTORIES → 15 TASKS)</text>')
-    parts.append(f'<text x="1536" y="206" text-anchor="end" font-family="\'IBM Plex Mono\', monospace" font-size="13" fill="{t["warn"]}">{_esc(dream["caveat_short"])}</text>')
-
-    bar_x0 = 420
-    bar_w = 720
-    dy0 = 228
-    d_row_h = 56
-    # Grid lines 0, 25, 50, 75, 100%
-    for pct in (0, 25, 50, 75, 100):
-        gx = bar_x0 + (pct / 100.0) * bar_w
-        parts.append(f'<line x1="{gx:.1f}" y1="{dy0}" x2="{gx:.1f}" y2="{dy0 + len(dream["bars"]) * d_row_h}" stroke="{t["grid"]}" stroke-width="1"/>')
-        anc = "start" if pct == 0 else ("end" if pct == 100 else "middle")
-        parts.append(f'<text x="{gx:.1f}" y="{dy0 + len(dream["bars"]) * d_row_h + 17}" text-anchor="{anc}" font-family="\'IBM Plex Mono\', monospace" font-size="12" fill="{t["muted"]}">{pct}%</text>')
-
-    for idx, b in enumerate(dream["bars"]):
-        ry = dy0 + idx * d_row_h
-        is_hi = bool(b.get("highlight"))
-        if is_hi:
-            parts.append(f'<rect x="64" y="{ry + 4}" width="1472" height="{d_row_h - 8}" fill="{t["win_wash"]}"/>')
-            parts.append(f'<rect x="64" y="{ry + 4}" width="3.5" height="{d_row_h - 8}" fill="{t["win"]}"/>')
-        parts.append(f'<text x="80" y="{ry + 27}" font-family="\'Hanken Grotesk\', sans-serif" font-size="18.5" font-weight="{"600" if is_hi else "500"}" fill="{t["ink"] if is_hi else t["body"]}">{_esc(b["label"])}</text>')
-        parts.append(f'<text x="80" y="{ry + 46}" font-family="\'IBM Plex Mono\', monospace" font-size="12.5" fill="{t["muted"]}">{_esc(b["sub"])}</text>')
-
-        pct = float(b["pct"])
-        bw = max(4.0, (pct / 100.0) * bar_w)
-        by = ry + 16
-        bh = 24
-        parts.append(f'<rect x="{bar_x0}" y="{by}" width="{bar_w}" height="{bh}" fill="{t["track"]}"/>')
-        col = t["win"] if is_hi else t["peer_bar"]
-        parts.append(f'<rect x="{bar_x0}" y="{by}" width="{bw:.1f}" height="{bh}" fill="{col}"/>')
-        if is_hi:
-            parts.append(f'<line x1="{bar_x0 + bw:.1f}" y1="{by - 2}" x2="{bar_x0 + bw:.1f}" y2="{by + bh + 2}" stroke="{col}" stroke-width="2.2"/>')
-
-        parts.append(f'<text x="{bar_x0 + bar_w + 20}" y="{ry + 33}" font-family="\'IBM Plex Mono\', monospace" font-size="20" font-weight="{"500" if is_hi else "400"}" fill="{t["win"] if is_hi else t["ink"]}">{_esc(b["count"])}</text>')
-        parts.append(f'<text x="{bar_x0 + bar_w + 114}" y="{ry + 33}" font-family="\'IBM Plex Mono\', monospace" font-size="17" fill="{t["win"] if is_hi else t["body"]}">({pct:.1f}%)</text>')
-        parts.append(f'<text x="1522" y="{ry + 33}" text-anchor="end" font-family="\'IBM Plex Mono\', monospace" font-size="13" fill="{t["muted"]}">{_esc(b["right_note"])}</text>')
-
-    # Embedded caveat strip for Dream
-    parts.append(f'<rect x="64" y="421" width="1472" height="32" fill="{t["warn_wash"]}"/>')
-    parts.append(f'<rect x="64" y="421" width="3.5" height="32" fill="{t["warn"]}"/>')
-    parts.append(f'<text x="80" y="442" font-family="\'IBM Plex Mono\', monospace" font-size="12.8" fill="{t["warn"]}">{_esc(dream["caveat_detail"])}</text>')
-
-    # --- DIVIDER & BOTTOM BAND: Four Verbatim Recall Benchmarks ---
-    parts.append(f'<line x1="64" y1="474" x2="1536" y2="474" stroke="{t["edge"]}" stroke-width="1.2"/>')
-    parts.append(f'<text x="64" y="502" font-family="\'IBM Plex Mono\', monospace" font-size="13.5" font-weight="500" fill="{t["accent"]}" letter-spacing="0.07em">VERBATIM ARCHIVE RECALL · $0 INGEST MODEL CALLS (events.jsonl + SQLITE FTS5)</text>')
-    parts.append(f'<text x="1536" y="502" text-anchor="end" font-family="\'IBM Plex Mono\', monospace" font-size="13" fill="{t["muted"]}">4 public recall families · audited for blinding</text>')
-
-    rh_y = 532
-    parts.append(f'<text x="64" y="{rh_y}" font-family="\'Hanken Grotesk\', sans-serif" font-size="16" font-weight="600" fill="{t["ink"]}">Dataset &amp; scope</text>')
-    parts.append(f'<text x="414" y="{rh_y}" font-family="\'Hanken Grotesk\', sans-serif" font-size="16" font-weight="600" fill="{t["ink"]}">Metric</text>')
-    parts.append(f'<text x="580" y="{rh_y}" font-family="\'Hanken Grotesk\', sans-serif" font-size="16" font-weight="600" fill="{t["ink"]}">Cook ($0 ingest)</text>')
-    parts.append(f'<text x="820" y="{rh_y}" font-family="\'Hanken Grotesk\', sans-serif" font-size="16" font-weight="600" fill="{t["ink"]}">Peers / baselines &amp; verification status</text>')
-    parts.append(f'<line x1="64" y1="{rh_y + 12}" x2="1536" y2="{rh_y + 12}" stroke="{t["edge"]}" stroke-width="1"/>')
-
-    r_top = 550
-    r_h = 56
-    for idx, r in enumerate(recall):
-        ry = r_top + idx * r_h
-        if idx > 0:
-            parts.append(f'<line x1="64" y1="{ry}" x2="1536" y2="{ry}" stroke="{t["grid"]}" stroke-width="1"/>')
-        kind = r.get("kind", "neutral")
-        if kind == "lead":
-            parts.append(f'<rect x="64" y="{ry + 3}" width="738" height="{r_h - 6}" fill="{t["win_wash"]}"/>')
-            parts.append(f'<rect x="64" y="{ry + 3}" width="3.5" height="{r_h - 6}" fill="{t["win"]}"/>')
-            val_col = t["win"]
-        elif kind == "rerun":
-            parts.append(f'<rect x="572" y="{ry + 7}" width="224" height="{r_h - 14}" fill="{t["warn_wash"]}"/>')
-            val_col = t["warn"]
-        else:
-            val_col = t["ink"]
-
-        parts.append(f'<text x="78" y="{ry + 25}" font-family="\'Hanken Grotesk\', sans-serif" font-size="18" font-weight="600" fill="{t["ink"]}">{_esc(r["name"])}</text>')
-        parts.append(f'<text x="78" y="{ry + 45}" font-family="\'IBM Plex Mono\', monospace" font-size="12.5" fill="{t["muted"]}">{_esc(r["scope"])}</text>')
-        parts.append(f'<text x="414" y="{ry + 34}" font-family="\'Hanken Grotesk\', sans-serif" font-size="15.5" fill="{t["body"]}">{_esc(r["metric"])}</text>')
-        parts.append(f'<text x="580" y="{ry + 34}" font-family="\'IBM Plex Mono\', monospace" font-size="17" font-weight="500" fill="{val_col}">{_esc(r["cook_val"])}</text>')
-        parts.append(f'<text x="820" y="{ry + 25}" font-family="\'Hanken Grotesk\', sans-serif" font-size="15.5" fill="{t["body"]}">{_esc(r["peer_line1"])}</text>')
-        parts.append(f'<text x="820" y="{ry + 45}" font-family="\'IBM Plex Mono\', monospace" font-size="12.5" fill="{t["muted"]}">{_esc(r["peer_line2"])}</text>')
-
-    parts.append(
-        _footer_svg(
-            t,
-            blk["caption"],
-            blk["footnotes"],
-            "docs/memory.md · FrontierMemory + 4 recall suites",
-        )
-    )
-    parts.append("</svg>")
-    return "\n".join(parts)
-
-
-def _fmt_ms(v: float) -> str:
-    if v >= 1000.0:
-        return f"{v / 1000.0:.2f} s"
-    if v >= 100.0:
-        return f"{v:.0f} ms"
-    return f"{v:.1f} ms"
-
-
-def _fmt_mib(v: float) -> str:
-    if v >= 1000.0:
-        return f"{v:,.0f} MiB"
-    if v >= 100.0:
-        return f"{v:.0f} MiB"
-    if v >= 10.0:
-        return f"{v:.1f} MiB"
-    return f"{v:.2f} MiB"
-
-
-def build_plate3_runtime(data: dict[str, Any], theme: str) -> str:
-    """Plate 3: 6-agent nonce-verified runtime overhead on 4 log10 dot+IQR panels."""
-    t = THEMES[theme]
-    blk = data["runtime"]
-    rows = blk["rows"]
-
-    # 4 log10 panels across x=292..1536 (each 296px wide, 20px gap)
-    panels = [
-        ("ping_ms", "ping_iqr", "1-Turn Ping", "ms · log10 (IQR)", 292, 296, 10.0, 100000.0, [10, 100, 1000, 10000], lambda x: f"{x}ms" if x < 1000 else f"{x // 1000}s", _fmt_ms),
-        ("loop5_ms", "loop5_iqr", "5-Step Tool Loop", "ms · log10 (IQR)", 608, 296, 10.0, 100000.0, [10, 100, 1000, 10000], lambda x: f"{x}ms" if x < 1000 else f"{x // 1000}s", _fmt_ms),
-        ("proc_rss_mib", "proc_rss_iqr", "Single Peak RAM", "VmHWM MiB · log10", 924, 296, 1.0, 10000.0, [1, 10, 100, 1000], lambda x: f"{x}M" if x < 1000 else "1G", _fmt_mib),
-        ("tree_rss_mib", "tree_rss_iqr", "Tree Peak RAM", "All procs MiB · log10", 1240, 296, 1.0, 10000.0, [1, 10, 100, 1000], lambda x: f"{x}M" if x < 1000 else "1G", _fmt_mib),
-    ]
-    min_per_panel = {p[0]: min(float(r[p[0]]) for r in rows) for p in panels}
-
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">',
-        f"<style>{_font_css()}</style>",
-        f'<rect width="{W}" height="{H}" fill="{t["bg"]}"/>',
-        _header_svg(
-            t,
-            theme,
-            "03 · RUNTIME OVERHEAD",
-            "How much overhead does the agent ",
-            "add?",
-            "",
-            blk["subtitle"],
-        ),
-    ]
-
-    y_head = 224
-    y_top = 266
-    row_h = 78
-
-    parts.append(f'<text x="64" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="18" font-weight="600" fill="{t["ink"]}">Agent</text>')
-    parts.append(f'<text x="64" y="{y_head + 21}" font-family="\'IBM Plex Mono\', monospace" font-size="12.5" fill="{t["muted"]}">Fixed order · lower wins</text>')
-
-    for key, _iqr_k, label, sub, x0, w, vmin, vmax, ticks, tick_fmt, _vf in panels:
-        parts.append(f'<text x="{x0}" y="{y_head}" font-family="\'Hanken Grotesk\', sans-serif" font-size="17.5" font-weight="600" fill="{t["ink"]}">{_esc(label)}</text>')
-        parts.append(f'<text x="{x0}" y="{y_head + 21}" font-family="\'IBM Plex Mono\', monospace" font-size="12" fill="{t["muted"]}">{_esc(sub)}</text>')
-        plot_w = w - 100
-        lmin, lmax = math.log10(vmin), math.log10(vmax)
-        for tk in ticks:
-            frac = (math.log10(tk) - lmin) / (lmax - lmin)
-            gx = x0 + frac * plot_w
-            parts.append(f'<line x1="{gx:.1f}" y1="{y_top + 6}" x2="{gx:.1f}" y2="{y_top + len(rows) * row_h - 6}" stroke="{t["grid"]}" stroke-width="1"/>')
-            parts.append(f'<text x="{gx:.1f}" y="{y_top + len(rows) * row_h + 16}" text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" font-size="11.5" fill="{t["muted"]}">{_esc(tick_fmt(tk))}</text>')
-
-    for idx, r in enumerate(rows):
-        ry = y_top + idx * row_h
-        cy = ry + row_h / 2.0
-        is_cook = r["id"] == "cook"
-        if idx > 0:
-            parts.append(f'<line x1="64" y1="{ry}" x2="1536" y2="{ry}" stroke="{t["grid"]}" stroke-width="1"/>')
-        if is_cook:
-            parts.append(f'<rect x="64" y="{ry + 4}" width="1472" height="{row_h - 8}" fill="{t["win_wash"]}"/>')
-            parts.append(f'<rect x="64" y="{ry + 4}" width="3.5" height="{row_h - 8}" fill="{t["win"]}"/>')
-        parts.append(f'<text x="80" y="{ry + 36}" font-family="\'Hanken Grotesk\', sans-serif" font-size="20" font-weight="{"600" if is_cook else "500"}" fill="{t["ink"] if is_cook else t["body"]}">{_esc(r["name"])}</text>')
-        parts.append(f'<text x="80" y="{ry + 57}" font-family="\'IBM Plex Mono\', monospace" font-size="12" fill="{t["muted"]}">{_esc(r["version"])}</text>')
-
-        for key, iqr_key, _lbl, _sub, x0, w, vmin, vmax, _ticks, _tf, val_fmt in panels:
-            val = float(r[key])
-            is_best = abs(val - min_per_panel[key]) < 1e-6
-            plot_w = w - 100
-            lmin, lmax = math.log10(vmin), math.log10(vmax)
-
-            def _xpos(v: float) -> float:
-                c = max(vmin, min(vmax, v))
-                return x0 + ((math.log10(c) - lmin) / (lmax - lmin)) * plot_w
-
-            # Subtle horizontal baseline rule for dot alignment (NOT an area bar)
-            parts.append(f'<line x1="{x0}" y1="{cy:.1f}" x2="{x0 + plot_w}" y2="{cy:.1f}" stroke="{t["grid"]}" stroke-width="1"/>')
-
-            iqr = r.get(iqr_key)
-            if isinstance(iqr, list) and len(iqr) == 2:
-                x1, x2 = _xpos(float(iqr[0])), _xpos(float(iqr[1]))
-                parts.append(f'<line x1="{x1:.1f}" y1="{cy:.1f}" x2="{max(x2, x1 + 2.0):.1f}" y2="{cy:.1f}" stroke="{t["iqr_win"] if is_best else t["iqr_peer"]}" stroke-width="4" stroke-linecap="round"/>')
-
-            px = _xpos(val)
-            if is_cook:
-                parts.append(f'<rect x="{px - 6:.1f}" y="{cy - 6:.1f}" width="12" height="12" fill="{t["win"] if is_best else t["ink"]}"/>')
-            else:
-                parts.append(f'<circle cx="{px:.1f}" cy="{cy:.1f}" r="5" fill="{t["win"] if is_best else t["peer_dot"]}"/>')
-
-            tx = x0 + w - 4
-            parts.append(f'<text x="{tx}" y="{cy + 5.5:.1f}" text-anchor="end" font-family="\'IBM Plex Mono\', monospace" font-size="15.5" font-weight="{"500" if is_best else "400"}" fill="{t["win"] if is_best else t["body"]}">{_esc(val_fmt(val))}</text>')
-
-    parts.append(
-        _footer_svg(
-            t,
-            blk["caption"],
-            blk["footnotes"],
-            "eval/bench_container_6agents.py · $0 local SSE mock",
-        )
-    )
-    parts.append("</svg>")
-    return "\n".join(parts)
-
-
-def rasterize_svg_to_png(svg_path: Path, png_path: Path, bg_hex: str) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        hpath = Path(td) / "render.html"
-        svg_text = svg_path.read_text(encoding="utf-8")
-        hpath.write_text(
-            f"<!doctype html><html><head><meta charset='utf-8'><style>"
-            f"html,body{{margin:0;padding:0;width:{W}px;height:{H}px;overflow:hidden;background:{bg_hex};}}"
-            f"svg{{display:block;width:{W}px;height:{H}px;}}"
-            f"</style></head><body>{svg_text}</body></html>",
-            encoding="utf-8",
-        )
-        subprocess.run(
-            [
-                CHROME_BIN,
-                "--headless=new",
-                "--no-sandbox",
-                "--disable-gpu",
-                "--force-device-scale-factor=2",
-                f"--window-size={W},{H}",
-                "--run-all-compositor-stages-before-draw",
-                f"--screenshot={png_path}",
-                f"file://{hpath}",
-            ],
-            check=True,
-            timeout=25,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    return f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400..500&display=swap">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    width: 3200px;
+    height: 1800px;
+    overflow: hidden;
+    background: {th["bg"]};
+    color: {th["ink"]};
+    font-family: "Hanken Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .canvas {{
+    width: 3200px;
+    height: 1800px;
+    padding: 96px 136px 86px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .top-bar {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 82px;
+  }}
+  .brand {{
+    display: flex;
+    align-items: center;
+    gap: 22px;
+  }}
+  .brand-word {{
+    font-family: "Newsreader", Georgia, serif;
+    font-size: 62px;
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    color: {th["ink"]};
+    line-height: 1;
+  }}
+  .top-summary {{
+    font-size: 33px;
+    font-weight: 400;
+    color: {th["muted"]};
+    letter-spacing: -0.01em;
+  }}
+  .top-summary strong {{
+    color: {th["ink"]};
+    font-weight: 700;
+  }}
+  .panels {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 108px;
+    flex: 1;
+    align-items: stretch;
+    padding-top: 72px;
+    padding-bottom: 62px;
+  }}
+  .panel {{
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }}
+  .panel-title {{
+    font-family: "Hanken Grotesk", sans-serif;
+    font-size: 74px;
+    font-weight: 700;
+    letter-spacing: -0.032em;
+    line-height: 1.04;
+    color: {th["ink"]};
+  }}
+  .panel-sub {{
+    margin-top: 18px;
+    font-size: 30px;
+    font-weight: 400;
+    color: {th["muted"]};
+    line-height: 1.3;
+  }}
+  .chart-stage {{
+    position: relative;
+    flex: 1;
+    margin-top: 56px;
+    display: grid;
+    gap: 18px;
+    align-items: stretch;
+  }}
+  .chart-stage.cols-6 {{ grid-template-columns: repeat(6, minmax(0, 1fr)); }}
+  .chart-stage.cols-4 {{ grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; }}
+  .chart-stage.cols-3 {{ grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; padding-inline: 36px; }}
+  .axis-floor {{
+    position: absolute;
+    left: -68px;
+    bottom: 84px;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 24px;
+    color: {th["baseline_ink"]};
+    text-align: right;
+    width: 56px;
+  }}
+  .bar-col {{
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }}
+  .bar-plot {{
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    padding-top: 64px;
+    border-bottom: 2px solid {th["rule"]};
+  }}
+  .bar-val {{
+    font-size: 34px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.025em;
+    color: {th["peer_val"]};
+    margin-bottom: 14px;
+    white-space: nowrap;
+  }}
+  .bar-col.is-cook .bar-val {{
+    font-size: 46px;
+    font-weight: 800;
+    color: {th["cook_val"]};
+    margin-bottom: 16px;
+  }}
+  .bar-rect {{
+    width: 100%;
+    border-radius: 14px 14px 3px 3px;
+    background: {th["peer"]};
+  }}
+  .bar-col.is-cook .bar-rect {{
+    background: linear-gradient(180deg, {th["cook_top"]} 0%, {th["cook_bot"]} 100%);
+  }}
+  .bar-label {{
+    height: 82px;
+    padding-top: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 4px;
+  }}
+  .bar-name {{
+    font-size: 27px;
+    font-weight: 500;
+    color: {th["body"]};
+    white-space: nowrap;
+    letter-spacing: -0.015em;
+  }}
+  .bar-col.is-cook .bar-name {{
+    font-size: 29px;
+    font-weight: 800;
+    color: {th["ink"]};
+  }}
+  .bar-sub {{
+    font-size: 23px;
+    font-weight: 400;
+    color: {th["muted"]};
+    white-space: nowrap;
+  }}
+  .footer {{
+    border-top: 2px solid {th["rule"]};
+    padding-top: 40px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 54px;
+  }}
+  .foot-title {{
+    font-size: 31px;
+    font-weight: 700;
+    color: {th["ink"]};
+    letter-spacing: -0.015em;
+  }}
+  .foot-sub {{
+    margin-top: 8px;
+    font-size: 24px;
+    font-weight: 400;
+    color: {th["muted"]};
+    line-height: 1.35;
+  }}
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <header class="top-bar">
+      <div class="brand">
+        {cook_emblem_svg(th["gold_a"], th["gold_b"])}
+        <span class="brand-word">Cook</span>
+      </div>
+      <div class="top-summary">{plate["top_right"]}</div>
+    </header>
+    <main class="panels">
+      {"".join(panels_html)}
+    </main>
+    <footer class="footer">
+      {"".join(foot_html)}
+    </footer>
+  </div>
+</body>
+</html>"""
 
 
 def main() -> None:
-    data_path = REPO_ROOT / "docs" / "data" / "cook_headline_metrics.json"
-    data = json.loads(data_path.read_text(encoding="utf-8"))
-    out_dirs = [
-        REPO_ROOT / "charts",
-        Path("/root/projects/miombo/website/charts"),
-    ]
-    for d in out_dirs:
+    for d in OUT_DIRS:
         d.mkdir(parents=True, exist_ok=True)
-
-    specs = [
-        ("cook-work", build_plate1_work),
-        ("cook-memory", build_plate2_memory),
-        ("cook-runtime", build_plate3_runtime),
-    ]
-    for stem, builder in specs:
-        for theme in ("light", "dark"):
-            raw_svg = builder(data, theme)
-            svg = "\n".join(line.rstrip() for line in raw_svg.splitlines()) + "\n"
-            primary_svg = out_dirs[0] / f"{stem}-{theme}.svg"
-            primary_png = out_dirs[0] / f"{stem}-{theme}.png"
-            primary_svg.write_text(svg, encoding="utf-8")
-            rasterize_svg_to_png(primary_svg, primary_png, THEMES[theme]["bg"])
-            (out_dirs[1] / primary_svg.name).write_bytes(primary_svg.read_bytes())
-            (out_dirs[1] / primary_png.name).write_bytes(primary_png.read_bytes())
-            print(f"BUILT {stem}-{theme}.{{svg,png}} ({primary_png.stat().st_size // 1024} KB PNG)")
+    with tempfile.TemporaryDirectory(prefix="cook-charts-") as td:
+        tdir = Path(td)
+        for plate in PLATES:
+            for theme in ("light", "dark"):
+                html_path = tdir / f'{plate["slug"]}-{theme}.html'
+                png_path = tdir / f'{plate["slug"]}-{theme}.png'
+                html_path.write_text(render_html(plate, theme), encoding="utf-8")
+                cmd = [
+                    CHROME,
+                    "--headless=new",
+                    "--no-sandbox",
+                    "--disable-gpu",
+                    "--window-size=3200,1800",
+                    "--force-device-scale-factor=1",
+                    "--virtual-time-budget=3500",
+                    f"--screenshot={png_path}",
+                    f"file://{html_path}",
+                ]
+                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for out_dir in OUT_DIRS:
+                    shutil.copy2(png_path, out_dir / png_path.name)
+                print(f"Generated {png_path.name} ({png_path.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":

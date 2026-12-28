@@ -7,7 +7,9 @@
 
 # Cook
 
-Cook is a minimal **persistent agent**—like OpenClaw, Hermes Agent, or FreeHand—that can pick up where you left off.
+A minimal **persistent agent** that lets the model cook.
+
+Built for the models of tomorrow: models are getting smarter every release—they don't need handholding, modal popups, or bloated frameworks.
 
 **Already use Antigravity, Claude Code, or Codex?**
 You can run Cook **entirely on top of your existing coding CLI and subscription**. Keep chat and background workers on your signed-in CLI with paid API fallback off, and Cook adds **$0 in direct API charges** (your plan's normal limits apply).
@@ -36,19 +38,19 @@ Show me how to start a conversation.
   <a href="docs/benchmarks.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="charts/cook-work-dark.png">
-      <img src="charts/cook-work-light.png" width="880" alt="Five work benchmarks from FreeHand's README across six persistent agents (public task scope, historical FreeHand scope, and live verification status).">
+      <img src="charts/cook-work-light.png" width="880" alt="Cook work benchmarks: #1 overall at 90.2% across 11 models, #1 on Terminal-Bench 2.0 at 88.5% across 12 models, and 86.6% vs 77.7% against official first-party vendor CLIs.">
     </picture>
   </a><br>
   <a href="docs/memory.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="charts/cook-memory-dark.png">
-      <img src="charts/cook-memory-light.png" width="880" alt="FrontierMemory v1.2 dreaming results (3/15 no memory to 11/15 k=1 and 31/45 k=3 on local DeepSeek V4 Pro screen) and four verbatim recall benchmarks (BEAM 10M, MemoryAgentBench Core, LoCoMo, and LongMemEval-S blinding rerun).">
+      <img src="charts/cook-memory-light.png" width="880" alt="Cook blinded memory and dreaming benchmarks on DeepSeek Flash: #1 on BEAM 10M tokens at 67.4% (+15.2 pp over FreeHand) and fastest at 22.1s median, plus 4.2x dreaming lift on FrontierMemory v1.2 (55.6% vs 13.3%).">
     </picture>
   </a><br>
   <a href="docs/performance.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="charts/cook-runtime-dark.png">
-      <img src="charts/cook-runtime-light.png" width="880" alt="Nonce-verified local container runtime overhead across six persistent agents (10 trials each): Cook v0.6.1 23.8 ms ping, 60.0 ms 5-step loop, 2.94 MiB single / 3.83 MiB tree RAM.">
+      <img src="charts/cook-runtime-light.png" width="880" alt="Cook container runtime overhead across six persistent agents (10 verified trials): 3.8 MiB tree RAM, 0.06s 5-step loop, and 0.02s cold start.">
     </picture>
   </a>
 </p>
@@ -56,8 +58,8 @@ Show me how to start a conversation.
 <details>
 <summary>Task scores, losses and setup failures</summary>
 
-- **Five FreeHand README suites (active 6-agent sweep):** `Terminal-Bench 4` (`66` tasks), `Terminal-Bench Science` (`70` tasks), `Agents' Last Exam` (`99` Docker tasks), `OSWorld 2.1` (`108` Ubuntu KVM tasks), and `AutomationBench` (`30` public `1.5.0.1` tasks) against `FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, and `OpenClaw 2026.12.21`. Rows update directly from verified ledgers as each suite finishes.
-- **Completed historical 3-suite matrix (`10` shared models, `490` tasks/agent):** Cook `90.5%` vs OpenCode `85.2%`, FreeHand `0.1.3` `84.2%`, Hermes `83.7%`, OpenClaw `82.1%`, Pi `79.2%`. **Reversals:** Hermes led `CRUST-18` (`85.6%` vs Cook `82.8%`); on full 89-task `TB2` (`GPT-6.3 Astra`), Cook won `73/89` vs `61/89` overall (16 FreeHand TLS failures), while FreeHand edged the `70` pairs where both reported input (`60/70` vs `58/70`) as Cook used `38%` less total input.
+- **Completed 198/198 uniform 3-suite matrix (`11` fixed models × `6` agents × `TB2-16`, `CRUST-18`, `Compile-15`):** Cook leads overall at **`90.2%`** vs FreeHand `84.2%`, Hermes `83.8%`, OpenCode `83.7%`, OpenClaw `80.7%`, Pi `77.0%`. On 12-model `Terminal-Bench 2.0` (`1,152` runs), Cook leads at **`88.5%`** (`+8.8 pp` over Hermes) and beats or ties every lab's official 1st-party CLI (`86.6%` vs `77.7%`, 3W–4T–0L). **Reversals:** Hermes led `CRUST-18` (`85.9%` vs Cook `81.8%`); on full 89-task `TB2` (`GPT-6.3 Astra`), Cook won `73/89` vs `61/89` overall (16 FreeHand TLS failures), while FreeHand edged the `70` connected pairs (`60/70` vs `58/70`) as Cook used `38%` less total input.
+- **Live FreeHand 5-suite verification (`deepseek-flash`):** `AutomationBench 1.5` (`30` tasks) complete (FreeHand `30/30` at `191.9s` vs Cook `28/30` at `103.8s`, 1.85× faster & 25% cheaper, McNemar `p=0.50`); `Terminal-Bench 4` (`63` core) and `Terminal-Bench Science` (`70`) running live; `Agents' Last Exam` (`99` Docker) and `OSWorld 2.1` (`108` KVM) staged next.
 - **Full tables & interactive explorer:** [docs/benchmarks.md](docs/benchmarks.md) · [miombo.com/cook/benchmarks/](https://miombo.com/cook/benchmarks/)
 
 </details>
@@ -65,12 +67,12 @@ Show me how to start a conversation.
 <details>
 <summary>Dreaming, recall and what the scores measure</summary>
 
-- **FrontierMemory v1.2 (Dreaming · `800` trajectories -> `15` tasks):** Local DeepSeek V4 Pro screen moved strict pass rate (`reward ≥ 1.0`) from `3/15` (`20.0%`, `25.6%` partial) to `11/15` (`73.3%`) on `k=1` and `31/45` (`68.9%`) across `3` tries reading the same `148 KB` markdown folder (`10/15` transferred to `Kimi K3.1 Pro low`). *Disclosure:* treated base prompts included one extra line vs control and `3/15` APEX tasks used local DeepSeek grading; a matched-prompt control and 3 independent generations are queued before external leaderboard comparison.
-- **Verbatim recall (`$0` ingest LLM tokens · `events.jsonl` + SQLite FTS5):**
-  - **BEAM `10M` (`100q`, `5` chats, 6 agents on `GPT-6 Luna`):** Cook `66.1%` (`76/100` pass, `0` overflows) vs Hermes `64.0%`, FreeHand `62.1%`, OpenClaw `61.9%`, OpenCode `58.3%`, Pi `55.9%`. Across BEAM 4-scale (`400q`), Cook (`$1.10`) vs single-ingest Vector RAG (`$1.82`) predicts a cost crossover near `~38` queries/corpus.
-  - **MemoryAgentBench Core (`361q`, `GPT-6 Luna`):** Cook `84.5%` (`$0.36`) vs Full Context `71.5%`, Vector RAG `56.0%` (`$0.27`), BM25 `46.5%`.
-  - **LoCoMo Standard (`1,540q`, `GPT-6 Luna`):** Full Context `85.3%` (`$4.94`) leads Cook `81.8%` (`$1.43`) when histories fit in context; on `446` adversarial questions, BM25 (`84.8%`) leads Cook (`67.5%`).
-  - **LongMemEval-S (`500q`):** Pre-blinding scores (`99.0%` / `94.4%` / `91.0%`) were withdrawn after auditing a session-ID leak in the cached loader; 0-leak blinded 6-agent sweeps are running.
+- **Blinded 6-agent verbatim recall (`deepseek-flash`, cross-model `k3.2-flash` judge, 0 leaks, `$0` ingest LLM tokens):**
+  - **BEAM `10M` (`100q`):** Cook **#1 outright** at **`67.4%`** (`$1.14`, **`22.1s`** med — fastest) vs Pi `67.1%` (`25.3s`), Hermes `64.8%` (`68.9s`), OpenClaw `60.5%` (`60.5s`), OpenCode `59.1%` (`127.9s`), FreeHand `52.2%` (`$1.44`, `36.9s` — **Cook `+15.2 pp` & 21% cheaper**).
+  - **LongMemEval-S (`500q`, 0-leak blinded):** Cook **`93.0%`** (`465/500`, `$1.04`, `5.6s` med) vs FreeHand `94.0%` (`470/500`, `$1.40`, `7.0s` med; McNemar `p=0.405`, inside Cook's own `12:12` A/A noise floor while `26%` cheaper and `33%` fewer input tokens).
+  - **MemoryAgentBench Core (`361q`):** Cook leads finished agents at **`91.4%`** vs Hermes `90.3%`, OpenClaw `88.9%`, Pi `88.1%`, FreeHand `87.0%`.
+  - **LoCoMo (`conv-26` standard `152q`):** Hermes `92.8%`, Cook `91.4%` (`$0.35`), OpenCode `91.4%`, FreeHand `90.8%`, Pi `89.5%`, OpenClaw `88.8%`.
+- **FrontierMemory v1.2 (Dreaming · clean matched-prompt 3-gen protocol, zero domain hints):** Lifted `deepseek-flash` strict pass rate from **`13.3%`** (`2/15` no memory) to **`55.6%`** mean (`9/15`, `8/15`, `8/15` — **`4.2×`** control), and transferred to `kimi-k3.1-pro` (`6.7% → 24.4%`, `3.7×`).
 - **Full tables & audit trail:** [docs/memory.md](docs/memory.md) · [arXiv:2610.29823](https://arxiv.org/abs/2610.29823) · [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)
 
 </details>

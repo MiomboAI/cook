@@ -2241,6 +2241,45 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("no agent_message in codex output", proc.stderr)
+
+            # 4) Clean intentional silence succeeds across ALL other CLI engines (claude, grok, pi, muse, kimi)
+            silent_cases = [
+                ("claude", "CLAUDE_BIN", '{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"s-cl"}'),
+                ("grok", "GROK_BIN", '{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"s-gk"}'),
+                ("pi", "PI_BIN", '{"type":"session","id":"s-pi"}\n{"type":"message_end","message":{"role":"assistant","content":[]}}'),
+                ("muse", "MUSE_BIN", '{"stream":{"kind":"session","id":"s-ms"}}\n{"payload_type":"run.terminal.completed","payload":{"terminal":"completed","text":""}}'),
+                ("kimi", "KIMI_BIN", '{"role":"assistant","content":""}\n{"type":"session.resume_hint","session_id":"s-km"}'),
+            ]
+            for ename, bin_var, payload in silent_cases:
+                shim = tmp / f"silent-{ename}.sh"
+                shim.write_text(f"#!/bin/sh\nprintf '%s\\n' '{payload}'\n", encoding="utf-8")
+                shim.chmod(0o755)
+                eenv = {**os.environ, bin_var: str(shim), "COOK_WORKDIR": str(tmp)}
+                for k in ("COOK_MODEL", "COOK_EFFORT", "COOK_SERVICE_TIER", "COOK_SESSION_ID"):
+                    eenv.pop(k, None)
+                out = subprocess.check_output(
+                    [str(REPO / "plugins" / "engines" / ename / "run")], input="ping", env=eenv, text=True
+                )
+                self.assertEqual(json.loads(out)["response"], "", f"engine={ename} should allow clean silence")
+
+            # 5) Shared `board` plugin `ctl read` and `who` also report self as trust_tier="self"
+            bdir = tmp / "board-self"
+            broot = tmp / "board-root"
+            broot.mkdir()
+            (broot / "board.json").write_text(json.dumps({
+                "board": str(bdir),
+                "name": "engineer",
+                "trust": {"owners": ["derek"], "leads": ["bossman"], "peers": ["gauss"]},
+            }), encoding="utf-8")
+            benv = {**os.environ, "COOK_ROOT": str(broot), "COOK_PLUGINS_DIR": str(REPO / "plugins")}
+            subprocess.check_call(
+                [str(COOK_BIN), "ctl", "send", "board:chan:general", "self-check"],
+                env=benv, stdout=subprocess.DEVNULL,
+            )
+            brd = json.loads(subprocess.check_output(
+                [str(COOK_BIN), "ctl", "read", "board:chan:general"], env=benv, text=True
+            ))
+            self.assertEqual(brd["messages"][0]["trust_tier"], "self")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

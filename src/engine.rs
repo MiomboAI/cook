@@ -880,11 +880,12 @@ fn run_subprocess(
                 if Instant::now() >= deadline {
                     terminate_process_group(&mut child);
                     wait_handle_grace(&err_handle, TIMEOUT_STDERR_GRACE);
-                    let tail = tail_chars(read_ring(&err_buf).trim(), 500);
+                    let tail = summarize_plugin_stderr(&read_ring(&err_buf), 400);
+                    let label = plugin_display_name(program);
                     return Err(Error::timeout(if tail.is_empty() {
-                        format!("engine timed out: {}", program.display())
+                        format!("engine timed out: {label}")
                     } else {
-                        format!("engine timed out: {}: {tail}", program.display())
+                        format!("engine timed out ({label}): {tail}")
                     }));
                 }
                 thread::sleep(Duration::from_millis(poll_ms));
@@ -911,10 +912,11 @@ fn run_subprocess(
     if status.success() {
         return Ok(stdout);
     }
-    let tail = tail_chars(stderr.trim(), 500);
+    let tail = summarize_plugin_stderr(&stderr, 400);
+    let label = plugin_display_name(program);
     let prefix = match status.code() {
-        Some(code) => format!("engine exited with code {code}: {}", program.display()),
-        None => format!("engine exited on signal: {}", program.display()),
+        Some(code) => format!("engine exited with code {code} ({label})"),
+        None => format!("engine exited on signal ({label})"),
     };
     Err(Error::msg(if tail.is_empty() {
         prefix
@@ -1047,6 +1049,61 @@ fn tail_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// True when a plugin stderr line is a live `[HH:MM:SS] ...` progress trace rather than an error.
+fn is_progress_trace_line(line: &str) -> bool {
+    let b = line.as_bytes();
+    b.len() >= 11
+        && b[0] == b'['
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[3] == b':'
+        && b[4].is_ascii_digit()
+        && b[5].is_ascii_digit()
+        && b[6] == b':'
+        && b[7].is_ascii_digit()
+        && b[8].is_ascii_digit()
+        && b[9] == b']'
+        && b[10] == b' '
+}
+
+/// Extract concise error detail from plugin stderr, dropping `[HH:MM:SS]` live command traces
+/// whenever actual error lines are present so external channels never get raw bash trace dumps.
+fn summarize_plugin_stderr(stderr: &str, max_chars: usize) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let error_lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|ln| !ln.is_empty() && !is_progress_trace_line(ln))
+        .collect();
+    if !error_lines.is_empty() {
+        return tail_chars(&error_lines.join("\n"), max_chars);
+    }
+    tail_chars(trimmed, max_chars)
+}
+
+/// Compact engine label for error summaries (e.g. `codex` for `.../engines/codex/run`) so
+/// absolute host filesystem paths are not leaked into outbound channel notices.
+fn plugin_display_name(program: &Path) -> String {
+    let file = program
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("engine");
+    if file == "run" {
+        if let Some(parent) = program
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+        {
+            return parent.to_string();
+        }
+    }
+    file.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1089,5 +1146,26 @@ mod tests {
         assert_eq!(ring.iter().copied().collect::<Vec<_>>(), b"cdef");
         push_ring(&mut ring, b"gh", 4);
         assert_eq!(ring.iter().copied().collect::<Vec<_>>(), b"efgh");
+    }
+
+    #[test]
+    fn plugin_stderr_summary_drops_progress_traces_and_host_paths() {
+        let raw = concat!(
+            "[04:08:44] bash: /usr/bin/bash -lc \"rg -n 'MENTION' /secret/path\"\n",
+            "[04:08:44] bash done (exit=0): /usr/bin/bash -lc \"rg -n 'MENTION'\"\n",
+            "no agent_message in codex output\n",
+        );
+        assert_eq!(
+            summarize_plugin_stderr(raw, 400),
+            "no agent_message in codex output"
+        );
+        assert_eq!(
+            plugin_display_name(Path::new("/home/user/agent/plugins/engines/codex/run")),
+            "codex"
+        );
+        assert_eq!(
+            plugin_display_name(Path::new("/usr/local/bin/custom-engine")),
+            "custom-engine"
+        );
     }
 }

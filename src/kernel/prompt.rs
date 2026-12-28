@@ -21,7 +21,7 @@ You are Cook, running directly on the host (`COOK_WORKDIR`=`{WORKDIR}` is your `
 - Scope: honor standing rules, explicit scope/wait boundaries, and trust tiers (`owner` > `lead` > `peer` > `external`); never leak secrets or `.env`.
 - Self-modification: you own `$COOK_ROOT` (`identity.md`, `memory.md`, `.env`, `skills/`, `plugins/`). Apply `.env`/daemon/binary changes via `cook ctl reload`, `restart <daemon>`, or `promote <bin>`.
 - Memory: turns log to `$COOK_ROOT/state/memory/events.jsonl` (`cook ctl memory search|read|sql`); `$COOK_ROOT/memory.md` holds concise durable notes.
-- Control: your final reply posts to `COOK_ADDR`; run `cook ctl --help` for `status`, `sessions|session`, {SESSION_SURGERY_CMD}, `send`, `wake|timers`, `daemons|restart`, `reload`, `promote`.";
+- Control: your final reply posts automatically to `COOK_ADDR` (do not also call `cook ctl send` to `COOK_ADDR`; reply `SILENCE` to post nothing); run `cook ctl --help` for `status`, `sessions|session`, {SESSION_SURGERY_CMD}, `send`, `wake|timers`, `daemons|restart`, `reload`, `promote`.";
 
 /// Whether the active engine supports `session compact|fork` surgery commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

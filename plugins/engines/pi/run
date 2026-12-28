@@ -33,7 +33,7 @@ if os.environ.get("PI_LOAD_SKILLS", "").strip().lower() not in ("1", "true", "ye
 base_argv.extend(cfg["extra_args"])
 
 
-def _run_pi_once(session_flag: str | None, sid_arg: str | None) -> tuple[str | None, str, str | None, str | None, dict, str, int]:
+def _run_pi_once(session_flag: str | None, sid_arg: str | None) -> tuple[str | None, str, bool, str | None, str | None, dict, str, int]:
     argv = list(base_argv)
     if session_flag and sid_arg:
         argv.extend([session_flag, sid_arg])
@@ -41,6 +41,7 @@ def _run_pi_once(session_flag: str | None, sid_arg: str | None) -> tuple[str | N
 
     cur_sid = sid_arg
     reply = ""
+    saw_assistant_end = False
     served_model = None
     err_msg = None
     usage: dict = {}
@@ -79,8 +80,8 @@ def _run_pi_once(session_flag: str | None, sid_arg: str | None) -> tuple[str | N
                     if msg.get("stopReason") == "error":
                         err_msg = str(msg.get("errorMessage") or "upstream pi model error")
                     else:
-                        if text:
-                            reply = text
+                        saw_assistant_end = True
+                        reply = text
                         err_msg = None
                     if isinstance(msg.get("model"), str):
                         served_model = msg["model"]
@@ -93,20 +94,20 @@ def _run_pi_once(session_flag: str | None, sid_arg: str | None) -> tuple[str | N
         elif exc.stdout_tail and not err_msg:
             err_chunks.append(exc.stdout_tail)
     stderr_out_text = "\n".join(c for c in err_chunks if c).strip()
-    return cur_sid, reply, served_model, err_msg, usage, stderr_out_text, rc
+    return cur_sid, reply, saw_assistant_end, served_model, err_msg, usage, stderr_out_text, rc
 
 
-sid, response, served, last_error, usage_acc, stderr_text, exit_rc = _run_pi_once(
+sid, response, saw_assistant_end, served, last_error, usage_acc, stderr_text, exit_rc = _run_pi_once(
     "--session" if session_id else None, session_id
 )
 # When COOK_WORKDIR changes, `pi --session` exits 0 or 1 with a `[y/N]` fork prompt on stderr;
 # automatically fork the session non-interactively into the current workdir with zero history loss.
 low_err = stderr_text.lower()
-if not response and not last_error and session_id and (
+if not response and not saw_assistant_end and not last_error and session_id and (
     "different project" in low_err or "fork this session" in low_err
 ):
     emit_progress(f"pi: forking session {session_id[:12]} into current workdir")
-    sid, response, served, last_error, usage_acc, stderr_text, exit_rc = _run_pi_once("--fork", session_id)
+    sid, response, saw_assistant_end, served, last_error, usage_acc, stderr_text, exit_rc = _run_pi_once("--fork", session_id)
 
 if last_error:
     sys.stderr.write(f"pi error: {last_error[:400]}\n")
@@ -117,7 +118,7 @@ if exit_rc != 0:
     else:
         sys.stderr.write(f"pi exited with code {exit_rc}\n")
     sys.exit(exit_rc)
-if not response:
+if not response and not saw_assistant_end:
     if stderr_text:
         sys.stderr.write(stderr_text[-400:] + "\n")
     sys.stderr.write("no assistant reply in pi output\n")

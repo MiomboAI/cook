@@ -78,7 +78,7 @@ with prompt_file(prompt) as pfile:
         elif isinstance(payload.get("usage"), dict):
             merge_usage(usage_acc, extract_usage(payload["usage"]))
 
-if not completed or not response:
+if not completed or last_error:
     if last_error:
         sys.stderr.write(f"muse error: {last_error[:400]}\n")
     else:

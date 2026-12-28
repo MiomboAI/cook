@@ -172,7 +172,8 @@ def cmd_read(cfg: dict[str, Any], args: list[str]) -> None:
     finally:
         client.close()
     for m in res.get("messages") or []:
-        m["trust_tier"] = classify_sender(cfg, str(m.get("sender") or "")) or "untrusted"
+        sender = str(m.get("sender") or "").strip().lower()
+        m["trust_tier"] = "self" if sender == cfg["name"] else (classify_sender(cfg, sender) or "untrusted")
     emit(res)
 
 
@@ -184,7 +185,8 @@ def cmd_who(cfg: dict[str, Any]) -> None:
         client.close()
     peers = res.get("peers") or []
     for p in peers:
-        p["trust_tier"] = classify_sender(cfg, str(p.get("name") or "")) or "untrusted"
+        pname = str(p.get("name") or "").strip().lower()
+        p["trust_tier"] = "self" if pname == cfg["name"] else (classify_sender(cfg, pname) or "untrusted")
     emit({
         "me": cfg["name"],
         "board": cfg["board"],

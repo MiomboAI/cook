@@ -84,6 +84,21 @@ impl ApiProtocol {
     }
 }
 
+fn normalize_service_tier(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("default")
+        || trimmed.eq_ignore_ascii_case("standard")
+        || trimmed.eq_ignore_ascii_case("disabled")
+    {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 /// Static configuration for [`ApiEngine`].
 #[derive(Clone)]
 pub struct ApiConfig {
@@ -430,7 +445,8 @@ impl ApiConfig {
             lookup(&["COOK_FALLBACK_SERVICE_TIER"])
         } else {
             lookup(&["COOK_SERVICE_TIER"])
-        };
+        }
+        .and_then(|v| normalize_service_tier(&v));
         let default_max_tokens = match protocol {
             ApiProtocol::OpenAi | ApiProtocol::OpenAiResponses => None,
             ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
@@ -733,11 +749,7 @@ impl Engine for ApiEngine {
                 };
             }
             if let Some(tier) = tier_override {
-                cfg.service_tier = if tier.is_empty() || tier.eq_ignore_ascii_case("default") {
-                    None
-                } else {
-                    Some(tier.to_string())
-                };
+                cfg.service_tier = normalize_service_tier(tier);
             }
             if let Some(steps) = max_steps_override {
                 cfg.max_tool_steps = steps;
@@ -1801,5 +1813,16 @@ mod tests {
             t0.elapsed()
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn normalize_service_tier_treats_disable_tokens_as_none() {
+        for off in [
+            "", "  ", "off", "OFF", "none", "default", "standard", "disabled",
+        ] {
+            assert_eq!(normalize_service_tier(off), None, "input {off:?}");
+        }
+        assert_eq!(normalize_service_tier("fast").as_deref(), Some("fast"));
+        assert_eq!(normalize_service_tier(" flex ").as_deref(), Some("flex"));
     }
 }

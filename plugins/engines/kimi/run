@@ -114,6 +114,7 @@ def main() -> None:
     sid = session_id
     final_reply = ""
     last_text = ""
+    saw_final_assistant = False
     usage_acc: dict = {}
     try:
         for ev in run_cli_stream(argv, capture_stderr=True):
@@ -121,10 +122,11 @@ def main() -> None:
             if role == "assistant":
                 content = ev.get("content")
                 tool_calls = ev.get("tool_calls") or []
+                if not tool_calls and isinstance(content, str):
+                    saw_final_assistant = True
+                    final_reply = content
                 if isinstance(content, str) and content.strip():
                     last_text = content
-                    if not tool_calls:
-                        final_reply = content
                 for tc in tool_calls:
                     fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
                     if fn.get("name"):
@@ -144,8 +146,8 @@ def main() -> None:
             sys.stderr.write(f"kimi: {raw[-400:]}\n")
         sys.exit(exc.returncode)
 
-    response = final_reply or last_text
-    if not response:
+    response = final_reply if saw_final_assistant else last_text
+    if not response and not saw_final_assistant:
         sys.stderr.write("no assistant content in kimi output\n")
         sys.exit(1)
     emit_turn(response=response, session_id=sid, served_model=model, usage=usage_acc or None)

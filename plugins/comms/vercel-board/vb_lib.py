@@ -21,34 +21,7 @@ from cook_plugin import classify_trust, extract_mentions, load_env, now_ms
 
 CHAN_RE = re.compile(r"^[a-z0-9][a-z0-9_./-]{0,63}$")
 MSG_ID_RE = re.compile(r"^#?[A-Za-z0-9_-]{1,80}$")
-_VB_BRACKET_MENTION_RE = re.compile(r"@\[[^\]]*\+([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})\]")
-_VB_ANY_BRACKET_RE = re.compile(r"@\[[^\]]+\]")
-_VB_SCOPED_MENTION_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])@[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}/([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})(?![A-Za-z0-9_-])"
-)
-_VB_BARE_MENTION_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})(?![A-Za-z0-9_-])"
-)
-
-
-def extract_vb_mentions(text: str) -> set[str]:
-    """Extract lowercase profile handles from hosted Vercel Board mention forms.
-
-    Handles all three wire/authoring formats without path or prefix false positives:
-      - Canonical principal tokens: `@[vercel:user:<id>+engineer]` -> `engineer`
-      - Scoped handles:             `@derekblair/engineer`         -> `engineer`
-      - Bare handles:               `@engineer`, `@all`            -> `engineer`, `all`
-    """
-    found: set[str] = set()
-    for m in _VB_BRACKET_MENTION_RE.findall(text):
-        found.add(m.lower())
-    stripped = _VB_ANY_BRACKET_RE.sub(" ", text)
-    for m in _VB_SCOPED_MENTION_RE.findall(stripped):
-        found.add(m.lower())
-    stripped = _VB_SCOPED_MENTION_RE.sub(" ", stripped)
-    for m in _VB_BARE_MENTION_RE.findall(stripped):
-        found.add(m.lower())
-    return found
+extract_vb_mentions = extract_mentions
 
 
 def _split_csv(raw: str) -> list[str]:

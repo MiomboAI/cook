@@ -512,12 +512,28 @@ class DirWatcher:
 # Shared local-first trust & @mention helpers (used across comms plugins)
 # ---------------------------------------------------------------------------
 
-_MENTION_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9_.-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})")
+_MENTION_BRACKET_RE = re.compile(r"@\[[^\]]*\+([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})\]")
+_MENTION_ANY_BRACKET_RE = re.compile(r"@\[[^\]]+\]")
+_MENTION_SCOPED_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])@[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}/([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})(?![A-Za-z0-9_-])"
+)
+_MENTION_HANDLE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})(?![A-Za-z0-9_-])"
+)
 
 
 def extract_mentions(text: str) -> set[str]:
-    """Extract lowercase `@handle` mentions from message text (ignoring email addresses)."""
-    return {m.lower() for m in _MENTION_HANDLE_RE.findall(text)}
+    """Extract lowercase handle mentions from message text (ignoring emails and paths).
+
+    Supports bare (`@engineer`), scoped (`@derekblair/engineer`), and bracketed canonical
+    principal tokens (`@[vercel:user:<id>+engineer]`).
+    """
+    found = {m.lower() for m in _MENTION_BRACKET_RE.findall(text)}
+    stripped = _MENTION_ANY_BRACKET_RE.sub(" ", text)
+    found.update(m.lower() for m in _MENTION_SCOPED_RE.findall(stripped))
+    stripped = _MENTION_SCOPED_RE.sub(" ", stripped)
+    found.update(m.lower() for m in _MENTION_HANDLE_RE.findall(stripped))
+    return found
 
 
 def classify_trust(
@@ -573,6 +589,9 @@ def engine_config(plugin_file: str | Path) -> dict[str, Any]:
         )
         return val
 
+    raw_tier = _pick("SERVICE_TIER", "default_service_tier")
+    service_tier = "" if raw_tier.lower() in ("off", "none", "default", "standard", "disabled") else raw_tier
+
     binary = (
         os.environ.get(f"{prefix}_BIN", "").strip()
         or str(manifest.get("binary") or name).strip()
@@ -589,7 +608,7 @@ def engine_config(plugin_file: str | Path) -> dict[str, Any]:
         "binary": binary,
         "model": _pick("MODEL", "default_model"),
         "effort": _pick("EFFORT", "default_effort"),
-        "service_tier": _pick("SERVICE_TIER", "default_service_tier"),
+        "service_tier": service_tier,
         "extra_args": extra_args,
         "session_id": os.environ.get("COOK_SESSION_ID", "").strip() or None,
     }
@@ -1276,8 +1295,8 @@ def run_messages_stream(
         sys.stderr.write(f"no result in {engine} output\n")
         sys.exit(1)
     text = result_ev.get("result")
-    if result_ev.get("is_error") or not isinstance(text, str) or not text:
-        sub = result_ev.get("subtype")
+    sub = result_ev.get("subtype")
+    if result_ev.get("is_error") or not isinstance(text, str) or (not text and sub not in (None, "success")):
         detail = extract_error_message(result_ev) or f"no result in {engine} output{f' (subtype {sub})' if sub else ''}"
         sys.stderr.write(f"{engine}: {' '.join(str(detail).split())[:400]}\n")
         sys.exit(1)

@@ -45,13 +45,15 @@ argv.extend([
 ])
 if effort:
     argv.extend(["-c", f"model_reasoning_effort={json.dumps(effort)}"])
-if tier:
+if tier and tier.lower() not in ("off", "none", "default", "standard", "disabled"):
     argv.extend(["-c", f"service_tier={json.dumps(tier)}"])
 argv.extend(cfg["extra_args"])
 argv.append("-")
 
 sid = session_id
 response = ""
+saw_agent_message = False
+saw_turn_completed = False
 last_error = None
 usage_acc: dict = {}
 stream = StreamEmitter()  # codex reports whole messages only, so this streams per message
@@ -63,8 +65,10 @@ for ev in run_cli_stream(argv, stdin_text=prompt):
     elif t == "thread.started" and isinstance(ev.get("thread_id"), str):
         sid = ev["thread_id"]
         emit_progress(f"codex session {sid[:12]}")
-    elif t == "turn.completed" and isinstance(ev.get("usage"), dict):
-        merge_usage(usage_acc, extract_usage(ev["usage"]))
+    elif t == "turn.completed":
+        saw_turn_completed = True
+        if isinstance(ev.get("usage"), dict):
+            merge_usage(usage_acc, extract_usage(ev["usage"]))
     elif t in ("item.started", "item.updated"):
         item = ev.get("item") or {}
         itype = item.get("type")
@@ -90,9 +94,11 @@ for ev in run_cli_stream(argv, stdin_text=prompt):
         itype = item.get("type")
         iid = str(item.get("id") or "")
         if itype == "agent_message" and isinstance(item.get("text"), str):
+            saw_agent_message = True
             response = item["text"]
             last_error = None
-            stream.set(response)
+            if response.strip():
+                stream.set(response)
         elif itype == "todo_list" and isinstance(item.get("items"), list):
             tracker.set_plan([
                 (str(it.get("text") or ""), "complete" if it.get("completed") else "pending")
@@ -111,7 +117,7 @@ for ev in run_cli_stream(argv, stdin_text=prompt):
 if last_error:
     sys.stderr.write(f"codex error: {last_error[:400]}\n")
     sys.exit(1)
-if not response:
+if not response and not saw_agent_message and not saw_turn_completed:
     sys.stderr.write("no agent_message in codex output\n")
     sys.exit(1)
 emit_turn(response=response, session_id=sid, served_model=model, usage=usage_acc or None)

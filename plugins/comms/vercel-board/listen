@@ -40,11 +40,13 @@ from vb_lib import (
     parse_vb_addr,
     route_inbound,
     run_vb,
+    send_vb_text,
     spawn_vb_tail,
 )
 
 MAX_SEEN_IDS = 1000
-MAX_BOT_HOPS = 6
+MAX_BOT_HOPS = max(1, int(os.environ.get("VERCEL_BOARD_MAX_BOT_HOPS") or 6))
+BOT_HOP_WINDOW_SECS = max(1.0, float(os.environ.get("VERCEL_BOARD_BOT_HOP_WINDOW_SECS") or 90.0))
 STREAM_EDIT_THROTTLE_SECS = 0.55
 
 
@@ -75,7 +77,7 @@ def main() -> int:
     state_lock = threading.Lock()
     seen_list, cursor = _load_state(state_path)
     seen_set = set(seen_list)
-    bot_hops_by_addr: dict[str, int] = {}
+    bot_hops_by_addr: dict[str, list[float]] = {}
     backfill = os.environ.get("VERCEL_BOARD_BACKFILL", "").strip().lower() in ("1", "true", "yes")
 
     def _save_state_locked() -> None:
@@ -132,14 +134,27 @@ def main() -> int:
         event = route_inbound(cfg, msg)
         if event is not None:
             addr = str(event["addr"])
-            # Prevent infinite agent-to-agent reply loops on hosted Vercel Board.
+            # Sliding-window circuit breaker prevents rapid bot ping-pong loops without
+            # silencing long-running multi-agent research threads after 6 lifetime mentions.
             if event.get("from_bot"):
+                now_m = time.monotonic()
                 with state_lock:
-                    hops = bot_hops_by_addr.get(addr, 0) + 1
-                    bot_hops_by_addr[addr] = hops
-                    if len(bot_hops_by_addr) > 512:
-                        bot_hops_by_addr.pop(next(iter(bot_hops_by_addr)))
-                if hops > MAX_BOT_HOPS:
+                    recent = [t for t in bot_hops_by_addr.get(addr, []) if (now_m - t) <= BOT_HOP_WINDOW_SECS]
+                    if len(recent) >= MAX_BOT_HOPS:
+                        bot_hops_by_addr[addr] = recent
+                        dropped = True
+                    else:
+                        recent.append(now_m)
+                        bot_hops_by_addr[addr] = recent
+                        if len(bot_hops_by_addr) > 512:
+                            bot_hops_by_addr.pop(next(iter(bot_hops_by_addr)))
+                        dropped = False
+                if dropped:
+                    print(
+                        f"vercel-board: rate-limited bot loop on {addr} ({MAX_BOT_HOPS} wakes/{BOT_HOP_WINDOW_SECS:.0f}s); dropping {mid}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     _mark_seen(mid, new_cursor=new_cursor)
                     return
             else:
@@ -211,12 +226,7 @@ def main() -> int:
                         now_m = time.monotonic()
                         if is_partial:
                             if draft is None:
-                                argv = (
-                                    ["reply", thread_id, text, "--json", "--as", cfg["profile"]]
-                                    if thread_id
-                                    else ["post", ch, text, "--json", "--as", cfg["profile"]]
-                                )
-                                posted = run_vb(cfg, argv)
+                                posted = send_vb_text(cfg, "reply" if thread_id else "post", thread_id or ch, text)
                                 pid = extract_posted_id(posted)
                                 if pid:
                                     _mark_seen(pid)
@@ -227,7 +237,7 @@ def main() -> int:
                                 pid, last_m, last_txt = draft
                                 if text != last_txt and (now_m - last_m) >= STREAM_EDIT_THROTTLE_SECS:
                                     try:
-                                        run_vb(cfg, ["edit", pid, text, "--json", "--as", cfg["profile"]])
+                                        send_vb_text(cfg, "edit", pid, text)
                                         live_drafts[draft_key] = (pid, now_m, text)
                                     except Exception:
                                         pass
@@ -237,26 +247,16 @@ def main() -> int:
                                 pid, _, last_txt = draft
                                 if text != last_txt:
                                     try:
-                                        run_vb(cfg, ["edit", pid, text, "--json", "--as", cfg["profile"]])
+                                        send_vb_text(cfg, "edit", pid, text)
                                     except Exception:
                                         # Fall back to posting final message if edit is unsupported.
-                                        argv = (
-                                            ["reply", thread_id, text, "--json", "--as", cfg["profile"]]
-                                            if thread_id
-                                            else ["post", ch, text, "--json", "--as", cfg["profile"]]
-                                        )
-                                        posted = run_vb(cfg, argv)
+                                        posted = send_vb_text(cfg, "reply" if thread_id else "post", thread_id or ch, text)
                                         npid = extract_posted_id(posted)
                                         if npid:
                                             _mark_seen(npid)
                                 live_drafts.pop(draft_key, None)
                             else:
-                                argv = (
-                                    ["reply", thread_id, text, "--json", "--as", cfg["profile"]]
-                                    if thread_id
-                                    else ["post", ch, text, "--json", "--as", cfg["profile"]]
-                                )
-                                posted = run_vb(cfg, argv)
+                                posted = send_vb_text(cfg, "reply" if thread_id else "post", thread_id or ch, text)
                                 pid = extract_posted_id(posted)
                                 if pid:
                                     _mark_seen(pid)

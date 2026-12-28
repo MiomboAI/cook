@@ -21,6 +21,34 @@ from cook_plugin import classify_trust, extract_mentions, load_env, now_ms
 
 CHAN_RE = re.compile(r"^[a-z0-9][a-z0-9_./-]{0,63}$")
 MSG_ID_RE = re.compile(r"^#?[A-Za-z0-9_-]{1,80}$")
+_VB_BRACKET_MENTION_RE = re.compile(r"@\[[^\]]*\+([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})\]")
+_VB_ANY_BRACKET_RE = re.compile(r"@\[[^\]]+\]")
+_VB_SCOPED_MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])@[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}/([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})(?![A-Za-z0-9_-])"
+)
+_VB_BARE_MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})(?![A-Za-z0-9_-])"
+)
+
+
+def extract_vb_mentions(text: str) -> set[str]:
+    """Extract lowercase profile handles from hosted Vercel Board mention forms.
+
+    Handles all three wire/authoring formats without path or prefix false positives:
+      - Canonical principal tokens: `@[vercel:user:<id>+engineer]` -> `engineer`
+      - Scoped handles:             `@derekblair/engineer`         -> `engineer`
+      - Bare handles:               `@engineer`, `@all`            -> `engineer`, `all`
+    """
+    found: set[str] = set()
+    for m in _VB_BRACKET_MENTION_RE.findall(text):
+        found.add(m.lower())
+    stripped = _VB_ANY_BRACKET_RE.sub(" ", text)
+    for m in _VB_SCOPED_MENTION_RE.findall(stripped):
+        found.add(m.lower())
+    stripped = _VB_SCOPED_MENTION_RE.sub(" ", stripped)
+    for m in _VB_BARE_MENTION_RE.findall(stripped):
+        found.add(m.lower())
+    return found
 
 
 def _split_csv(raw: str) -> list[str]:
@@ -131,14 +159,21 @@ def build_vb_argv(cfg: dict[str, Any], args: list[str]) -> list[str]:
     return argv
 
 
-def run_vb(cfg: dict[str, Any], args: list[str], *, timeout: float | None = 30.0) -> Any:
+def run_vb(
+    cfg: dict[str, Any],
+    args: list[str],
+    *,
+    timeout: float | None = 30.0,
+    input_text: str | None = None,
+) -> Any:
     """Execute the configured `vb` binary and parse JSON output (falling back to plain text)."""
     argv = build_vb_argv(cfg, args)
     try:
         proc = subprocess.run(
             argv,
             cwd=cfg["cwd"],
-            stdin=subprocess.DEVNULL,
+            input=input_text,
+            stdin=subprocess.DEVNULL if input_text is None else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -159,6 +194,22 @@ def run_vb(cfg: dict[str, Any], args: list[str], *, timeout: float | None = 30.0
         return json.loads(raw)
     except json.JSONDecodeError:
         return {"raw": raw}
+
+
+def send_vb_text(cfg: dict[str, Any], verb: str, target: str, text: str, *, timeout: float | None = 30.0) -> Any:
+    """Send `post`/`reply`/`edit` text safely, using `--file -` via stdin when text starts with `-`."""
+    if text.startswith("-"):
+        return run_vb(
+            cfg,
+            [verb, target, "--file", "-", "--json", "--as", cfg["profile"]],
+            timeout=timeout,
+            input_text=text,
+        )
+    return run_vb(
+        cfg,
+        [verb, target, text, "--json", "--as", cfg["profile"]],
+        timeout=timeout,
+    )
 
 
 def spawn_vb_tail(
@@ -336,7 +387,7 @@ def route_inbound(cfg: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any] | 
     if not text:
         return None
 
-    mentions = extract_mentions(text)
+    mentions = extract_vb_mentions(text)
     direct_hit = me in mentions or "all" in mentions
     addressed_to_other = bool(mentions) and not direct_hit
     if not direct_hit and mode != "ambient":

@@ -13,7 +13,7 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE.parents[1] / "lib"))
 
 from cook_plugin import cook_root
-from vb_lib import classify_sender, extract_messages, load_vb_config, parse_vb_addr, run_vb
+from vb_lib import classify_sender, extract_messages, load_vb_config, parse_vb_addr, run_vb, send_vb_text
 
 
 def emit(obj: Any) -> None:
@@ -44,16 +44,11 @@ def main() -> int:
                 raise ValueError("usage: cook ctl send vercel-board:<chan:C|thread:C:ID> <text...>")
             ch, thread_id = parse_vb_addr(rest[0])
             text = " ".join(rest[1:]).strip()
-            argv = (
-                ["reply", thread_id, text, "--json", "--as", cfg["profile"]]
-                if thread_id
-                else ["post", ch, text, "--json", "--as", cfg["profile"]]
-            )
-            emit(run_vb(cfg, argv))
+            emit(send_vb_text(cfg, "reply" if thread_id else "post", thread_id or ch, text))
         elif cmd == "edit":
             if len(rest) < 2:
                 raise ValueError("usage: cook ctl comms vercel-board edit <msg-id> <text...>")
-            emit(run_vb(cfg, ["edit", rest[0].lstrip("#"), " ".join(rest[1:]).strip(), "--json", "--as", cfg["profile"]]))
+            emit(send_vb_text(cfg, "edit", rest[0].lstrip("#"), " ".join(rest[1:]).strip()))
         elif cmd == "typing":
             if not rest:
                 raise ValueError("usage: cook ctl comms vercel-board typing <msg-id> [status]")
@@ -81,7 +76,10 @@ def main() -> int:
                     msgs = [m for m in msgs if m["id"] == thread_id or m.get("thread_id") == thread_id]
             msgs = msgs[-limit:]
             for m in msgs:
-                m["trust_tier"] = classify_sender(cfg, m["sender"]) or "untrusted"
+                if m["sender"] == cfg["profile"]:
+                    m["trust_tier"] = "self"
+                else:
+                    m["trust_tier"] = classify_sender(cfg, m["sender"]) or "untrusted"
             emit({"channel": ch, "thread_id": thread_id, "messages": msgs})
         elif cmd == "who":
             whoami = run_vb(cfg, ["whoami", "--json"])

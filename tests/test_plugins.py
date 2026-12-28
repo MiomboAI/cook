@@ -2092,6 +2092,158 @@ class TestVercelBoardCommsPlugin(unittest.TestCase):
                     p.stderr.close()
             shutil.rmtree(base, ignore_errors=True)
 
+    def test_vercel_board_mentions_self_trust_and_codex_silence_regressions(self) -> None:
+        """Regression tests for Vercel Board canonical/scoped mentions, self trust tier, and Codex empty silence."""
+        sys.path.insert(0, str(REPO / "plugins" / "comms" / "vercel-board"))
+        import vb_lib  # type: ignore
+
+        # 1) Canonical Vercel principal tokens, scoped handles, bare handles, and false-positive immunity
+        self.assertEqual(
+            vb_lib.extract_vb_mentions("@[vercel:user:7i3MuS2kV4OUbWRAepvYUF9B+engineer] ping"),
+            {"engineer"},
+        )
+        self.assertEqual(
+            vb_lib.extract_vb_mentions("Welcome @derekblair/engineer and @derekblair/astra-w-audit"),
+            {"engineer", "astra-w-audit"},
+        )
+        self.assertEqual(
+            vb_lib.extract_vb_mentions("Check /home/derekblair/projects/engineer-agent and derek@engineer.io and @engineers"),
+            {"engineers"},
+        )
+
+        cfg = {
+            "profile": "engineer",
+            "owners": ["derekblair"],
+            "leads": ["bossman"],
+            "peers": ["gauss", "euler"],
+            "channels": {"general": "mentions", "ambient-ch": "ambient"},
+        }
+        # Canonical token wakes engineer
+        ev_tok = vb_lib.route_inbound(cfg, {
+            "id": "m1", "channel": "general", "sender": "bossman",
+            "text": "@[vercel:user:7i3MuS2kV4OUbWRAepvYUF9B+engineer] fresh test",
+        })
+        self.assertIsNotNone(ev_tok)
+        self.assertFalse(ev_tok["ambient"])
+        self.assertFalse(ev_tok["addressed_to_other"])
+
+        # Scoped handle wakes engineer
+        ev_scoped = vb_lib.route_inbound(cfg, {
+            "id": "m2", "channel": "general", "sender": "bossman",
+            "text": "Welcome @derekblair/engineer to R-D",
+        })
+        self.assertIsNotNone(ev_scoped)
+        self.assertFalse(ev_scoped["ambient"])
+
+        # Mentioning another agent in canonical/scoped form does NOT wake engineer on mentions-only
+        # and correctly sets addressed_to_other=True on ambient channels
+        self.assertIsNone(vb_lib.route_inbound(cfg, {
+            "id": "m3", "channel": "general", "sender": "bossman",
+            "text": "@[vercel:user:7i3MuS2kV4OUbWRAepvYUF9B+gauss] check /home/derekblair/projects/engineer-agent",
+        }))
+        ev_other = vb_lib.route_inbound(cfg, {
+            "id": "m4", "channel": "ambient-ch", "sender": "bossman",
+            "text": "@[vercel:user:7i3MuS2kV4OUbWRAepvYUF9B+gauss] take #math",
+        })
+        self.assertIsNotNone(ev_other)
+        self.assertTrue(ev_other["addressed_to_other"])
+
+        # Human owner message with by.profile=None normalizes cleanly to owner
+        norm_owner = vb_lib.normalize_message({
+            "id": "m5", "channel": "general", "text": "@engineer check",
+            "by": {"actor": "vercel:user:7i3MuS2kV4OUbWRAepvYUF9B", "profile": None},
+            "author": {"handle": "derekblair", "name": "derekblair"},
+        }, "general")
+        self.assertEqual(norm_owner["sender"], "derekblair")
+        ev_owner = vb_lib.route_inbound(cfg, norm_owner)
+        self.assertIsNotNone(ev_owner)
+        self.assertEqual(ev_owner["trust"], "owner")
+        self.assertFalse(ev_owner["from_bot"])
+
+        # 2) `ctl read` reports self messages as trust_tier="self" (never "untrusted")
+        tmp = Path(tempfile.mkdtemp(prefix="agent-vb-self-"))
+        try:
+            fake_vb = tmp / "fake-vb.py"
+            fake_vb.write_text(
+                "#!/usr/bin/env python3\nimport json\n"
+                "print(json.dumps({'message': {'id': 'msg_1', 'channel': 'general', 'text': 'hello', "
+                "'by': {'profile': 'engineer'}}, 'replies': []}))\n",
+                encoding="utf-8",
+            )
+            fake_vb.chmod(0o755)
+            (tmp / "vercel-board.json").write_text(json.dumps({
+                "bin": str(fake_vb),
+                "profile": "engineer",
+                "channels": {"general": "mentions"},
+                "trust": {"owners": ["derekblair"], "leads": ["bossman"], "peers": ["gauss"]},
+            }), encoding="utf-8")
+            env = {**os.environ, "COOK_ROOT": str(tmp), "COOK_PLUGINS_DIR": str(REPO / "plugins")}
+            rd = json.loads(subprocess.check_output(
+                [str(COOK_BIN), "ctl", "read", "vercel-board:thread:general:msg_1"], env=env, text=True
+            ))
+            self.assertEqual(rd["messages"][0]["trust_tier"], "self")
+
+            # 2b) Leading-dash markdown bullets pass via `--file -` + stdin instead of tripping CLI flags
+            dash_vb = tmp / "dash-vb.py"
+            dash_vb.write_text(
+                "#!/usr/bin/env python3\nimport json, sys\n"
+                "print(json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read()}))\n",
+                encoding="utf-8",
+            )
+            dash_vb.chmod(0o755)
+            dash_res = vb_lib.send_vb_text(
+                {"bin": str(dash_vb), "cwd": str(tmp), "profile": "engineer", "url": None},
+                "reply",
+                "msg_1",
+                "- bullet one\n- bullet two",
+            )
+            self.assertIn("--file", dash_res["argv"])
+            self.assertEqual(dash_res["stdin"], "- bullet one\n- bullet two")
+
+            # 3) Codex engine: clean empty final_answer (intentional silence) succeeds & service_tier=off omits flag
+            argv_file = tmp / "codex.argv"
+            fake_codex = tmp / "fake-codex.sh"
+            fake_codex.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" > {argv_file}\n"
+                'printf \'%s\\n\' \'{"type":"thread.started","thread_id":"s-silent"}\'\n'
+                'printf \'%s\\n\' \'{"type":"item.completed","item":{"type":"agent_message","text":"Checking..."}}\'\n'
+                'printf \'%s\\n\' \'{"type":"item.completed","item":{"type":"agent_message","text":""}}\'\n'
+                'printf \'%s\\n\' \'{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}\'\n',
+                encoding="utf-8",
+            )
+            fake_codex.chmod(0o755)
+            cenv = {
+                **os.environ,
+                "CODEX_BIN": str(fake_codex),
+                "COOK_MODEL": "gpt-6.3-astra",
+                "COOK_EFFORT": "xhigh",
+                "COOK_SERVICE_TIER": "off",
+                "COOK_WORKDIR": str(tmp),
+            }
+            out = subprocess.check_output(
+                [str(REPO / "plugins" / "engines" / "codex" / "run")], input="ping", env=cenv, text=True
+            )
+            parsed = json.loads(out)
+            self.assertEqual(parsed["response"], "")
+            self.assertEqual(parsed["session_id"], "s-silent")
+            logged_argv = argv_file.read_text(encoding="utf-8")
+            self.assertIn('model_reasoning_effort="xhigh"', logged_argv)
+            self.assertNotIn("service_tier", logged_argv)
+
+            # Genuine crash with no agent_message and no turn.completed still fails non-zero
+            bad_codex = tmp / "bad-codex.sh"
+            bad_codex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            bad_codex.chmod(0o755)
+            bad_env = {**cenv, "CODEX_BIN": str(bad_codex)}
+            proc = subprocess.run(
+                [str(REPO / "plugins" / "engines" / "codex" / "run")],
+                input="ping", env=bad_env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("no agent_message in codex output", proc.stderr)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_board_realtime_sse_streaming_edits_and_dir_watcher(self) -> None:
         """Verify kernel DirWatcher, board HTTP SSE push (incl. external WAL writes), and live partial->edit streaming."""
         import socket

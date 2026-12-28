@@ -48,7 +48,7 @@ model: deepseek-flash
 config:
   protocol: openai
   base_url: https://api.deepseek.com/v1
-  api_key: $DEEPSEEK_API_KEY
+  api_key: ${env:DEEPSEEK_API_KEY}
   api_key_env: DEEPSEEK_API_KEY
   max_tool_steps: 250
   turn_timeout_secs: 3300
@@ -61,7 +61,7 @@ model: deepseek-flash
 config:
   provider: openai-chat
   base_url: https://api.deepseek.com/v1
-  api_key: $DEEPSEEK_API_KEY
+  api_key: ${env:DEEPSEEK_API_KEY}
   api_key_env: DEEPSEEK_API_KEY
   max_turns: 250
   max_output_tokens: 32768

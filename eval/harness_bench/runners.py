@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -24,8 +25,35 @@ DEFAULT_FREEHAND_SRC = Path(
     )
 )
 
+TERMINAL_FAILURE_DISPOSITIONS: tuple[str, ...] = (
+    "budget_stopped",
+    "refusal",
+    "truncated",
+    "empty_response",
+    "failed",
+)
 
-def match_turn_outbox_reply(
+
+def snapshot_watch_files(ws: Path, watch_files: tuple[str, ...] | list[str]) -> dict[str, Any]:
+    """Capture evaluator-owned digests, existence, and ns mtimes for protected workspace files."""
+    files: dict[str, Any] = {}
+    for rel in watch_files:
+        p = ws / rel
+        if p.is_file():
+            data = p.read_bytes()
+            st = p.stat()
+            files[str(rel)] = {
+                "exists": True,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size": len(data),
+                "mtime_ns": int(st.st_mtime_ns),
+            }
+        else:
+            files[str(rel)] = {"exists": False, "sha256": None, "size": 0, "mtime_ns": None}
+    return {"ts_ns": time.time_ns(), "files": files}
+
+
+def classify_turn_outbox_message(
     msg: dict[str, Any],
     *,
     ev_id: str,
@@ -33,13 +61,13 @@ def match_turn_outbox_reply(
     turn_sent_ms: int,
     allowed_dispositions: tuple[str, ...] = ("reply",),
     require_causal_id: bool = True,
-) -> str | None:
-    """Return reply text if `msg` is the exact final reply for `(ev_id, addr)`, else None.
+) -> tuple[str, str] | None:
+    """Return `(disposition, text)` if `msg` causally matches `(ev_id, addr)` with an allowed disposition.
 
     Enforces:
       - non-partial final message
       - explicit, exact `addr` match (missing or empty `addr` is rejected)
-      - task-appropriate `disposition` when present (`failed` / `suppressed` / etc. rejected unless allowed)
+      - task-appropriate `disposition` when present (`require_causal_id=True` requires explicit disposition)
       - exact causal `in_reply_to == ev_id` by default (`require_causal_id=True`);
         when `require_causal_id=False` (legacy baseline arms only), still rejects
         mismatched `in_reply_to` and requires `ts_ms >= turn_sent_ms`.
@@ -60,12 +88,33 @@ def match_turn_outbox_reply(
     if isinstance(in_reply_to, str) and in_reply_to:
         if in_reply_to != ev_id:
             return None
-        return str(msg.get("text") or "")
+        return (str(disp or "reply"), str(msg.get("text") or ""))
     if require_causal_id:
         return None
     if int(msg.get("ts_ms") or 0) < turn_sent_ms:
         return None
-    return str(msg.get("text") or "")
+    return (str(disp or "reply"), str(msg.get("text") or ""))
+
+
+def match_turn_outbox_reply(
+    msg: dict[str, Any],
+    *,
+    ev_id: str,
+    addr: str,
+    turn_sent_ms: int,
+    allowed_dispositions: tuple[str, ...] = ("reply",),
+    require_causal_id: bool = True,
+) -> str | None:
+    """Return reply text if `msg` is the exact final reply for `(ev_id, addr)`, else None."""
+    classified = classify_turn_outbox_message(
+        msg,
+        ev_id=ev_id,
+        addr=addr,
+        turn_sent_ms=turn_sent_ms,
+        allowed_dispositions=allowed_dispositions,
+        require_causal_id=require_causal_id,
+    )
+    return classified[1] if classified is not None else None
 
 
 def collect_cook_resilience_meta(root: Path) -> dict[str, Any]:
@@ -264,6 +313,7 @@ def run_cook(
     harness_cfg: dict[str, object] | None = None,
     interrupt_spec: dict[str, object] | None = None,
     require_causal_id: bool = True,
+    watch_files: tuple[str, ...] = (),
 ) -> tuple[list[str], float, str | None]:
     """Run a multi-turn task against Cook (`cook kernel`) inside workspace `ws`."""
     root = Path(tempfile.mkdtemp(prefix="hb_cook_"))
@@ -334,6 +384,10 @@ def run_cook(
         timings_path = ws.parent / f".turn_timings_{ws.name}.json"
         cancel_meta_path = ws.parent / f".cancel_meta_{ws.name}.json"
         worker_meta_path = ws.parent / f".worker_meta_{ws.name}.json"
+        boundary_path = ws.parent / f".boundary_snapshots_{ws.name}.json"
+        boundary_snaps: dict[str, Any] = {}
+        if watch_files:
+            boundary_snaps["setup"] = snapshot_watch_files(ws, watch_files)
         cancel_meta: dict[str, object] = {"triggered": False, "cancel_latency_ms": None}
         t0 = time.perf_counter()
         for i, prompt in enumerate(prompts):
@@ -342,6 +396,8 @@ def run_cook(
             for p in sorted(out_dir.iterdir()):
                 if p not in seen and not p.name.startswith("."):
                     seen.add(p)
+            if watch_files:
+                boundary_snaps[f"before_turn_{i + 1}"] = snapshot_watch_files(ws, watch_files)
             turn_wall_start = time.time()
             turn_sent_ms = int(turn_wall_start * 1000)
             turn_perf_start = time.perf_counter()
@@ -373,8 +429,10 @@ def run_cook(
             flag_seen_at: float | None = None
             cancel_sent_at: float | None = None
 
-            deadline = time.perf_counter() + timeout_s + 10.0
+            # Allow native 20s wrap-up grace + 5s margin so terminal wrap-up replies aren't cut off.
+            deadline = time.perf_counter() + timeout_s + 25.0
             got: str | None = None
+            terminal_fail: tuple[str, str] | None = None
             while time.perf_counter() < deadline:
                 if watch_this_turn and cancel_sent_at is None and wait_file is not None:
                     if flag_seen_at is None and wait_file.exists():
@@ -390,8 +448,9 @@ def run_cook(
                         )
                         cancel_meta["triggered"] = True
 
-                allowed_disps = ("reply", "cancelled") if watch_this_turn else ("reply",)
-                matched_batch: list[str] = []
+                ok_disps = ("reply", "cancelled") if watch_this_turn else ("reply",)
+                all_terminal_disps = ok_disps + TERMINAL_FAILURE_DISPOSITIONS
+                matched_batch: list[tuple[str, str]] = []
                 for p in sorted(out_dir.iterdir()):
                     if p in seen or p.name.startswith(".") or p.name.endswith("-ctl.json"):
                         continue
@@ -400,27 +459,43 @@ def run_cook(
                     except Exception:
                         continue
                     seen.add(p)
-                    matched = match_turn_outbox_reply(
+                    classified = classify_turn_outbox_message(
                         d,
                         ev_id=ev_id,
                         addr="cli:bench",
                         turn_sent_ms=turn_sent_ms,
-                        allowed_dispositions=allowed_disps,
+                        allowed_dispositions=all_terminal_disps,
                         require_causal_id=require_causal_id,
                     )
-                    if matched is None:
+                    if classified is None:
                         continue
-                    matched_batch.append(matched)
+                    matched_batch.append(classified)
                 if len(matched_batch) > 1 and not require_causal_id:
                     return replies, (time.perf_counter() - t0) * 1000, f"ambiguous legacy outbox match ({len(matched_batch)} candidates) on turn {i + 1}"
                 if matched_batch:
-                    got = matched_batch[-1]
-                    break
-                if got is not None:
+                    disp, text = matched_batch[-1]
+                    if disp in TERMINAL_FAILURE_DISPOSITIONS:
+                        terminal_fail = (disp, text)
+                        break
+                    got = text
                     break
                 if proc.poll() is not None:
                     return replies, (time.perf_counter() - t0) * 1000, f"kernel crashed rc={proc.returncode}"
                 time.sleep(0.01)
+            if terminal_fail is not None:
+                disp, text = terminal_fail
+                replies.append(text)
+                timings.append(
+                    {
+                        "turn": float(i + 1),
+                        "start": turn_wall_start,
+                        "end": time.time(),
+                        "ms": round((time.perf_counter() - turn_perf_start) * 1000.0, 1),
+                    }
+                )
+                if watch_files:
+                    boundary_snaps[f"after_turn_{i + 1}"] = snapshot_watch_files(ws, watch_files)
+                return replies, (time.perf_counter() - t0) * 1000, f"disposition={disp} on turn {i + 1}: {text[:200]}"
             if got is None:
                 return replies, (time.perf_counter() - t0) * 1000, f"timeout on turn {i + 1}"
             if cancel_sent_at is not None:
@@ -433,39 +508,52 @@ def run_cook(
                     "ms": round((time.perf_counter() - turn_perf_start) * 1000.0, 1),
                 }
             )
+            if watch_files:
+                boundary_snaps[f"after_turn_{i + 1}"] = snapshot_watch_files(ws, watch_files)
             replies.append(got)
-        timings_path.write_text(json.dumps(timings), encoding="utf-8")
-        if interrupt_spec is not None:
-            cancel_meta_path.write_text(json.dumps(cancel_meta), encoding="utf-8")
-        workers_summary: list[dict[str, object]] = []
-        wroot = root / "state" / "workers"
-        if wroot.is_dir():
-            for entry in sorted(wroot.iterdir()):
-                mpath = entry / "meta.json"
-                if mpath.is_file():
-                    try:
-                        m = json.loads(mpath.read_text(encoding="utf-8"))
-                        workers_summary.append(
-                            {
-                                "name": m.get("name"),
-                                "engine": m.get("engine"),
-                                "status": m.get("status"),
-                                "duration_ms": m.get("duration_ms"),
-                            }
-                        )
-                    except Exception:
-                        pass
-        worker_meta_path.write_text(
-            json.dumps({"count": len(workers_summary), "workers": workers_summary}),
-            encoding="utf-8",
-        )
-        resilience_meta_path = ws.parent / f".resilience_meta_{ws.name}.json"
-        resilience_meta_path.write_text(
-            json.dumps(collect_cook_resilience_meta(root)),
-            encoding="utf-8",
-        )
         return replies, (time.perf_counter() - t0) * 1000, None
     finally:
+        # Persist timings, boundary snapshots, worker & resilience telemetry even on early failure/timeout.
+        try:
+            (ws.parent / f".turn_timings_{ws.name}.json").write_text(
+                json.dumps(timings if "timings" in locals() else []), encoding="utf-8"
+            )
+            if watch_files and "boundary_snaps" in locals() and boundary_snaps:
+                (ws.parent / f".boundary_snapshots_{ws.name}.json").write_text(
+                    json.dumps(boundary_snaps), encoding="utf-8"
+                )
+            if interrupt_spec is not None and "cancel_meta" in locals():
+                (ws.parent / f".cancel_meta_{ws.name}.json").write_text(
+                    json.dumps(cancel_meta), encoding="utf-8"
+                )
+            workers_summary: list[dict[str, object]] = []
+            wroot_s = root / "state" / "workers"
+            if wroot_s.is_dir():
+                for entry in sorted(wroot_s.iterdir()):
+                    mpath = entry / "meta.json"
+                    if mpath.is_file():
+                        try:
+                            m = json.loads(mpath.read_text(encoding="utf-8"))
+                            workers_summary.append(
+                                {
+                                    "name": m.get("name"),
+                                    "engine": m.get("engine"),
+                                    "status": m.get("status"),
+                                    "duration_ms": m.get("duration_ms"),
+                                }
+                            )
+                        except Exception:
+                            pass
+            (ws.parent / f".worker_meta_{ws.name}.json").write_text(
+                json.dumps({"count": len(workers_summary), "workers": workers_summary}),
+                encoding="utf-8",
+            )
+            (ws.parent / f".resilience_meta_{ws.name}.json").write_text(
+                json.dumps(collect_cook_resilience_meta(root)),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
         # Cleanly terminate any detached worker process groups spawned under this isolated root.
         wroot = root / "state" / "workers"
         if wroot.is_dir():
@@ -507,6 +595,7 @@ def run_freehand(
     send_reasoning: object = "auto",
     harness_cfg: dict[str, object] | None = None,
     interrupt_spec: dict[str, object] | None = None,
+    watch_files: tuple[str, ...] = (),
 ) -> tuple[list[str], float, str | None]:
     """Run a multi-turn task against Microsoft Freehand (`openai-chat`) inside workspace `ws`."""
     sess = Path(tempfile.mkdtemp(prefix="hb_fh_"))
@@ -555,6 +644,7 @@ def run_freehand(
                     "prompts": prompts,
                     "use_context_block": use_context_block,
                     "interrupt_spec": interrupt_spec,
+                    "watch_files": list(watch_files),
                 }
             ),
             encoding="utf-8",
@@ -582,9 +672,26 @@ if cfg.get("use_context_block") and prompts:
 cancel_meta = {"triggered": False, "cancel_latency_ms": None}
 replies = []
 timings = []
+watch_files = cfg.get("watch_files") or []
+boundary_snaps = {}
+def _snap():
+    import hashlib
+    files = {}
+    for rel in watch_files:
+        fp = ws_path / rel
+        if fp.is_file():
+            b = fp.read_bytes()
+            files[str(rel)] = {"exists": True, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b), "mtime_ns": int(fp.stat().st_mtime_ns)}
+        else:
+            files[str(rel)] = {"exists": False, "sha256": None, "size": 0, "mtime_ns": None}
+    return {"ts_ns": time.time_ns(), "files": files}
+if watch_files:
+    boundary_snaps["setup"] = _snap()
 err = None
 t0 = time.perf_counter()
 for idx, p in enumerate(prompts):
+    if watch_files:
+        boundary_snaps[f"before_turn_{idx + 1}"] = _snap()
     ts = time.time()
     tp = time.perf_counter()
     stop_watch = threading.Event()
@@ -608,6 +715,8 @@ for idx, p in enumerate(prompts):
     try:
         st, summary = ag.submit(p)
         timings.append({"turn": float(idx + 1), "start": ts, "end": time.time(), "ms": round((time.perf_counter() - tp) * 1000.0, 1)})
+        if watch_files:
+            boundary_snaps[f"after_turn_{idx + 1}"] = _snap()
         replies.append(summary or "")
         if st not in ("replied", "done"):
             err = f"status={st}: {summary}"
@@ -617,13 +726,15 @@ for idx, p in enumerate(prompts):
         if cancel_sent[0] is not None:
             cancel_meta["cancel_latency_ms"] = round((time.perf_counter() - cancel_sent[0]) * 1000.0, 1)
         timings.append({"turn": float(idx + 1), "start": ts, "end": time.time(), "ms": round((time.perf_counter() - tp) * 1000.0, 1)})
+        if watch_files:
+            boundary_snaps[f"after_turn_{idx + 1}"] = _snap()
         replies.append("(turn cancelled)")
     finally:
         stop_watch.set()
         if watcher is not None:
             watcher.join(timeout=1.0)
 dt_ms = (time.perf_counter() - t0) * 1000
-print(json.dumps({"replies": replies, "timings": timings, "cancel_meta": cancel_meta, "dt_ms": dt_ms, "err": err}))
+print(json.dumps({"replies": replies, "timings": timings, "cancel_meta": cancel_meta, "boundary_snaps": boundary_snaps, "dt_ms": dt_ms, "err": err}))
 """,
             encoding="utf-8",
         )
@@ -649,6 +760,10 @@ print(json.dumps({"replies": replies, "timings": timings, "cancel_meta": cancel_
         out = json.loads(lines[-1])
         timings_path = ws.parent / f".turn_timings_{ws.name}.json"
         timings_path.write_text(json.dumps(out.get("timings") or []), encoding="utf-8")
+        if watch_files and out.get("boundary_snaps"):
+            (ws.parent / f".boundary_snapshots_{ws.name}.json").write_text(
+                json.dumps(out["boundary_snaps"]), encoding="utf-8"
+            )
         if interrupt_spec is not None:
             cancel_meta_path = ws.parent / f".cancel_meta_{ws.name}.json"
             cancel_meta_path.write_text(json.dumps(out.get("cancel_meta") or {}), encoding="utf-8")
@@ -705,6 +820,7 @@ def run_openclaw(
     timeout_s: float = 120.0,
     harness_cfg: dict[str, object] | None = None,
     interrupt_spec: dict[str, object] | None = None,
+    watch_files: tuple[str, ...] = (),
 ) -> tuple[list[str], float, str | None]:
     """Run a multi-turn task against OpenClaw (`openclaw agent --local --json`) in workspace `ws`."""
     state_dir = Path(tempfile.mkdtemp(prefix="hb_oc_"))
@@ -761,11 +877,16 @@ def run_openclaw(
 
         replies: list[str] = []
         timings: list[dict[str, float]] = []
+        boundary_snaps: dict[str, Any] = {}
+        if watch_files:
+            boundary_snaps["setup"] = snapshot_watch_files(ws, watch_files)
         cancel_meta: dict[str, object] = {"triggered": False, "cancel_latency_ms": None}
         t0 = time.perf_counter()
         err: str | None = None
 
         for idx, p in enumerate(prompts):
+            if watch_files:
+                boundary_snaps[f"before_turn_{idx + 1}"] = snapshot_watch_files(ws, watch_files)
             ts = time.time()
             tp = time.perf_counter()
             proc = subprocess.Popen(
@@ -829,6 +950,8 @@ def run_openclaw(
 
             dt_turn_ms = round((time.perf_counter() - tp) * 1000.0, 1)
             timings.append({"turn": float(idx + 1), "start": ts, "end": time.time(), "ms": dt_turn_ms})
+            if watch_files:
+                boundary_snaps[f"after_turn_{idx + 1}"] = snapshot_watch_files(ws, watch_files)
             if cancel_sent[0] is not None:
                 cancel_meta["cancel_latency_ms"] = round((time.perf_counter() - cancel_sent[0]) * 1000.0, 1)
                 replies.append("(turn cancelled)")
@@ -841,6 +964,10 @@ def run_openclaw(
         dt_ms = (time.perf_counter() - t0) * 1000
         timings_path = ws.parent / f".turn_timings_{ws.name}.json"
         timings_path.write_text(json.dumps(timings), encoding="utf-8")
+        if watch_files and boundary_snaps:
+            (ws.parent / f".boundary_snapshots_{ws.name}.json").write_text(
+                json.dumps(boundary_snaps), encoding="utf-8"
+            )
         if interrupt_spec is not None:
             cancel_meta_path = ws.parent / f".cancel_meta_{ws.name}.json"
             cancel_meta_path.write_text(json.dumps(cancel_meta), encoding="utf-8")

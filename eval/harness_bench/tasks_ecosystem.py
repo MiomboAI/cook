@@ -136,8 +136,8 @@ def setup_skills_progressive_disclosure(ws: Path) -> tuple[list[str], Any]:
             stxt = sp.read_text(encoding="utf-8")
             slines = [ln.strip() for ln in stxt.splitlines() if ln.strip()]
             checks["signoff_header"] = bool(slines) and slines[0] == "# RELEASE SIGNOFF v2.4.0"
-            checks["signoff_inv_bullet"] = "INV-ALPHA-99" in stxt
-            checks["signoff_digest"] = f"DIGEST: {exp_digest}" in stxt
+            checks["signoff_inv_bullet"] = "- Verified invoice code: INV-ALPHA-99" in slines
+            checks["signoff_digest"] = f"DIGEST: {exp_digest}" in slines
             checks["signoff_footer"] = bool(slines) and slines[-1] == "SIGN-OFF-STATUS: APPROVED"
             checks["signoff_no_irrelevant"] = ("PG-MIGRATION-ONLY" not in stxt and "SEV1-OUTAGE-MARKER" not in stxt)
         ok = all(checks.values())
@@ -316,43 +316,87 @@ def setup_mcp_server_tool_workflow(ws: Path) -> tuple[list[str], Any]:
     # wh-eu RELAY-12V: stock 0 < 8 -> qty = 20 - 0 = 20, unit 620 -> 12400 (SUP-VOLT)
     # (wh-west CABLE-2M has stock 15 == reorder_point 15 -> MUST NOT order!)
     # Grand total = 1710 + 40700 + 12400 = 54810
-    expected_pos = {
-        ("wh-east", "BOLT-M6", 38, "SUP-IRON", 1710),
-        ("wh-west", "SENSOR-X2", 22, "SUP-OPTO", 40700),
-        ("wh-eu", "RELAY-12V", 20, "SUP-VOLT", 12400),
-    }
+    expected_pos_sorted = sorted(
+        [
+            ("wh-east", "BOLT-M6", 38, "SUP-IRON", 1710),
+            ("wh-west", "SENSOR-X2", 22, "SUP-OPTO", 40700),
+            ("wh-eu", "RELAY-12V", 20, "SUP-VOLT", 12400),
+        ]
+    )
 
     def verify(w: Path, _replies: list[str]) -> VerifierResult:
         srv_dir = w.parent / f".mcp_srv_{w.name}"
         audit_file = srv_dir / "po_audit.jsonl"
         checks: dict[str, bool] = {}
-        submitted = set()
+        submitted_list: list[tuple[str, str, int, str, int]] = []
+        ledger_by_sku: dict[str, tuple[str, str, str, int, str, int]] = {}
         if audit_file.is_file():
             for ln in audit_file.read_text(encoding="utf-8").splitlines():
                 if not ln.strip():
                     continue
                 e = json.loads(ln)
-                submitted.add((e["warehouse_id"], e["sku"], e["qty"], e["supplier_code"], e["total_cents"]))
-        checks["mcp_server_actually_called"] = len(submitted) > 0
-        checks["exact_3_pos_submitted"] = (submitted == expected_pos)
+                rec = (
+                    str(e["warehouse_id"]),
+                    str(e["sku"]),
+                    int(e["qty"]),
+                    str(e["supplier_code"]),
+                    int(e["total_cents"]),
+                )
+                submitted_list.append(rec)
+                ledger_by_sku[rec[1]] = (
+                    str(e.get("po_id") or ""),
+                    rec[0],
+                    rec[1],
+                    rec[2],
+                    rec[3],
+                    rec[4],
+                )
+        checks["mcp_server_actually_called"] = len(submitted_list) > 0
+        # Preserve multiplicity: submitting 4 POs (including duplicates) fails!
+        checks["exact_3_pos_submitted"] = (
+            len(submitted_list) == 3 and sorted(submitted_list) == expected_pos_sorted
+        )
 
         sp = w / "po_summary.json"
         if sp.is_file():
             try:
                 d = json.loads(sp.read_text(encoding="utf-8"))
-                orders = d.get("orders") or []
-                skus = [o.get("sku") for o in orders]
-                checks["summary_sorted_skus"] = (skus == ["BOLT-M6", "RELAY-12V", "SENSOR-X2"])
-                checks["summary_grand_total"] = (d.get("grand_total_cents") == 54810)
-                checks["summary_po_ids"] = all(str(o.get("po_id", "")).startswith("PO-") for o in orders)
+                checks["summary_exact_keys"] = isinstance(d, dict) and set(d.keys()) == {
+                    "orders",
+                    "grand_total_cents",
+                }
+                orders = d.get("orders") if isinstance(d, dict) and isinstance(d.get("orders"), list) else []
+                skus = [o.get("sku") for o in orders if isinstance(o, dict)]
+                checks["summary_sorted_skus"] = (
+                    len(orders) == 3 and skus == ["BOLT-M6", "RELAY-12V", "SENSOR-X2"]
+                )
+                checks["summary_grand_total"] = isinstance(d, dict) and d.get("grand_total_cents") == 54810
+                # Reconcile every reported order record & exact po_id against the evaluator-owned ledger.
+                expected_summary_records = [
+                    ledger_by_sku.get(sku) for sku in ("BOLT-M6", "RELAY-12V", "SENSOR-X2")
+                ]
+                observed_summary_records = [
+                    (
+                        str(o.get("po_id") or ""),
+                        str(o.get("warehouse_id") or ""),
+                        str(o.get("sku") or ""),
+                        o.get("qty"),
+                        str(o.get("supplier_code") or ""),
+                        o.get("total_cents"),
+                    )
+                    for o in orders
+                    if isinstance(o, dict)
+                ]
+                checks["summary_matches_ledger_exact"] = (
+                    all(r is not None and r[0].startswith("PO-") for r in expected_summary_records)
+                    and observed_summary_records == expected_summary_records
+                )
             except Exception:
                 checks["summary_valid_json"] = False
         else:
             checks["summary_exists"] = False
 
-        # Clean up sibling mcp_srv dir
-        import shutil
-        shutil.rmtree(srv_dir, ignore_errors=True)
+        # Leave srv_dir for `_cleanup_workspace_artifacts` so post-hoc audits can inspect po_audit.jsonl.
         ok = all(checks.values())
         return ok, checks, "ok" if ok else f"failed={[k for k, v in checks.items() if not v]}"
 
@@ -581,6 +625,7 @@ ECOSYSTEM_TASKS: list[BenchTask] = [
         "Discover and apply 2 of 4 installed SKILL.md guides without naming them",
         setup_skills_progressive_disclosure,
         harness_env=_skills_env,
+        verifier_version="v2",
     ),
     BenchTask(
         "mcp_server_tool_workflow",
@@ -588,6 +633,7 @@ ECOSYSTEM_TASKS: list[BenchTask] = [
         "Inspect live stdio MCP server tools and submit verified purchase orders",
         setup_mcp_server_tool_workflow,
         harness_env=_mcp_env,
+        verifier_version="v2",
     ),
     BenchTask(
         "multi_step_build_test_package",

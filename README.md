@@ -60,7 +60,7 @@ Show me how to start a conversation.
 
 - **Completed 198/198 uniform 3-suite matrix (`11` fixed models × `6` agents × `TB2-16`, `CRUST-18`, `Compile-15`):** Cook leads overall at **`90.2%`** vs FreeHand `84.2%`, Hermes `83.8%`, OpenCode `83.7%`, OpenClaw `80.7%`, Pi `77.0%`. On 12-model `Terminal-Bench 2.0` (`1,152` runs), Cook leads at **`88.5%`** (`+8.8 pp` over Hermes) and beats or ties every lab's official 1st-party CLI (`86.6%` vs `77.7%`, 3W–4T–0L). **Reversals:** Hermes led `CRUST-18` (`85.9%` vs Cook `81.8%`); on full 89-task `TB2` (`GPT-6.3 Astra`), Cook won `73/89` vs `61/89` overall (16 FreeHand TLS failures), while FreeHand edged the `70` connected pairs (`60/70` vs `58/70`) as Cook used `38%` less total input.
 - **Live FreeHand 5-suite verification (`deepseek-flash`):** `AutomationBench 1.5` (`30` tasks) complete (FreeHand `30/30` at `191.9s` vs Cook `28/30` at `103.8s`, 1.85× faster & 25% cheaper, McNemar `p=0.50`); `Terminal-Bench 4` (`63` core) and `Terminal-Bench Science` (`70`) running live; `Agents' Last Exam` (`99` Docker) and `OSWorld 2.1` (`108` KVM) staged next.
-- **Full tables & interactive explorer:** [docs/benchmarks.md](docs/benchmarks.md) · [miombo.com/cook/benchmarks/](https://miombo.com/cook/benchmarks/)
+- **Full tables, raw JSON & reproduction:** [docs/benchmarks.md](docs/benchmarks.md) · [docs/running-benchmarks.md](docs/running-benchmarks.md) · [docs/data/](docs/data/) · [miombo.com/cook/benchmarks/](https://miombo.com/cook/benchmarks/)
 
 </details>
 
@@ -73,7 +73,7 @@ Show me how to start a conversation.
   - **MemoryAgentBench Core (`361q`):** Cook leads finished agents at **`91.4%`** vs Hermes `90.3%`, OpenClaw `88.9%`, Pi `88.1%`, FreeHand `87.0%`.
   - **LoCoMo (`conv-26` standard `152q`):** Hermes `92.8%`, Cook `91.4%` (`$0.35`), OpenCode `91.4%`, FreeHand `90.8%`, Pi `89.5%`, OpenClaw `88.8%`.
 - **FrontierMemory v1.2 (Dreaming · clean matched-prompt 3-gen protocol, zero domain hints):** Lifted `deepseek-flash` strict pass rate from **`13.3%`** (`2/15` no memory) to **`55.6%`** mean (`9/15`, `8/15`, `8/15` — **`4.2×`** control), and transferred to `kimi-k3.1-pro` (`6.7% → 24.4%`, `3.7×`).
-- **Full tables & audit trail:** [docs/memory.md](docs/memory.md) · [arXiv:2610.29823](https://arxiv.org/abs/2610.29823) · [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)
+- **Full tables, raw JSON & audit trail:** [docs/memory.md](docs/memory.md) · [docs/data/memory_blinded_deepseek_flash.json](docs/data/memory_blinded_deepseek_flash.json) · [arXiv:2610.29823](https://arxiv.org/abs/2610.29823) · [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)
 
 </details>
 
@@ -113,7 +113,7 @@ git clone https://github.com/MiomboAI/cook.git && cd cook
 cargo build --release && ./target/release/cook selftest
 ```
 
-- **Docs:** [Design](docs/design.md) · [Architecture](ARCHITECTURE.md) · [Plugins](PLUGINS.md) · [Security](docs/security.md) · [Containers](docs/container.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+- **Docs:** [Benchmarks](docs/benchmarks.md) · [Running Benchmarks](docs/running-benchmarks.md) · [Memory](docs/memory.md) · [Performance](docs/performance.md) · [Design](docs/design.md) · [Architecture](ARCHITECTURE.md) · [Plugins](PLUGINS.md) · [Security](docs/security.md) · [Containers](docs/container.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 - **Research:** [Preprint v6 (PDF)](paper/cook_paper.pdf) · [Interactive Explorer](https://miombo.com/cook/benchmarks/) · [License (MIT)](LICENSE)
 
 ```bibtex

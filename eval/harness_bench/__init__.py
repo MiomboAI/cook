@@ -37,3 +37,10 @@ class BenchTask:
     # fires the harness's native cancel signal, records cancel latency outside `ws`, and
     # proceeds to the remaining turns.
     interrupt_spec: dict[str, Any] | None = None
+    # Optional relative file paths snapshotted by runners outside `ws` at setup and turn boundaries
+    # (enforces authorization-at-boundary checks without trusting post-hoc file mtimes alone).
+    watch_files: tuple[str, ...] = field(default_factory=tuple)
+    # Optional RHE-style behavioral contract metadata (requirement, applicability, exceptions).
+    behavior_contract: dict[str, Any] | None = None
+    # Explicit grader revision for longitudinal comparability when task prompts or checks tighten.
+    verifier_version: str = "v1"

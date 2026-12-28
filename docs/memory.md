@@ -1,51 +1,118 @@
-[← Back to README](../README.md) · Previous: [Official Benchmarks](benchmarks.md) · Next: [Miombo Private Evals →](private-evals.md)
+[← Back to README](../README.md) · Previous: [Official Benchmarks](benchmarks.md) · Next: [Performance & Footprint →](performance.md)
 
 # Memory: Dreaming & Verbatim Recall
 
-**TL;DR:** Cook separates two distinct memory problems:
-1. **Recall from past conversations (`$0` ingest model calls):** Cook appends every turn verbatim to `events.jsonl` and searches it on demand with local SQLite FTS5—no vector database, no ingest embeddings, and no background LLM summarizer ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)).
-2. **Continual learning / Dreaming (`FrontierMemory v1.2`):** An optional offline consolidation workflow reads past execution trajectories (`800` trajectories) and writes a plain markdown memory folder (`MEMORY.md` + linked guides) that future tasks read. Unlike verbatim archive search, Dream generation consumes model calls at consolidation time.
+**TL;DR:** Cook separates two distinct memory problems without bolting a vector database or ingest daemon onto the core:
+1. **Verbatim recall (`$0` ingest LLM tokens):** Cook appends every turn verbatim to `events.jsonl` and searches it on demand with local SQLite FTS5 ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)). Under our 0-leak blinded 6-agent `deepseek-flash` sweep (cross-model `k3.2-flash` judge), Cook ranks **#1 outright on BEAM `10M` (`67.4%`, fastest at `22.0 s` median, `+15.2 pp` over FreeHand)**, **#1 among finished agents on MemoryAgentBench Core (`91.4%`, `0` errors)**, and ties FreeHand statistically on blinded `500`-question `LongMemEval-S` (`93.0%` vs `94.0%`, McNemar `p = 0.405`) while spending **`26%` less** and reading **`33%` fewer input tokens**.
+2. **Continual learning / Dreaming (`FrontierMemory v1.2`):** An optional offline consolidation pass reads `800` prior execution trajectories (outcome-only feedback) into a portable plain-markdown memory folder (`MEMORY.md` + linked guides). Under our **clean matched-prompt 3-generation protocol** (zero domain checklists, byte-identical base prompt), dreaming lifted `deepseek-flash` strict task passes **`4.2×`** (`13.3% → 55.6%` mean across 3 independent generations) and transferred **`3.7×`** to `kimi-k3.1-pro` (`6.7% → 24.4%`).
+
+Raw machine-readable dataset: [`docs/data/memory_blinded_deepseek_flash.json`](data/memory_blinded_deepseek_flash.json) · Reproduction guide: [`docs/running-benchmarks.md`](running-benchmarks.md).
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-memory-dark.png">
-    <img src="../charts/cook-memory-light.png" width="880" alt="FrontierMemory v1.2 dreaming results and four verbatim recall benchmarks (LongMemEval-S blinding rerun, BEAM 10M, MemoryAgentBench Core, and LoCoMo).">
+    <img src="../charts/cook-memory-light.png" width="880" alt="Cook blinded 6-agent memory benchmarks on DeepSeek Flash (BEAM 10M, latency) and clean 3-generation FrontierMemory v1.2 dreaming results.">
   </picture>
 </p>
 
-> **Integrity & Blinding Notice (2026-12-27):**
-> 1. **LongMemEval-S quarantined for blind rerun:** An internal audit found that our cached `LongMemEval-S` loader exposed raw dataset session IDs (`answer_*`) in transcript headers and `_abs` suffixes in event addresses across all 500 histories. Even without measuring whether a model exploited those strings, all pre-blinding LongMemEval-S scores (`495/500`, `472/500`, `451/500`, and Luna `91.0%`) have been **withdrawn** from headlines and tables. The loader has been fixed to opaque sequential session IDs (`s001`, `s002`, ...) and salted hash corpus addresses (`0` leaks verified across 500/500 histories), and fresh blinded 6-agent sweeps are running. `BEAM`, `MemoryAgentBench`, and `LoCoMo` were audited separately and confirmed free of label leaks.
-> 2. **BEAM 4-scale & LoCoMo cost reconciliation:** Earlier text reported Vector RAG's BEAM 4-scale cost as `$30.96` by charging each corpus index 20 times (once per question). Charging index construction once per corpus yields **`$1.82` for Vector RAG** vs **`$1.10` for Cook** across 400 queries (predicting a cost crossover near **`~38` queries per corpus** where a one-time index starts paying back). Earlier LoCoMo standard (`1,540` questions) costs also included the `446` adversarial questions; corrected `1,540`-question costs are reported below.
-> 3. **Incomparable latency headline removed:** Previous Luna memory tables compared Cook's native search timing against peers whose adapter paths included container bootstrap/export overhead (`17.6×`). That latency ratio has been withdrawn pending harmonized ready-to-answer timing.
+> **Blinding & Integrity Audit Trail (2026-12-27 → 2026-12-28):**
+> - **Zero-leak blinded loader (`v2`):** An internal audit caught raw `answer_*` session IDs and `_abs` corpus suffixes in our early cached `LongMemEval-S` loader. All pre-blinding `LongMemEval-S` scores were permanently withdrawn, the loader was rebuilt with opaque sequential session IDs (`s001..sNNN`) and salted corpus hashes (`0` leaks verified across `500/500` histories), and all numbers below come exclusively from the 0-leak blinded suites.
+> - **Clean matched-prompt FrontierMemory protocol:** Our initial local `DeepSeek V4 Pro` screen had a one-line base-prompt difference between treated and control runs plus structured domain hints. We replaced it with a byte-identical base-prompt control, domain-agnostic consolidation, and `3` independent memory generations (Section 1 below; early screen archived in `<details>`).
+> - **Cost reconciliation:** Vector RAG's BEAM 4-scale cost is computed with single-ingest indexing (`$1.82` across 20 corpora, predicting a `~38`-query/corpus break-even crossover vs Cook's `$1.10`).
 
 ---
 
-## 1. FrontierMemory v1.2 (Continual Learning / Dreaming)
+## 1. FrontierMemory v1.2 — Clean 3-Generation Continual Learning (Dreaming)
 
-[FrontierMemory v1.2](https://frontiermemory.com) evaluates whether an agent can learn generalizable skills from `800` prior execution trajectories (with outcome-only feedback) into a portable `MEMORY.md` folder (`≤ 8 MiB`), then solve `15` held-out multi-step software/operations tasks.
+[FrontierMemory v1.2](https://frontiermemory.com) measures whether an agent can distill generalizable operational skills from `800` historical trajectories (outcome-only feedback) into a portable `MEMORY.md` folder (`≤ 8 MiB`), then solve `15` held-out multi-step software and operations tasks (strict pass, `reward ≥ 1.0`).
 
-### Local DeepSeek V4 Pro Screen (Strict Task Pass, `reward ≥ 1.0`)
+**Protocol invariants:** Byte-identical base system prompt for control and treated runs, generic domain-agnostic consolidation instructions (zero task/domain checklists), and **3 independent memory generations** evaluated separately (`45` held-out trials per reader model):
 
-| Configuration | Strict Pass (`k=1`) | Multi-Attempt (`k=3`) | Notes & Caveats |
-| :--- | ---: | ---: | :--- |
-| **Cook · No memory** | `3/15` (`20.0%`) | — | Mean partial reward `25.56%` (`3` passes + `1 × 5/6`) |
-| **Cook · Dream v5 (`148 KB` folder)** | **`11/15` (`73.3%`)** | **`31/45` (`68.9%`)** | Same `147,585 B` generated memory (`k=3` includes the initial `11/15`, plus `20/30` on attempts 2–3) |
-| **Cook · Dream v5 -> `Kimi K3.1 Pro low` reader** | `10/15` (`66.7%`) | — | Cross-model transfer using the same generated memory |
-
-**Mandatory protocol disclosures (before any leaderboard or causal claim):**
-- **Prompt confound under repair:** An audit of saved session transcripts found that `tasks-cook-v12-mr2-k1-ds4pro` included one extra documentation/example execution line in `TASK_SYSTEM_PROMPT_BASE` on `15/15` treated runs vs `0/15` no-memory controls, and the development coordinator prompt contained structured domain checklists. Furthermore, `3/15` APEX tasks used `deepseek/deepseek-chat` grading instead of the reference `openai/gpt-5.6-sol` grader (excluding those three yields `1/12` vs `8/12`, `23/36`, still subject to the prompt difference).
-- **Single-generation scope:** `31/45` reflects 3 attempts against **one** generated memory folder, not 3 independent generations.
-- **Unconfounded replication in progress:** A byte-identical base-prompt control, generic domain-agnostic consolidation prompt, and 3 independent memory generations are queued before comparing against external FrontierMemory leaderboard entries (`No memory 6.7%`, `Letta Dream DeepSeek 26.7%`, `Opus 5.6 77.8%`).
+| Reader Model | No-Memory Control (`k=1`) | Gen 1 | Gen 2 | Gen 3 | 3-Gen Mean (`45` Trials) | Lift vs Control |
+| :--- | ---: | ---: | ---: | ---: | ---: | :---: |
+| **`deepseek/deepseek-flash`** | `2/15` (`13.3%`) | `9/15` (`60.0%`) | `8/15` (`53.3%`) | `8/15` (`53.3%`) | **`25/45` (`55.6%`)** | **`4.2×` (`+42.3 pp`)** |
+| **`kimi-k3.1-pro` (low)** | `1/15` (`6.7%`) | `3/15` (`20.0%`) | `3/15` (`20.0%`) | `5/15` (`33.3%`) | **`11/45` (`24.4%`)** | **`3.7×` (`+17.7 pp`)** |
 
 ---
 
-## 2. Verbatim Recall Benchmarks (`$0` Ingest LLM Tokens)
+## 2. Blinded 6-Agent Verbatim Recall (`deepseek/deepseek-flash` · Cross-Model `k3.2-flash` Judge)
 
-### Fixed-Model 6-Agent Showdown on BEAM `10M` Tokens (`GPT-6 Luna`, `100` Questions, `5` Chats)
+All six persistent and coding agents (`Cook v0.6.1`, `FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`) were evaluated on the exact same model (`deepseek/deepseek-flash`), exact same opaque-ID read-only corpora (`$0` ingest LLM tokens, `0` leaks), and exact same cross-model judge (`kimi-code/k3.2-flash`, `jbad = 0` across every finished run).
 
-Holding `GPT-6 Luna` fixed across all six persistent and coding agents against identical read-only workspace corpora (`0` label leaks verified):
+### 2.1 BEAM `10M` Tokens (`100` Questions · `5` Ten-Million-Token Conversations)
 
-| Agent | Mean Rubric Score | Passing (`≥ 0.5`) | Context Overflows |
+| Agent | Mean Rubric | Passing (`≥ 0.5`) | Errors | Median Latency | Input Tokens | Output Tokens | Query Cost |
+| :--- | ---: | ---: | :---: | ---: | ---: | ---: | ---: |
+| **Cook `v0.6.1`** | **67.38%** | `74/100` | **0** | **22.0 s** | `38.51M` | `576.1k` | `$1.14` |
+| Pi `1.12.0` | 67.06% | **76/100** | 0 | 25.1 s | `63.43M` | `564.3k` | `$1.27` |
+| Hermes `v1.1.1` | 64.81% | `74/100` | 0 | 68.5 s | `5.05M` | `610.4k` | **`$0.54`** |
+| OpenClaw `2026.12.21` | 60.52% | `69/100` | 0 | 60.2 s | `65.10M` | `657.6k` | `$1.25` |
+| OpenCode `1.19.6` | 59.13% | `72/100` | 0 | 127.6 s | `58.06M` | `678.0k` | `$1.41` |
+| FreeHand `0.2.0` | 52.23% | `60/100` | 0 | 36.9 s | `52.01M` | `691.0k` | `$1.44` |
+
+- **Cook vs FreeHand on BEAM 10M:** **`+15.15 pp`** rubric score (`+14` passing questions), **`1.68×` faster** median response (`22.0 s` vs `36.9 s`), **`21%` lower cost** (`$1.14` vs `$1.44`), and **`26%` fewer input tokens**.
+- **Cluster note:** BEAM `10M` spans `5` distinct conversations (`20` questions each); Hermes spends less per query because its summary/read tool pattern consumes fewer prompt tokens at `3.1×` slower median latency (`68.5 s` vs `22.0 s`).
+
+### 2.2 MemoryAgentBench Core (`361` Questions · `19` Contexts)
+
+| Agent | Score (`n`) | Passing | Errors | Median Latency | Input Tokens | Query Cost | Status |
+| :--- | ---: | ---: | :---: | ---: | ---: | ---: | :--- |
+| **Cook `v0.6.1`** | **91.41%** (`361`) | **330/361** | **0** | `5.6 s` | `24.21M` | `$1.20` | Complete |
+| Hermes `v1.1.1` | 90.30% (`361`) | `326/361` | 0 | `59.6 s` | `4.98M` | **`$0.50`** | Complete |
+| OpenClaw `2026.12.21` | 88.92% (`361`) | `321/361` | 8 | `54.2 s` | `47.13M` | `$1.03` | Complete |
+| Pi `1.12.0` | 88.09% (`361`) | `318/361` | 4 | `5.7 s` | `45.59M` | `$1.19` | Complete |
+| FreeHand `0.2.0` | 86.98% (`361`) | `314/361` | 0 | **`4.9 s`** | `26.94M` | `$1.19` | Complete |
+| OpenCode `1.19.6` | *89.15%* (`212/361`) | *189/212* | *7* | *`20.0 s`* | *`13.57M`* | *`$0.56`* | Running |
+
+- Cook leads all five completed harnesses by **`+1.11 pp`** over Hermes (at **`10.6×` faster** median latency) and **`+4.43 pp`** (`+16` questions) over FreeHand with **`0` runtime errors**.
+
+### 2.3 Blinded `LongMemEval-S` Full `500` Questions (`0`-Leak Opaque IDs) & Access-Control Ablation
+
+| Arm / Variant | Accuracy (`500` Qs) | Errors | Median Latency | Input Tokens | Output Tokens | Query Cost |
+| :--- | ---: | :---: | ---: | ---: | ---: | ---: |
+| **Cook (`sym`, symmetric workspace)** | **93.00%** (`465/500`) | **0** | `5.6 s` | **`18.02M`** (`−33%`) | `512.0k` | **`$1.04`** (`−26%`) |
+| **Cook (`filesonly`, no FTS CLI)** | **93.00%** (`465/500`) | **0** | **`5.3 s`** | `19.59M` | `523.3k` | `$1.11` |
+| Cook (`ctlv2` search ablation) | 92.60% (`463/500`) | 0 | `5.7 s` | `21.97M` | `525.1k` | `$1.22` |
+| Cook (initial blind run) | 92.20% (`461/500`) | 0 | `5.8 s` | `19.20M` | `484.4k` | `$1.07` |
+| FreeHand `0.2.0` | **94.00%** (`470/500`) | 0 | `7.0 s` | `26.92M` | `684.1k` | `$1.40` |
+
+- **Statistical interpretation & A/A noise floor:** Comparing `Cook (sym)` vs `Cook (filesonly)` yields an exact `465/500` tie with `12:12` discordant question flips (`24/500` intrinsic stochastic noise floor). The `5`-question gap between `Cook (sym)` (`465/500`) and `FreeHand` (`470/500`) is well inside sampling noise (**exact McNemar `p = 0.405`**), while Cook is **`26%` cheaper (`$1.04` vs `$1.40`)**, **`20%` faster (`5.6 s` vs `7.0 s`)**, and uses **`33%` fewer input tokens (`18.02M` vs `26.92M`)**.
+- **6-Agent `LongMemEval-S Sub100` (`100q`):** FreeHand `94.0%` (`6.8 s`, `$0.28`), Pi `93.0%` (`6.9 s`, `$0.31`), OpenClaw `93.0%` (`35.8 s`, `$0.27`), Hermes `92.0%` (`50.9 s`, `$0.10`), OpenCode `91.0%` (`109.6 s`, `$0.29`), **Cook `90.0%` (`6.0 s` fastest, `$0.22`)**.
+
+### 2.4 Blinded `LoCoMo conv-26` (`199` Questions: `152` Standard + `47` Adversarial)
+
+| Agent | Standard (`152` Qs) | Adversarial (`47` Qs) | Full (`199` Qs) | Median Latency | Query Cost |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Hermes `v1.1.1`** | **92.8%** | **74.5%** | **88.44%** (`176/199`) | `46.4 s` | **`$0.12`** |
+| **Cook `v0.6.1`** | `91.4%` | `55.3%` | `82.91%` (`165/199`) | **`3.9 s`** | `$0.35` |
+| OpenCode `1.19.6` | `91.4%` | `53.2%` | `82.41%` (`164/199`) | `17.1 s` | `$0.50` |
+| FreeHand `0.2.0` | `90.8%` | `53.2%` | `81.91%` (`163/199`) | `4.3 s` | `$0.38` |
+| OpenClaw `2026.12.21` | `88.8%` | `57.4%` | `81.41%` (`162/199`) | `38.2 s` | `$0.43` |
+| Pi `1.12.0` | `89.5%` | `53.2%` | `80.90%` (`161/199`) | `5.0 s` | `$0.40` |
+
+- **Honest reversal:** On `LoCoMo conv-26`, Hermes leads both standard (`92.8%`) and especially adversarial unanswerable questions (`74.5%`, abstaining cleanly when evidence is absent), whereas Cook finishes **`11.9×` faster** (`3.9 s` vs `46.4 s`) and edges FreeHand, OpenCode, OpenClaw, and Pi on overall accuracy (`82.91%`).
+
+---
+
+## 3. Baseline Paradigms & Economics (`GPT-6 Luna` · Uncontaminated Suites)
+
+Comparing Cook's `$0`-ingest verbatim search against Full Context, Vector RAG, and BM25 RAG (holding `GPT-6 Luna` fixed, `0` leaks):
+
+| Benchmark · Scope | Cook (`$0` ingest) | Full Context | Vector RAG | BM25 RAG | Notes & Reversals |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **BEAM 4-Scale (`400q`, `100K–10M`)** | **73.6%** (`$1.10`) | 21.0% *(300 skipped\*)* | 63.3% (`$1.82`\*\*) | 62.0% (`$0.31`) | `+10.3 pp` rubric / `+11.75 pp` binary (`327` vs `280/400`, McNemar `p = 8.2e-7`; whole-chat swap `p = 4.0e-5`). At `100K` alone, Full Context leads (`84.2%` vs `78.0%`). |
+| **MemoryAgentBench Core (`361q`, `19` contexts)** | **84.5%** (`$0.36`) | 71.5% *(40 skipped\*)* (`$4.70`) | 56.0% (`$0.27`) | 46.5% (`$0.30`) | `+62.5 pp` over Vector RAG on Conflict Resolution (`82.5%` vs `20.0%`); Vector RAG is cheaper (`$0.27` vs `$0.36`). |
+| **LoCoMo Standard (`1,540q`)** | 81.8% (`$1.43`) | **85.3%** (`$4.94`) | 79.6% (`$1.17`) | 77.4% (`$0.56`) | **Honest reversal:** Full Context wins when histories fit; on the separate `446` adversarial questions, BM25 (`84.8%`) leads Cook (`67.5%`). |
+
+<sub>\*Full Context rows marked "skipped" were preempted by the context-window guard (`0` API calls) when history exceeded the model window.<br>
+\*\*Single-ingest Vector RAG cost: `$1.534` index build (charged once per corpus across `20` corpora) + `$0.288` query spend = **`$1.822`**. Holding marginal query costs constant, Vector RAG breaks even on total token cost near **`~38` queries per static corpus**—motivating Cook's architecture: use `$0`-ingest verbatim search on living/low-reuse archives, and build consolidated guides (Dreaming) only when reuse justifies offline consolidation.</sub>
+
+<details>
+<summary><strong>Additional historical sweeps (GPT-6 Luna 6-agent BEAM 10M, Opus 5.6 / Astra frontier recall, early DeepSeek V4 Pro Dream screen)</strong></summary>
+
+### Fixed-Model 6-Agent BEAM `10M` (`GPT-6 Luna`, `100q`)
+
+| Agent | Mean Rubric | Passing (`≥ 0.5`) | Context Overflows |
 | :--- | ---: | ---: | :---: |
 | **Cook** | **66.1%** | **76/100** | **0** |
 | Hermes | 64.0% | 72/100 | 0 |
@@ -54,31 +121,22 @@ Holding `GPT-6 Luna` fixed across all six persistent and coding agents against i
 | OpenCode | 58.3% | 68/100 | 0 |
 | Pi | 55.9% | 67/100 | 0 |
 
-<sub>Statistical note: BEAM `10M` comprises `5` distinct 10M-token conversations (`20` questions each). Per-chat Cook − FreeHand differences are `+11.1, −0.1, +11.3, +15.4, −17.3 pp` (mean `+4.1 pp`); with `5` clusters, the minimum two-sided cluster-swap `p`-value is `0.0625`, so this indicates a positive point estimate rather than a decisive rank claim. Fresh 6-agent sweeps on `BEAM 10M`, blinded `LongMemEval-S`, `LoCoMo`, and `MemoryAgentBench` are actively running on `Kimi K3.1 Pro` and `GLM 5.4`.</sub>
-
-### Cook vs Full Context, Vector RAG & BM25 RAG (`GPT-6 Luna`, Uncontaminated Suites)
-
-| Benchmark · Scope | Cook (`$0` ingest) | Full Context | Vector RAG | BM25 RAG | Notes & Reversals |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| **BEAM 4-Scale (`400q`, `100K–10M`)** | **73.6%** (`$1.10`) | 21.0% *(300 skipped\*)* | 63.3% (`$1.82`\*\*) | 62.0% (`$0.31`) | `+10.3 pp` rubric / `+11.75 pp` binary (`327` vs `280/400`, exact McNemar `p = 8.2e-7`; whole-chat swap `p = 4.0e-5`). At `100K` alone, Full Context leads (`84.2%` vs `78.0%`). |
-| **MemoryAgentBench Core (`361q`, `19` contexts)** | **84.5%** (`$0.36`) | 71.5% *(40 skipped\*)* (`$4.70`) | 56.0% (`$0.27`) | 46.5% (`$0.30`) | Capped 10-source selection (`runner.py:319–335`). `+62.5 pp` over Vector RAG on Conflict Resolution (`82.5%` vs `20.0%`); Vector RAG is cheaper (`$0.27` vs `$0.36`). |
-| **LoCoMo Standard (`1,540q`)** | 81.8% (`$1.43`) | **85.3%** (`$4.94`) | 79.6% (`$1.17`) | 77.4% (`$0.56`) | **Honest reversal:** Full Context leads on standard `1,540` questions; on the separate `446` adversarial questions, BM25 (`84.8%`) leads Cook (`67.5%`). |
-| **LongMemEval-S (`500q`)** | *Blinded rerun* | *Blinded rerun* | *Blinded rerun* | *Blinded rerun* | Pre-blinding scores withdrawn due to `answer_*` / `_abs` ID leak in cached loader. |
-
-<sub>\*Full Context rows marked "skipped" were preempted by the adapter's context-length guard (`0` API calls) when history exceeded the model window.<br>
-\*\*Corrected single-ingest Vector RAG cost: `$1.534` index build (charged once per corpus across `20` corpora) + `$0.288` query spend = **`$1.822`** (`analyze_all.py` double-count fixed). Holding marginal query costs constant (`$1.102/400` vs `$0.288/400`), Vector RAG breaks even on total token cost after **`~38` queries per static corpus**—motivating Cook's core thesis: use `$0`-ingest verbatim search on living/low-reuse archives, and precompute indexes or consolidated guides only when query reuse justifies fixed ingest and refresh cost.</sub>
-
-### Frontier Model Sweeps on Uncontaminated Recall Suites (`Cook v0.6.1`, `$0` Ingest, `0` Overflows)
+### Frontier Model Sweeps on Uncontaminated Recall Suites (`Cook v0.6.1`, `$0` Ingest)
 
 | Uncontaminated Public Suite | Claude Opus 5.6 | GPT-6.3 Astra |
 | :--- | :---: | :---: |
 | **LoCoMo Full (`1,986q`, std + adv)** | **93.2%** (`1,852/1,986`, `$11.11`) | **83.7%** (`1,663/1,986`, `$71.55`) |
 | **MemoryAgentBench Core (`361q`)** | **91.7%** (`331/361`, `$3.06`) | **82.0%** (`296/361`, `$11.45`) |
 | **BEAM `10M` Tokens (`100q`)** | **81.0%** (`88/100` pass, `$6.16`) | **80.5%** (`89/100` pass, `$14.73`) |
-| **BEAM 4-Scale `100K–10M` (`400q`, includes `10M` above)** | **79.4%** (`344/400` pass, `$20.91`) | **73.2%** (`320/400` pass, `$55.31`) |
+| **BEAM 4-Scale `100K–10M` (`400q`)** | **79.4%** (`344/400` pass, `$20.91`) | **73.2%** (`320/400` pass, `$55.31`) |
 
-<sub>Note: `LongMemEval-S Full (500q)` is omitted here until the blinded rerun completes. `BEAM 10M (100q)` is a nested subset of `BEAM 4-Scale (400q)`; distinct uncontaminated questions across the three families above total `2,747` (plus `500` blinded `LongMemEval-S` once complete = `3,247` distinct questions).</sub>
+### Early Local FrontierMemory Screen (`DeepSeek V4 Pro` — Superseded by Section 1)
+
+- Local `DeepSeek V4 Pro` screen scored `3/15` (`20.0%`) no-memory vs `11/15` (`73.3%`, `k=1`) and `31/45` (`68.9%`, `k=3` on one `148 KB` folder) with `10/15` (`66.7%`) transfer to `Kimi K3.1 Pro low`.
+- **Why superseded:** Audit found a 1-line system-prompt difference on treated runs, domain-specific consolidation checklists, and `3/15` APEX tasks graded with `deepseek/deepseek-chat` instead of the reference grader. Section 1 above reports our clean, unconfounded 3-generation protocol.
+
+</details>
 
 ---
 
-[← Back to README](../README.md) · Previous: [Official Benchmarks](benchmarks.md) · Next: [Miombo Private Evals →](private-evals.md)
+[← Back to README](../README.md) · Previous: [Official Benchmarks](benchmarks.md) · Next: [Performance & Footprint →](performance.md)

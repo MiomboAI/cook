@@ -1,0 +1,1411 @@
+{
+  "schema_version": "2.0",
+  "generated_at_utc": "2026-12-28T01:56:15Z",
+  "description": "Complete 198/198 verified cells (11 fixed models x 6 harnesses x 3 suites = 3,234 isolated Docker container trials), plus 12-model TB2-16 (1,152 runs), 7-model 1st-party CLI showdown (112 pairs), 6-model Apex-12 (432 runs), and full 89-task TB2 on GPT-6.3 Astra.",
+  "complete_3suite_models": [
+    "gpt-6-luna",
+    "kimi-k3p2-flash",
+    "mistral-large-4",
+    "glm-5.4",
+    "qwen-4-max",
+    "kimi-k3p1-pro",
+    "deepseek-v4p1",
+    "gpt-6.2-sol",
+    "muse-wonder",
+    "claude-opus-5-6",
+    "gpt-6.3-astra"
+  ],
+  "harnesses": [
+    "cook",
+    "freehand",
+    "pi",
+    "hermes",
+    "openclaw",
+    "opencode"
+  ],
+  "aggregate_11_models_3_suites": {
+    "cook": {
+      "tb2_16": {
+        "passed": 156,
+        "total": 176,
+        "pct": 88.64
+      },
+      "crust_18": {
+        "passed": 162,
+        "total": 198,
+        "pct": 81.82
+      },
+      "compile_15": {
+        "passed": 165,
+        "total": 165,
+        "pct": 100.0
+      },
+      "macro_3suite_pct": 90.15,
+      "total_passed": 483,
+      "total_tasks": 539
+    },
+    "freehand": {
+      "tb2_16": {
+        "passed": 121,
+        "total": 176,
+        "pct": 68.75
+      },
+      "crust_18": {
+        "passed": 166,
+        "total": 198,
+        "pct": 83.84
+      },
+      "compile_15": {
+        "passed": 165,
+        "total": 165,
+        "pct": 100.0
+      },
+      "macro_3suite_pct": 84.2,
+      "total_passed": 452,
+      "total_tasks": 539
+    },
+    "pi": {
+      "tb2_16": {
+        "passed": 138,
+        "total": 176,
+        "pct": 78.41
+      },
+      "crust_18": {
+        "passed": 133,
+        "total": 198,
+        "pct": 67.17
+      },
+      "compile_15": {
+        "passed": 141,
+        "total": 165,
+        "pct": 85.45
+      },
+      "macro_3suite_pct": 77.01,
+      "total_passed": 412,
+      "total_tasks": 539
+    },
+    "hermes": {
+      "tb2_16": {
+        "passed": 139,
+        "total": 176,
+        "pct": 78.98
+      },
+      "crust_18": {
+        "passed": 170,
+        "total": 198,
+        "pct": 85.86
+      },
+      "compile_15": {
+        "passed": 143,
+        "total": 165,
+        "pct": 86.67
+      },
+      "macro_3suite_pct": 83.84,
+      "total_passed": 452,
+      "total_tasks": 539
+    },
+    "openclaw": {
+      "tb2_16": {
+        "passed": 136,
+        "total": 176,
+        "pct": 77.27
+      },
+      "crust_18": {
+        "passed": 156,
+        "total": 198,
+        "pct": 78.79
+      },
+      "compile_15": {
+        "passed": 142,
+        "total": 165,
+        "pct": 86.06
+      },
+      "macro_3suite_pct": 80.71,
+      "total_passed": 434,
+      "total_tasks": 539
+    },
+    "opencode": {
+      "tb2_16": {
+        "passed": 136,
+        "total": 176,
+        "pct": 77.27
+      },
+      "crust_18": {
+        "passed": 150,
+        "total": 198,
+        "pct": 75.76
+      },
+      "compile_15": {
+        "passed": 162,
+        "total": 165,
+        "pct": 98.18
+      },
+      "macro_3suite_pct": 83.74,
+      "total_passed": 448,
+      "total_tasks": 539
+    }
+  },
+  "per_model_cells": {
+    "gpt-6-luna": {
+      "tb2_16": {
+        "cook": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "10/16",
+          "score": 62.5,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "8/16",
+          "score": 50.0,
+          "errors": "1 TO"
+        },
+        "hermes": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "0 err"
+        },
+        "openclaw": {
+          "passed": "10/16",
+          "score": 62.5,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "10/16",
+          "score": 62.5,
+          "errors": "1 TO, 5 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "freehand": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "1 err"
+        },
+        "pi": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "1 TO"
+        },
+        "hermes": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "openclaw": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "opencode": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "3 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "kimi-k3p2-flash": {
+      "tb2_16": {
+        "cook": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "1 TO"
+        },
+        "hermes": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "1 err"
+        },
+        "openclaw": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "1 err"
+        },
+        "opencode": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "2 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "9/18",
+          "score": 50.0,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "1 err"
+        },
+        "opencode": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "3 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "12/15",
+          "score": 80.0,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "14/15",
+          "score": 93.3,
+          "errors": "1 err"
+        }
+      }
+    },
+    "mistral-large-4": {
+      "tb2_16": {
+        "cook": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "9/16",
+          "score": 56.2,
+          "errors": "2 TO"
+        },
+        "pi": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "1 TO"
+        },
+        "hermes": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "2 TO, 1 err"
+        },
+        "openclaw": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "1 TO, 2 err"
+        },
+        "opencode": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "1 TO, 3 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "freehand": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "3/18",
+          "score": 16.7,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "2 TO"
+        },
+        "openclaw": {
+          "passed": "13/18",
+          "score": 72.2,
+          "errors": "2 TO, 1 err"
+        },
+        "opencode": {
+          "passed": "12/18",
+          "score": 66.7,
+          "errors": "1 TO, 5 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "12/15",
+          "score": 80.0,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "glm-5.4": {
+      "tb2_16": {
+        "cook": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "2 TO"
+        },
+        "pi": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "1 TO"
+        },
+        "openclaw": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "5 TO, 1 err"
+        },
+        "opencode": {
+          "passed": "10/16",
+          "score": 62.5,
+          "errors": "5 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "13/18",
+          "score": 72.2,
+          "errors": "1 err"
+        },
+        "freehand": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "3/18",
+          "score": 16.7,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "1 err"
+        },
+        "openclaw": {
+          "passed": "8/18",
+          "score": 44.4,
+          "errors": "8 err"
+        },
+        "opencode": {
+          "passed": "8/18",
+          "score": 44.4,
+          "errors": "1 TO, 9 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "12/15",
+          "score": 80.0,
+          "errors": "2 TO, 2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "1 TO, 2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "qwen-4-max": {
+      "tb2_16": {
+        "cook": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "1 TO"
+        },
+        "pi": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "2 TO"
+        },
+        "openclaw": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "12/18",
+          "score": 66.7,
+          "errors": "2 TO"
+        },
+        "pi": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "17/18",
+          "score": 94.4,
+          "errors": "1 TO"
+        },
+        "openclaw": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "1 TO"
+        },
+        "opencode": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "1 TO, 1 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "kimi-k3p1-pro": {
+      "tb2_16": {
+        "cook": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "2 SSL"
+        },
+        "pi": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "openclaw": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "1 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "12/18",
+          "score": 66.7,
+          "errors": "1 err"
+        },
+        "freehand": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "pi": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "13/18",
+          "score": 72.2,
+          "errors": "5 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "deepseek-v4p1": {
+      "tb2_16": {
+        "cook": {
+          "passed": "16/16",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "1 TO, 2 SSL"
+        },
+        "pi": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "1 TO"
+        },
+        "hermes": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "3 TO"
+        },
+        "openclaw": {
+          "passed": "13/16",
+          "score": 81.3,
+          "errors": "1 TO"
+        },
+        "opencode": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "4 TO, EPIPE"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 TO"
+        },
+        "hermes": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "3 TO"
+        },
+        "openclaw": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "1 TO"
+        },
+        "opencode": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "4 TO, EPIPE"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 Alpine"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 Alpine"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "gpt-6.2-sol": {
+      "tb2_16": {
+        "cook": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "0 err"
+        },
+        "openclaw": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "1 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "17/18",
+          "score": 94.4,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "17/18",
+          "score": 94.4,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "openclaw": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "1 TO"
+        },
+        "opencode": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "2 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "muse-wonder": {
+      "tb2_16": {
+        "cook": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "1 TO"
+        },
+        "hermes": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "0 err"
+        },
+        "openclaw": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "12/16",
+          "score": 75.0,
+          "errors": "1 TO, 3 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "freehand": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "pi": {
+          "passed": "13/18",
+          "score": 72.2,
+          "errors": "1 err"
+        },
+        "hermes": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "openclaw": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "1 err"
+        },
+        "opencode": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "4 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "1 TO, 1 err"
+        }
+      }
+    },
+    "claude-opus-5-6": {
+      "tb2_16": {
+        "cook": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "14/16",
+          "score": 87.5,
+          "errors": "1 TO"
+        },
+        "openclaw": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "15/16",
+          "score": 93.8,
+          "errors": "0 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "13/18",
+          "score": 72.2,
+          "errors": "1 err"
+        },
+        "freehand": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "1 err"
+        },
+        "openclaw": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "13/18",
+          "score": 72.2,
+          "errors": "5 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    },
+    "gpt-6.3-astra": {
+      "tb2_16": {
+        "cook": {
+          "passed": "13/16",
+          "score": 81.2,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "9/16",
+          "score": 56.2,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "0 err"
+        },
+        "hermes": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "1 err"
+        },
+        "openclaw": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "1 err"
+        },
+        "opencode": {
+          "passed": "11/16",
+          "score": 68.8,
+          "errors": "4 err"
+        }
+      },
+      "crust_18": {
+        "cook": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "2 TO"
+        },
+        "pi": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "3 TO"
+        },
+        "hermes": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "0 err"
+        },
+        "openclaw": {
+          "passed": "15/18",
+          "score": 83.3,
+          "errors": "0 err"
+        },
+        "opencode": {
+          "passed": "16/18",
+          "score": 88.9,
+          "errors": "2 err"
+        }
+      },
+      "compile_15": {
+        "cook": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "freehand": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        },
+        "pi": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "hermes": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "openclaw": {
+          "passed": "13/15",
+          "score": 86.7,
+          "errors": "2 err"
+        },
+        "opencode": {
+          "passed": "15/15",
+          "score": 100.0,
+          "errors": "0 err"
+        }
+      }
+    }
+  },
+  "tb2_16_12_models_1152_runs": {
+    "models_count": 12,
+    "trials_per_harness": 192,
+    "results": {
+      "cook": {
+        "passed": 170,
+        "total": 192,
+        "pct": 88.5
+      },
+      "hermes": {
+        "passed": 153,
+        "total": 192,
+        "pct": 79.7
+      },
+      "openclaw": {
+        "passed": 151,
+        "total": 192,
+        "pct": 78.6
+      },
+      "pi": {
+        "passed": 150,
+        "total": 192,
+        "pct": 78.1
+      },
+      "opencode": {
+        "passed": 148,
+        "total": 192,
+        "pct": 77.1
+      },
+      "freehand": {
+        "passed": 132,
+        "total": 192,
+        "pct": 68.8
+      }
+    }
+  },
+  "first_party_vendor_cli_showdown": {
+    "models_count": 7,
+    "record": "3W-4T-0L",
+    "cook_total": {
+      "passed": 97,
+      "total": 112,
+      "pct": 86.6
+    },
+    "vendor_cli_total": {
+      "passed": 87,
+      "total": 112,
+      "pct": 77.7
+    },
+    "by_model": [
+      {
+        "model": "GPT-6.3 Astra",
+        "vendor_cli": "OpenAI Codex CLI",
+        "cook": "13/16",
+        "vendor": "10/16",
+        "delta": 3
+      },
+      {
+        "model": "Gemini 4 Neon",
+        "vendor_cli": "Google Antigravity CLI",
+        "cook": "14/16",
+        "vendor": "14/16",
+        "delta": 0
+      },
+      {
+        "model": "Claude Opus 5.6",
+        "vendor_cli": "Anthropic Claude Code",
+        "cook": "15/16",
+        "vendor": "15/16",
+        "delta": 0
+      },
+      {
+        "model": "GPT-6.2 Sol",
+        "vendor_cli": "OpenAI Codex CLI",
+        "cook": "13/16",
+        "vendor": "13/16",
+        "delta": 0
+      },
+      {
+        "model": "Kimi K3.2 Flash",
+        "vendor_cli": "Moonshot Kimi Code CLI",
+        "cook": "15/16",
+        "vendor": "15/16",
+        "delta": 0
+      },
+      {
+        "model": "Kimi K3.1 Pro",
+        "vendor_cli": "Moonshot Kimi Code CLI",
+        "cook": "15/16",
+        "vendor": "13/16",
+        "delta": 2
+      },
+      {
+        "model": "GPT-6 Luna",
+        "vendor_cli": "OpenAI Codex CLI",
+        "cook": "12/16",
+        "vendor": "7/16",
+        "delta": 5
+      }
+    ]
+  },
+  "apex_12_v3_6_models": {
+    "models_count": 6,
+    "trials_per_harness": 72,
+    "results": {
+      "cook": {
+        "passed": 52,
+        "total": 72,
+        "pct": 72.2,
+        "timeouts": 1
+      },
+      "freehand": {
+        "passed": 50,
+        "total": 72,
+        "pct": 69.4,
+        "timeouts": 13
+      },
+      "hermes": {
+        "passed": 49,
+        "total": 72,
+        "pct": 68.1,
+        "timeouts": 7
+      },
+      "openclaw": {
+        "passed": 48,
+        "total": 72,
+        "pct": 66.7,
+        "timeouts": 3
+      },
+      "pi": {
+        "passed": 41,
+        "total": 72,
+        "pct": 56.9,
+        "timeouts": 8
+      },
+      "opencode": {
+        "passed": 39,
+        "total": 72,
+        "pct": 54.2,
+        "timeouts": 10
+      }
+    }
+  },
+  "tb2_full_89_gpt63_astra": {
+    "all_89": {
+      "cook": {
+        "passed": 73,
+        "total": 89,
+        "pct": 82.0,
+        "ssl_errors": 0
+      },
+      "freehand_0_1_3": {
+        "passed": 61,
+        "total": 89,
+        "pct": 68.5,
+        "ssl_errors": 16
+      },
+      "exact_mcnemar_p": 0.0118
+    },
+    "connected_70_pairs": {
+      "cook": {
+        "passed": 58,
+        "total": 70,
+        "pct": 82.9,
+        "total_input_tokens": 6690000,
+        "uncached_input_tokens": 982000,
+        "output_tokens": 218000,
+        "api_calls": 544
+      },
+      "freehand_0_1_3": {
+        "passed": 60,
+        "total": 70,
+        "pct": 85.7,
+        "total_input_tokens": 10790000,
+        "uncached_input_tokens": 1300000,
+        "output_tokens": 279000,
+        "api_calls": 825
+      },
+      "exact_mcnemar_p": 0.625,
+      "cook_input_delta_pct": -38.0,
+      "cook_uncached_delta_pct": -24.3
+    }
+  }
+}

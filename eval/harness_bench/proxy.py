@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -75,7 +77,41 @@ PROVIDERS: dict[str, ProviderSpec] = {
         "xai",
         ("XAI_API_KEY",),
     ),
+    "kimi-code": ProviderSpec(
+        "kimi-code",
+        "https://api.kimi.ai/coding/v1",
+        "kimi-code",
+        ("KIMI_CODE_TOKEN",),
+    ),
 }
+
+_KIMI_REFRESH_LOCK = threading.Lock()
+
+
+def load_kimi_code_token(*, force_refresh: bool = False, min_ttl_s: float = 240.0) -> str:
+    """Return a fresh Kimi Code OAuth access token, refreshing via `kimi` CLI if near expiry."""
+    cred_dir = Path.home() / ".kimi-code" / "credentials"
+    with _KIMI_REFRESH_LOCK:
+        cred_files = sorted(cred_dir.glob("kimi-code-*.json")) if cred_dir.is_dir() else []
+        if not cred_files:
+            raise RuntimeError(f"No kimi-code credential file found in {cred_dir}")
+        cred = json.loads(cred_files[0].read_text(encoding="utf-8"))
+        exp = float(cred.get("expires_at") or 0)
+        needs_refresh = force_refresh or (exp > 0 and (exp - time.time()) < min_ttl_s)
+        if needs_refresh:
+            kimi_bin = Path.home() / ".kimi-code" / "bin" / "kimi"
+            if kimi_bin.is_file():
+                subprocess.run(
+                    [str(kimi_bin), "-p", "ok", "--output-format", "text"],
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+                cred = json.loads(cred_files[0].read_text(encoding="utf-8"))
+        tok = str(cred.get("access_token") or "").strip()
+        if not tok:
+            raise RuntimeError("Missing access_token in kimi-code credentials")
+        return tok
 
 
 def _load_auth_key(provider_substr: str, env_names: tuple[str, ...]) -> str:
@@ -102,6 +138,8 @@ def load_provider_credentials(provider: str) -> tuple[str, str]:
     spec = PROVIDERS.get(provider)
     if spec is None:
         raise KeyError(f"Unknown provider {provider!r}; valid: {sorted(PROVIDERS)}")
+    if provider == "kimi-code":
+        return load_kimi_code_token(), spec.base_url
     return _load_auth_key(spec.auth_key, spec.env_vars), spec.base_url
 
 
@@ -111,14 +149,30 @@ def load_fireworks_key() -> str:
 
 
 class LoggingApiProxy:
-    """Transparent SSE/JSON proxy recording per-call tokens, cache, TTFT, and tool traces."""
+    """Transparent SSE/JSON proxy recording per-call tokens, cache, served model, TTFT, and tool traces."""
 
-    def __init__(self, api_key: str, upstream_base: str = DEFAULT_UPSTREAM_BASE) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        upstream_base: str = DEFAULT_UPSTREAM_BASE,
+        *,
+        bind_host: str = "127.0.0.1",
+        bind_port: int = 0,
+        token_provider: Callable[[bool], str] | None = None,
+    ) -> None:
         self.api_key = api_key
         self.upstream_base = upstream_base.rstrip("/")
+        self.token_provider = token_provider
         self.lock = threading.Lock()
         self.calls: list[dict[str, Any]] = []
         outer = self
+
+        def _current_key(force_refresh: bool = False) -> str:
+            if outer.token_provider is not None:
+                key = outer.token_provider(force_refresh)
+                outer.api_key = key
+                return key
+            return outer.api_key
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -130,6 +184,7 @@ class LoggingApiProxy:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw_req = self.rfile.read(length)
                 req_json = json.loads(raw_req.decode("utf-8"))
+                req_model = req_json.get("model")
                 msgs = req_json.get("messages") or []
                 rc_sent = sum(1 for m in msgs if isinstance(m, dict) and m.get("reasoning_content"))
 
@@ -137,25 +192,36 @@ class LoggingApiProxy:
                 if path.startswith("/v1/"):
                     path = path[3:]
                 target = outer.upstream_base + path
-                headers = {
-                    "Authorization": f"Bearer {outer.api_key}",
-                    "Content-Type": "application/json",
-                    "User-Agent": "harness-bench-proxy/1",
-                }
-                affinity = self.headers.get("x-session-affinity")
-                if affinity:
-                    headers["x-session-affinity"] = affinity
+
+                def _make_req(force_refresh: bool = False) -> urllib.request.Request:
+                    headers = {
+                        "Authorization": f"Bearer {_current_key(force_refresh)}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "harness-bench-proxy/1",
+                    }
+                    affinity = self.headers.get("x-session-affinity")
+                    if affinity:
+                        headers["x-session-affinity"] = affinity
+                    return urllib.request.Request(target, data=raw_req, headers=headers, method="POST")
 
                 t0 = time.perf_counter()
-                req = urllib.request.Request(target, data=raw_req, headers=headers, method="POST")
                 ttft_ms: float | None = None
                 usage: dict[str, Any] = {}
                 tc_acc: dict[int, list[str]] = {}
                 finish_reason: str | None = None
+                served_model: str | None = None
                 status_code = 200
                 err_body = ""
                 try:
-                    with urllib.request.urlopen(req, timeout=120) as up:
+                    try:
+                        up_cm = urllib.request.urlopen(_make_req(False), timeout=180)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code == 401 and outer.token_provider is not None:
+                            exc.read()
+                            up_cm = urllib.request.urlopen(_make_req(True), timeout=180)
+                        else:
+                            raise
+                    with up_cm as up:
                         status_code = up.status
                         ctype = up.headers.get("Content-Type", "text/event-stream")
                         self.send_response(status_code)
@@ -177,6 +243,8 @@ class LoggingApiProxy:
                                     ch = json.loads(payload)
                                 except Exception:
                                     continue
+                                if ch.get("model") and not served_model:
+                                    served_model = str(ch["model"])
                                 if ch.get("usage"):
                                     usage = ch["usage"]
                                 for choice in ch.get("choices") or []:
@@ -202,6 +270,8 @@ class LoggingApiProxy:
                             ttft_ms = (time.perf_counter() - t0) * 1000
                             try:
                                 parsed = json.loads(body_bytes.decode("utf-8", errors="replace"))
+                                if parsed.get("model"):
+                                    served_model = str(parsed["model"])
                                 usage = parsed.get("usage") or {}
                                 ch0 = (parsed.get("choices") or [{}])[0]
                                 finish_reason = ch0.get("finish_reason")
@@ -267,6 +337,8 @@ class LoggingApiProxy:
                     outer.calls.append(
                         {
                             "status": status_code,
+                            "requested_model": req_model,
+                            "served_model": served_model,
                             "req_bytes": len(raw_req),
                             "msg_count": len(msgs),
                             "rc_sent_msgs": rc_sent,
@@ -284,7 +356,7 @@ class LoggingApiProxy:
                         }
                     )
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer((bind_host, bind_port), Handler)
         host, port = self.server.server_address
         self.url = f"http://{host}:{port}/v1"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -338,8 +410,16 @@ def summarize_calls(calls: list[dict[str, Any]], wall_ms: float) -> dict[str, An
     tc = sum(int(c["tool_calls"]) for c in calls)
     rc_sent = sum(int(c["rc_sent_msgs"]) for c in calls)
     errs = [c["error"] for c in calls if c.get("error")]
+    served_models = sorted({str(c["served_model"]) for c in calls if c.get("served_model")})
+    requested_models = sorted({str(c["requested_model"]) for c in calls if c.get("requested_model")})
+    missing_served = sum(1 for c in calls if not c.get("served_model"))
+    served_complete = len(calls) > 0 and missing_served == 0
     return {
         "api_calls": len(calls),
+        "requested_models": requested_models,
+        "served_models": served_models,
+        "missing_served_model_calls": missing_served,
+        "served_model_complete": served_complete,
         "usage_known_calls": len(known_calls),
         "usage_censored_calls": censored_calls,
         "usage_censored": censored_calls > 0,

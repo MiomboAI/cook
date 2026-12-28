@@ -1,0 +1,173 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-28T01:56:15Z",
+  "suite": "AutomationBench 1.5.0.1 (30 public tasks)",
+  "models": {
+    "deepseek-reasoner": {
+      "total_trials": 180,
+      "arms": {
+        "cook": {
+          "passed": 28,
+          "total": 30,
+          "pct": 93.33,
+          "median_agent_s": 78.84,
+          "mean_agent_s": 103.76,
+          "total_setup_s": 14.58,
+          "api_calls": 990,
+          "input_tokens": 41448667,
+          "uncached_input_tokens": 1673819,
+          "cache_read_tokens": 39774848,
+          "output_tokens": 558235
+        },
+        "freehand": {
+          "passed": 30,
+          "total": 30,
+          "pct": 100.0,
+          "median_agent_s": 153.59,
+          "mean_agent_s": 191.86,
+          "total_setup_s": 13.29,
+          "api_calls": 1273,
+          "input_tokens": 81834530,
+          "uncached_input_tokens": 2137506,
+          "cache_read_tokens": 79697024,
+          "output_tokens": 787969
+        },
+        "pi": {
+          "passed": 28,
+          "total": 30,
+          "pct": 93.33,
+          "median_agent_s": 82.44,
+          "mean_agent_s": 85.31,
+          "total_setup_s": 763.6,
+          "api_calls": 530,
+          "input_tokens": 21632017,
+          "uncached_input_tokens": 1448849,
+          "cache_read_tokens": 20183168,
+          "output_tokens": 523409
+        },
+        "hermes": {
+          "passed": 30,
+          "total": 30,
+          "pct": 100.0,
+          "median_agent_s": 190.05,
+          "mean_agent_s": 208.64,
+          "total_setup_s": 7362.46,
+          "api_calls": 833,
+          "input_tokens": 56905458,
+          "uncached_input_tokens": 1813746,
+          "cache_read_tokens": 55091712,
+          "output_tokens": 611618
+        },
+        "openclaw": {
+          "passed": 29,
+          "total": 30,
+          "pct": 96.67,
+          "median_agent_s": 147.49,
+          "mean_agent_s": 155.71,
+          "total_setup_s": 2570.58,
+          "api_calls": 1319,
+          "input_tokens": 43583566,
+          "uncached_input_tokens": 1236814,
+          "cache_read_tokens": 42346752,
+          "output_tokens": 636440
+        },
+        "opencode": {
+          "passed": 26,
+          "total": 30,
+          "pct": 86.67,
+          "median_agent_s": 160.97,
+          "mean_agent_s": 166.99,
+          "total_setup_s": 890.83,
+          "api_calls": 498,
+          "input_tokens": 21967695,
+          "uncached_input_tokens": 1244495,
+          "cache_read_tokens": 20723200,
+          "output_tokens": 441023
+        }
+      }
+    },
+    "glm-5.4": {
+      "total_trials": 180,
+      "arms": {
+        "cook": {
+          "passed": 24,
+          "total": 30,
+          "pct": 80.0,
+          "median_agent_s": 195.16,
+          "mean_agent_s": 195.56,
+          "total_setup_s": 13.11,
+          "api_calls": 551,
+          "input_tokens": 11399572,
+          "uncached_input_tokens": 1374868,
+          "cache_read_tokens": 10024704,
+          "output_tokens": 388326
+        },
+        "freehand": {
+          "passed": 24,
+          "total": 30,
+          "pct": 80.0,
+          "median_agent_s": 168.21,
+          "mean_agent_s": 162.52,
+          "total_setup_s": 13.68,
+          "api_calls": 430,
+          "input_tokens": 8376339,
+          "uncached_input_tokens": 1276499,
+          "cache_read_tokens": 7099840,
+          "output_tokens": 330459
+        },
+        "pi": {
+          "passed": 26,
+          "total": 30,
+          "pct": 86.67,
+          "median_agent_s": 155.84,
+          "mean_agent_s": 160.64,
+          "total_setup_s": 815.0,
+          "api_calls": 471,
+          "input_tokens": 8529352,
+          "uncached_input_tokens": 1216904,
+          "cache_read_tokens": 7312448,
+          "output_tokens": 315919
+        },
+        "hermes": {
+          "passed": 24,
+          "total": 30,
+          "pct": 80.0,
+          "median_agent_s": 203.36,
+          "mean_agent_s": 207.18,
+          "total_setup_s": 7379.91,
+          "api_calls": 463,
+          "input_tokens": 12590187,
+          "uncached_input_tokens": 1188779,
+          "cache_read_tokens": 11401408,
+          "output_tokens": 215238
+        },
+        "openclaw": {
+          "passed": 27,
+          "total": 30,
+          "pct": 90.0,
+          "median_agent_s": 251.34,
+          "mean_agent_s": 256.81,
+          "total_setup_s": 2408.09,
+          "api_calls": 785,
+          "input_tokens": 15178765,
+          "uncached_input_tokens": 1400909,
+          "cache_read_tokens": 13777856,
+          "output_tokens": 462706
+        },
+        "opencode": {
+          "passed": 26,
+          "total": 30,
+          "pct": 86.67,
+          "median_agent_s": 227.8,
+          "mean_agent_s": 247.06,
+          "total_setup_s": 847.73,
+          "api_calls": 459,
+          "input_tokens": 11263446,
+          "uncached_input_tokens": 1338390,
+          "cache_read_tokens": 9925056,
+          "output_tokens": 270375
+        }
+      }
+    }
+  }
+}

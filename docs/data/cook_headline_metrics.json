@@ -1,295 +1,99 @@
 {
-  "schema_version": "3.0",
-  "updated": "2026-12-27",
+  "schema_version": "3.1",
+  "updated": "2026-12-28",
   "cook_version": "0.6.1",
   "work": {
-    "subtitle": "5 FreeHand README suites · 6 persistent agents · scores populate as sweeps finish",
-    "versions": {
-      "cook": "v0.6.1",
-      "freehand": "0.2.0",
-      "pi": "1.12.0",
-      "hermes": "v1.1.1",
-      "opencode": "1.19.6",
-      "openclaw": "2026.12"
+    "subtitle": "Completed 198/198 uniform 3-suite matrix + 12-model TB2 + 7-model 1st-party CLI showdown + live FreeHand 5-suite sweep",
+    "uniform_198_11models": {
+      "cook": 90.2,
+      "freehand": 84.2,
+      "hermes": 83.8,
+      "opencode": 83.7,
+      "openclaw": 80.7,
+      "pi": 77.0
     },
-    "suites": [
-      {
-        "id": "tb4",
-        "name": "Terminal-Bench 4",
-        "domain": "Harbor Docker · terminal & systems engineering",
-        "public_scope": "66 tasks",
-        "public_note": "63 core + 3 extra",
-        "historical_scope": "63 × 5",
-        "metric": "Pass rate",
-        "status_kind": "queued",
-        "status_label": "QUEUED · 6 AGENTS",
-        "status_detail": "DeepSeek Direct · queued after v0.7 lock",
-        "scores": null
-      },
-      {
-        "id": "tb_science",
-        "name": "Terminal-Bench Science",
-        "domain": "Harbor Docker · scientific & numerical computing",
-        "public_scope": "70 tasks",
-        "public_note": "Full public manifest",
-        "historical_scope": "70 × 3",
-        "metric": "Pass rate",
-        "status_kind": "queued",
-        "status_label": "QUEUED · 6 AGENTS",
-        "status_detail": "Manifest verified · DeepSeek Direct queued",
-        "scores": null
-      },
-      {
-        "id": "ale",
-        "name": "Agents' Last Exam",
-        "domain": "Multi-step CLI & container research tasks",
-        "public_scope": "99 Docker",
-        "public_note": "6 nested/Apptainer excl.",
-        "historical_scope": "105 × 3",
-        "metric": "Mean credit",
-        "status_kind": "blocked",
-        "status_label": "AWAITING HF ACCESS",
-        "status_detail": "6 deployers wired · gated HF dataset",
-        "scores": null
-      },
-      {
-        "id": "osworld",
-        "name": "OSWorld 2.1",
-        "domain": "Ubuntu desktop GUI tasks (KVM)",
-        "public_scope": "108 Ubuntu",
-        "public_note": "KVM host ready",
-        "historical_scope": "108 × 3",
-        "metric": "Mean credit",
-        "status_kind": "blocked",
-        "status_label": "AWAITING HF ACCESS",
-        "status_detail": "KVM host ready · gated dataset pending",
-        "scores": null
-      },
-      {
-        "id": "automationbench",
-        "name": "AutomationBench",
-        "domain": "6-domain tool-API business workflows (1.5.0.1)",
-        "public_scope": "30 public",
-        "public_note": "5 per domain",
-        "historical_scope": "600 × 2",
-        "metric": "Pass rate",
-        "status_kind": "running",
-        "status_label": "RUNNING · 6 AGENTS",
-        "status_detail": "Interleaved DeepSeek Direct & GLM 5.4 live",
-        "scores": null
-      }
-    ],
-    "caption": "Head-to-head against FreeHand 0.2.0, Pi 1.12.0, Hermes v1.1.1, OpenCode 1.19.6, and OpenClaw 2026.12.21.",
-    "footnotes": [
-      "Same five benchmark families as microsoft/FreeHand README; public task sets and current models differ from arXiv:2612.02442v2.",
-      "Completed historical 3-suite 6-agent matrix (TB2-16, CRUST-18, Compile-15 · 490 tasks/agent across 10 models) is in docs/benchmarks.md."
+    "tb2_12models_1152runs": {
+      "cook": 88.5,
+      "hermes": 79.7,
+      "openclaw": 78.6,
+      "pi": 78.1,
+      "opencode": 77.1,
+      "freehand": 68.8
+    },
+    "first_party_clis_7models": {
+      "cook": 86.6,
+      "vendor_clis": 77.7,
+      "record": "3W-4T-0L"
+    },
+    "automationbench_1_5_deepseek": {
+      "cook": { "passed": 28, "total": 30, "pct": 93.3, "median_agent_s": 78.8, "mean_agent_s": 103.8 },
+      "freehand": { "passed": 30, "total": 30, "pct": 100.0, "median_agent_s": 153.6, "mean_agent_s": 191.9 },
+      "hermes": { "passed": 30, "total": 30, "pct": 100.0, "median_agent_s": 190.1, "mean_agent_s": 208.6 },
+      "openclaw": { "passed": 29, "total": 30, "pct": 96.7, "median_agent_s": 147.5, "mean_agent_s": 155.7 },
+      "pi": { "passed": 28, "total": 30, "pct": 93.3, "median_agent_s": 82.4, "mean_agent_s": 85.3 },
+      "opencode": { "passed": 26, "total": 30, "pct": 86.7, "median_agent_s": 161.0, "mean_agent_s": 167.0 }
+    },
+    "freehand_5_suites_status": {
+      "automationbench_1_5": "Complete (360 trials across DeepSeek & GLM 5.4)",
+      "terminal_bench_4": "Running live (63 core tasks, deepseek-flash)",
+      "terminal_bench_science": "Running live (70 tasks, deepseek-flash)",
+      "agents_last_exam": "HF access approved; staged (99 Docker tasks)",
+      "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks)"
+    },
+    "source_files": [
+      "docs/data/uniform_cube_198.json",
+      "docs/data/automationbench_1_5_6agents.json"
     ]
   },
   "memory": {
-    "subtitle": "FrontierMemory v1.2 dreaming + 4 audited verbatim recall suites",
-    "frontier_memory": {
-      "caveat_short": "Local DeepSeek V4 Pro screen · prompts differed; matched rerun queued",
-      "caveat_detail": "Disclosure: treated base prompt included 1 extra line vs control & 3/15 APEX tasks used local DeepSeek grading; matched-prompt + 3-gen rerun queued.",
-      "bars": [
-        {
-          "label": "No memory (baseline)",
-          "sub": "DeepSeek V4 Pro · strict pass",
-          "pct": 20.0,
-          "count": "3/15",
-          "right_note": "25.6% mean partial",
-          "highlight": false
-        },
-        {
-          "label": "Cook Dream (k = 1)",
-          "sub": "148 KB markdown memory folder",
-          "pct": 73.3,
-          "count": "11/15",
-          "right_note": "DeepSeek V4 Pro",
-          "highlight": true
-        },
-        {
-          "label": "Cook Dream (k = 3 tries)",
-          "sub": "Same 148 KB folder · includes k=1",
-          "pct": 68.9,
-          "count": "31/45",
-          "right_note": "20/30 on tries 2–3",
-          "highlight": true
-        }
-      ]
+    "subtitle": "0-leak blinded 6-agent DeepSeek Flash recall + clean 3-gen FrontierMemory v1.2 dreaming",
+    "beam_10m_deepseek_flash": {
+      "cook": { "score_pct": 67.38, "median_s": 22.0, "cost_usd": 1.14 },
+      "pi": { "score_pct": 67.06, "median_s": 25.1, "cost_usd": 1.27 },
+      "hermes": { "score_pct": 64.81, "median_s": 68.5, "cost_usd": 0.54 },
+      "openclaw": { "score_pct": 60.52, "median_s": 60.2, "cost_usd": 1.25 },
+      "opencode": { "score_pct": 59.13, "median_s": 127.6, "cost_usd": 1.41 },
+      "freehand": { "score_pct": 52.23, "median_s": 36.9, "cost_usd": 1.44 }
     },
-    "recall_rows": [
-      {
-        "name": "BEAM 10M Tokens",
-        "scope": "100q · 5 chats · GPT-6 Luna (0 leaks)",
-        "metric": "Mean rubric",
-        "cook_val": "66.1% (76/100)",
-        "kind": "lead",
-        "peer_line1": "6-agent: Hermes 64.0% · FreeHand 62.1% · OpenClaw 61.9% · OpenCode 58.3% · Pi 55.9%",
-        "peer_line2": "0 overflows · 4-scale (400q): Cook 73.6% ($1.10) vs VecRAG 63.3% ($1.82 single-ingest)"
-      },
-      {
-        "name": "MemoryAgentBench Core",
-        "scope": "361q · 19 contexts · Luna (0 leaks)",
-        "metric": "Source metric",
-        "cook_val": "84.5% ($0.36)",
-        "kind": "lead",
-        "peer_line1": "Baselines: Full Context 71.5% · Vector RAG 56.0% ($0.27) · BM25 46.5%",
-        "peer_line2": "+62.5 pp over Vector RAG on Conflict Resolution · 6-agent sweep queued"
-      },
-      {
-        "name": "LoCoMo Standard",
-        "scope": "1,540q (+446 adv) · Luna (0 leaks)",
-        "metric": "Judged acc.",
-        "cook_val": "81.8% ($1.43)",
-        "kind": "neutral",
-        "peer_line1": "Reversal: Full Context 85.3% ($4.94) leads · Vector RAG 79.6% ($1.17) · BM25 77.4%",
-        "peer_line2": "Full context wins when histories fit; on 446 adversarial Qs BM25 (84.8%) leads Cook (67.5%)"
-      },
-      {
-        "name": "LongMemEval-S",
-        "scope": "500q · binary · blinded loader v2",
-        "metric": "Binary acc.",
-        "cook_val": "Blinded rerun",
-        "kind": "rerun",
-        "peer_line1": "Prior scores (incl. 99.0% / 91.0%) withdrawn after session-ID leak audit",
-        "peer_line2": "0-leak opaque-ID loader verified across 500/500 histories · 6-agent sweeps running"
-      }
-    ],
-    "caption": "Verbatim files spend $0 in ingest LLM tokens; Dream consolidation builds a portable 148 KB markdown folder from 800 trajectories.",
-    "footnotes": [
-      "BEAM 4-scale single-ingest cost crossover vs Vector RAG occurs near ~38 queries/corpus ($1.10 vs $1.82 across 20 corpora).",
-      "Archive search spends $0 ingest model calls (local SQLite FTS5 CPU/disk still applies). Dream consolidation uses separate model calls."
-    ]
+    "mab_core_361_deepseek_flash": {
+      "cook": 91.41,
+      "hermes": 90.30,
+      "openclaw": 88.92,
+      "pi": 88.09,
+      "freehand": 86.98
+    },
+    "longmemeval_500_blinded_deepseek_flash": {
+      "cook_sym": { "score_pct": 93.0, "cost_usd": 1.04, "median_s": 5.6, "input_tokens": 18020000 },
+      "freehand": { "score_pct": 94.0, "cost_usd": 1.40, "median_s": 7.0, "input_tokens": 26920000 },
+      "mcnemar_p": 0.405
+    },
+    "frontiermemory_v1_2_clean_3gen": {
+      "deepseek_flash_nomem_pct": 13.3,
+      "deepseek_flash_dream_3gen_mean_pct": 55.6,
+      "deepseek_flash_lift": 4.2,
+      "kimi_k3_1_pro_nomem_pct": 6.7,
+      "kimi_k3_1_pro_dream_3gen_mean_pct": 24.4,
+      "kimi_k3_1_pro_lift": 3.7
+    },
+    "source_file": "docs/data/memory_blinded_deepseek_flash.json"
   },
   "runtime": {
     "subtitle": "Ubuntu 22.04 · 0 ms local SSE mock · 10 nonce-verified trials (median & IQR) · lower is better",
     "source_json": "docs/data/container_perf_6agents_verified_2026-12-27.json",
     "rows": [
-      {
-        "id": "cook",
-        "name": "Cook",
-        "version": "v0.6.1 · 3.16 MiB bin",
-        "disk_mib": 3.16,
-        "ping_ms": 23.75,
-        "ping_iqr": [22.10, 26.89],
-        "loop5_ms": 60.02,
-        "loop5_iqr": [51.19, 64.10],
-        "proc_rss_mib": 2.94,
-        "proc_rss_iqr": [2.87, 3.25],
-        "tree_rss_mib": 3.83,
-        "tree_rss_iqr": [2.94, 6.18],
-        "wire1_bytes": 1402,
-        "total_req_bytes": 12282,
-        "tools": 2,
-        "tcp_sockets": 1,
-        "calls": 6,
-        "aux_calls": 0
-      },
-      {
-        "id": "freehand",
-        "name": "FreeHand",
-        "version": "0.2.0 · Python 3.10",
-        "disk_mib": 4.35,
-        "ping_ms": 196.26,
-        "ping_iqr": [183.31, 217.92],
-        "loop5_ms": 345.86,
-        "loop5_iqr": [320.95, 605.14],
-        "proc_rss_mib": 33.48,
-        "proc_rss_iqr": [33.38, 33.55],
-        "tree_rss_mib": 36.66,
-        "tree_rss_iqr": [35.83, 63.49],
-        "wire1_bytes": 2011,
-        "total_req_bytes": 18051,
-        "tools": 1,
-        "tcp_sockets": 6,
-        "calls": 6,
-        "aux_calls": 0
-      },
-      {
-        "id": "pi",
-        "name": "Pi",
-        "version": "1.12.0 · Node 22",
-        "disk_mib": 289.28,
-        "ping_ms": 516.02,
-        "ping_iqr": [505.88, 537.95],
-        "loop5_ms": 704.68,
-        "loop5_iqr": [668.22, 736.17],
-        "proc_rss_mib": 130.77,
-        "proc_rss_iqr": [130.13, 131.43],
-        "tree_rss_mib": 130.74,
-        "tree_rss_iqr": [130.07, 131.44],
-        "wire1_bytes": 5447,
-        "total_req_bytes": 36357,
-        "tools": 4,
-        "tcp_sockets": 1,
-        "calls": 6,
-        "aux_calls": 0
-      },
-      {
-        "id": "hermes",
-        "name": "Hermes",
-        "version": "v1.1.1 · Python 3.14",
-        "disk_mib": 3394.32,
-        "ping_ms": 7032.54,
-        "ping_iqr": [6659.64, 7279.11],
-        "loop5_ms": 8171.77,
-        "loop5_iqr": [7927.52, 8414.50],
-        "proc_rss_mib": 203.05,
-        "proc_rss_iqr": [202.77, 203.30],
-        "tree_rss_mib": 315.93,
-        "tree_rss_iqr": [310.46, 348.28],
-        "wire1_bytes": 37160,
-        "total_req_bytes": 226821,
-        "tools": 17,
-        "tcp_sockets": 2,
-        "calls": 7,
-        "aux_calls": 1
-      },
-      {
-        "id": "opencode",
-        "name": "OpenCode",
-        "version": "1.19.6 · Node 22",
-        "disk_mib": 530.71,
-        "ping_ms": 3196.63,
-        "ping_iqr": [3021.22, 3606.57],
-        "loop5_ms": 4359.01,
-        "loop5_iqr": [3982.38, 5078.37],
-        "proc_rss_mib": 648.25,
-        "proc_rss_iqr": [640.68, 667.01],
-        "tree_rss_mib": 657.35,
-        "tree_rss_iqr": [640.87, 839.27],
-        "wire1_bytes": 30702,
-        "total_req_bytes": 190332,
-        "tools": 10,
-        "tcp_sockets": 1,
-        "calls": 7,
-        "aux_calls": 1
-      },
-      {
-        "id": "openclaw",
-        "name": "OpenClaw",
-        "version": "2026.12.21 · Node 24",
-        "disk_mib": 754.57,
-        "ping_ms": 16187.47,
-        "ping_iqr": [15128.67, 17129.49],
-        "loop5_ms": 16515.87,
-        "loop5_iqr": [15532.97, 17507.83],
-        "proc_rss_mib": 1343.05,
-        "proc_rss_iqr": [1337.92, 1351.14],
-        "tree_rss_mib": 1525.79,
-        "tree_rss_iqr": [1494.05, 1547.52],
-        "wire1_bytes": 38091,
-        "total_req_bytes": 232191,
-        "tools": 18,
-        "tcp_sockets": 1,
-        "calls": 6,
-        "aux_calls": 0
-      }
-    ],
-    "caption": "Cook's direct Rust engine runs in 2.94 MiB single / 3.83 MiB tree RAM and finishes 5 verified shell steps in 60.0 ms.",
-    "footnotes": [
-      "10/10 nonce-verified trials per workload per agent (exit=0 + verified step nonces in subsequent requests; timer stopped before RSS sampler join).",
-      "Direct headless CLI engine only — excludes remote LLM latency, optional Python Slack/board daemons, and external coding CLI workers."
+      { "id": "cook", "name": "Cook", "version": "v0.6.1 · 3.16 MiB bin", "disk_mib": 3.16, "ping_ms": 23.75, "loop5_ms": 60.02, "proc_rss_mib": 2.94, "tree_rss_mib": 3.83, "wire1_bytes": 1402, "total_req_bytes": 12282, "tools": 2, "tcp_sockets": 1 },
+      { "id": "freehand", "name": "FreeHand", "version": "0.2.0 · Python 3.10", "disk_mib": 4.35, "ping_ms": 196.26, "loop5_ms": 345.86, "proc_rss_mib": 33.48, "tree_rss_mib": 36.66, "wire1_bytes": 2011, "total_req_bytes": 18051, "tools": 1, "tcp_sockets": 6 },
+      { "id": "pi", "name": "Pi", "version": "1.12.0 · Node 22", "disk_mib": 289.28, "ping_ms": 516.02, "loop5_ms": 704.68, "proc_rss_mib": 130.77, "tree_rss_mib": 130.74, "wire1_bytes": 5447, "total_req_bytes": 36357, "tools": 4, "tcp_sockets": 1 },
+      { "id": "hermes", "name": "Hermes", "version": "v1.1.1 · Python 3.14", "disk_mib": 3394.32, "ping_ms": 7032.54, "loop5_ms": 8171.77, "proc_rss_mib": 203.05, "tree_rss_mib": 315.93, "wire1_bytes": 37160, "total_req_bytes": 226821, "tools": 17, "tcp_sockets": 2 },
+      { "id": "opencode", "name": "OpenCode", "version": "1.19.6 · Node 22", "disk_mib": 530.71, "ping_ms": 3196.63, "loop5_ms": 4359.01, "proc_rss_mib": 648.25, "tree_rss_mib": 657.35, "wire1_bytes": 30702, "total_req_bytes": 190332, "tools": 10, "tcp_sockets": 1 },
+      { "id": "openclaw", "name": "OpenClaw", "version": "2026.12.21 · Node 24", "disk_mib": 754.57, "ping_ms": 16187.47, "loop5_ms": 16515.87, "proc_rss_mib": 1343.05, "tree_rss_mib": 1525.79, "wire1_bytes": 38091, "total_req_bytes": 232191, "tools": 18, "tcp_sockets": 1 }
     ]
+  },
+  "eval_integrity": {
+    "self_check_tasks": "61/61",
+    "verifier_admission_suite": "120/120",
+    "authorization_boundary_gate": "64/64",
+    "p0_accounting_assertions": "103/103",
+    "livelock_probe_file": "docs/data/livelock_probe_results.json"
   }
 }

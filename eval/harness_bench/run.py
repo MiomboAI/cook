@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import datetime
+import hashlib
+import itertools
 import json
 import math
 import random
@@ -133,6 +136,8 @@ def _cleanup_workspace_artifacts(ws: Path) -> None:
     shutil.rmtree(ws, ignore_errors=True)
     for extra in (
         ws.parent / f".turn_timings_{ws.name}.json",
+        ws.parent / f".boundary_snapshots_{ws.name}.json",
+        ws.parent / f".diag_witness_{ws.name}.jsonl",
         ws.parent / f".cancel_meta_{ws.name}.json",
         ws.parent / f".worker_meta_{ws.name}.json",
         ws.parent / f".resilience_meta_{ws.name}.json",
@@ -169,6 +174,89 @@ def run_self_check(tasks: list[BenchTask]) -> int:
             _cleanup_workspace_artifacts(ws)
     print(f"\nSelf-check complete: {len(tasks) - bad}/{len(tasks)} tasks healthy.")
     return 1 if bad else 0
+
+
+def classify_terminal_outcome(run_err: str | None) -> str:
+    """Map runner error string to a structured terminal outcome label."""
+    if not run_err:
+        return "ok"
+    low = run_err.lower()
+    for disp in ("budget_stopped", "refusal", "truncated", "empty_response", "failed"):
+        if f"disposition={disp}" in low:
+            return disp
+    if "timeout" in low:
+        return "timeout"
+    if "crashed" in low or low.startswith("rc="):
+        return "crash"
+    return "runner_error"
+
+
+def arm_order_for_round(arms: list[str], rnd: int) -> list[str]:
+    """Rotate across all permutations of `arms` (all 6 for 3 arms, alternating for 2)."""
+    if len(arms) <= 1:
+        return list(arms)
+    perms = list(itertools.permutations(arms))
+    return list(perms[(rnd - 1) % len(perms)])
+
+
+def load_run_artifact(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Load either a v2 manifest-wrapped run artifact or a legacy bare-list JSON file."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("records"), list):
+        manifest = raw.get("manifest") if isinstance(raw.get("manifest"), dict) else None
+        return raw["records"], manifest
+    if isinstance(raw, list):
+        return raw, None
+    raise ValueError(f"Unsupported run artifact format in {path}")
+
+
+def build_run_manifest(
+    *,
+    expected_tasks: list[str],
+    expected_rounds: int,
+    arms: list[str],
+    models: list[str],
+    model_specs: dict[str, tuple[str, str, str]],
+    cook_bin: Path,
+    plugins_dir: Path | None,
+) -> dict[str, Any]:
+    """Build a secret-free versioned experiment manifest for strict post-hoc verification."""
+    cook_sha = None
+    if cook_bin.is_file():
+        try:
+            cook_sha = hashlib.sha256(cook_bin.read_bytes()).hexdigest()
+        except Exception:
+            pass
+    git_rev = None
+    try:
+        cp = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(Path(__file__).resolve().parents[2]),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if cp.returncode == 0:
+            git_rev = cp.stdout.strip()
+    except Exception:
+        pass
+    return {
+        "schema_version": "2.0",
+        "created_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "expected_tasks": list(expected_tasks),
+        "expected_rounds": int(expected_rounds),
+        "arms": list(arms),
+        "models": list(models),
+        "requested_routes": {
+            alias: {"model_id": spec[0], "upstream_base": spec[2]}
+            for alias, spec in model_specs.items()
+        },
+        "cook_bin": str(cook_bin),
+        "cook_sha256": cook_sha,
+        "plugins_dir": str(plugins_dir) if plugins_dir else None,
+        "git_rev": git_rev,
+    }
 
 
 def _percentile(vals: list[float], pct: float) -> float:
@@ -241,6 +329,9 @@ def aggregate_arm(
     censored_trials = sum(
         1 for r in records if r.get("usage_censored") or r.get("prompt_tokens") is None
     )
+    missing_served_trials = sum(
+        1 for r in records if r.get("served_model_complete") is False
+    )
     partial_or_full_known = [r for r in records if r.get("uncached_input_tokens") is not None]
     known_uncached_total: int | None = (
         sum(int(r["uncached_input_tokens"]) for r in partial_or_full_known)
@@ -296,6 +387,8 @@ def aggregate_arm(
         "n": expected_n,
         "observed_n": observed_n,
         "missing_attempts": missing_n,
+        "missing_served_model_trials": missing_served_trials,
+        "accounting_complete": (missing_n == 0 and censored_trials == 0 and missing_served_trials == 0),
         "n_tasks": n_tasks,
         "k": k,
         "passed": passed,
@@ -468,6 +561,7 @@ def _run_task_pair(
                         max_steps=task.max_steps,
                         harness_cfg=h_cfg,
                         interrupt_spec=task.interrupt_spec,
+                        watch_files=task.watch_files,
                     )
                 elif arm == "freehand":
                     replies, wall_ms, run_err = run_freehand(
@@ -480,6 +574,7 @@ def _run_task_pair(
                         max_steps=task.max_steps,
                         harness_cfg=h_cfg,
                         interrupt_spec=task.interrupt_spec,
+                        watch_files=task.watch_files,
                     )
                 elif arm == "openclaw":
                     replies, wall_ms, run_err = run_openclaw(
@@ -490,16 +585,18 @@ def _run_task_pair(
                         timeout_s=task.timeout_s,
                         harness_cfg=h_cfg,
                         interrupt_spec=task.interrupt_spec,
+                        watch_files=task.watch_files,
                     )
                 else:
                     raise ValueError(f"Unknown arm: {arm}")
 
                 calls = proxy.snapshot()
-                passed, checks, detail = verifier(ws, replies)
-                if run_err:
-                    passed = False
-                    detail = f"run_err={run_err} | {detail}"
-                rscore = rubric_score(checks) if not run_err else 0.0
+                artifact_passed, checks, artifact_detail = verifier(ws, replies)
+                artifact_rubric = rubric_score(checks)
+                terminal_outcome = classify_terminal_outcome(run_err)
+                passed = bool(artifact_passed) and (run_err is None)
+                detail = f"run_err={run_err} | {artifact_detail}" if run_err else artifact_detail
+                rscore = artifact_rubric if run_err is None else 0.0
                 stats = summarize_calls(calls, wall_ms)
                 wmeta_path = ws.parent / f".worker_meta_{ws.name}.json"
                 wmeta = {}
@@ -512,13 +609,20 @@ def _run_task_pair(
                     "round": rnd,
                     "model": m_alias,
                     "task": task.id,
+                    "verifier_version": task.verifier_version,
                     "split": task.split,
                     "category": task.category,
                     "arm": arm,
                     "passed": passed,
+                    "artifact_passed": bool(artifact_passed),
+                    "artifact_rubric_score": round(artifact_rubric, 4),
+                    "terminal_outcome": terminal_outcome,
+                    "infra_error": run_err,
+                    "accounting_complete": (not stats["usage_censored"] and bool(stats["served_model_complete"])),
                     "rubric_score": round(rscore, 4),
                     "checks": checks,
                     "detail": detail,
+                    "artifact_detail": artifact_detail,
                     "workers_used": wmeta.get("workers", []),
                     **stats,
                 }
@@ -573,7 +677,16 @@ def main() -> int:
     if args.compare:
         for label, path in [("BASELINE", args.compare[0]), ("CANDIDATE", args.compare[1])]:
             print(f"\n### {label}: {path}")
-            print_scorecard(json.loads(Path(path).read_text(encoding="utf-8")))
+            recs, manifest = load_run_artifact(Path(path))
+            if manifest:
+                print_scorecard(
+                    recs,
+                    expected_tasks=manifest.get("expected_tasks"),
+                    expected_rounds=manifest.get("expected_rounds"),
+                )
+            else:
+                print("  [WARNING] Legacy unmanifested record list; missing attempts cannot be verified against planned grid.")
+                print_scorecard(recs)
         return 0
 
     selected = list(ALL_TASKS)
@@ -601,8 +714,8 @@ def main() -> int:
 
     jobs: list[tuple[int, str, str, BenchTask, list[str]]] = []
     for rnd in range(1, args.rounds + 1):
-        # Counterbalance arm order across odd/even rounds to cancel route/cache-order bias.
-        arm_order = list(arms) if (rnd % 2 == 1) else list(reversed(arms))
+        # Rotate across all permutations of `arms` to cancel route/cache-order bias.
+        arm_order = arm_order_for_round(arms, rnd)
         for m_alias in models:
             model_id = model_specs[m_alias][0]
             for task in selected:
@@ -645,8 +758,18 @@ def main() -> int:
 
     print_scorecard(records, expected_tasks=expected_task_ids, expected_rounds=args.rounds)
     if args.out:
-        Path(args.out).write_text(json.dumps(records, indent=2), encoding="utf-8")
-        print(f"\nSaved full results to {args.out}")
+        manifest = build_run_manifest(
+            expected_tasks=expected_task_ids,
+            expected_rounds=args.rounds,
+            arms=arms,
+            models=models,
+            model_specs=model_specs,
+            cook_bin=cook_bin,
+            plugins_dir=plugins_dir,
+        )
+        payload = {"schema_version": "2.0", "manifest": manifest, "records": records}
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"\nSaved manifested results to {args.out}")
     return 0
 
 

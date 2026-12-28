@@ -1,4 +1,4 @@
-[← Back to README](../README.md) · Previous: [Miombo Private Evals](private-evals.md) · Next: [Architecture →](../ARCHITECTURE.md)
+[← Back to README](../README.md) · Previous: [Memory Benchmarks](memory.md) · Next: [Running Benchmarks →](running-benchmarks.md)
 
 # Performance & Footprint
 
@@ -61,4 +61,4 @@ Localhost HTTP/1.1 SSE mock on `x86_64` glibc (`eval/bench_local.py`, Cook vs Fr
 
 ---
 
-[← Back to README](../README.md) · Previous: [Miombo Private Evals](private-evals.md) · Next: [Architecture →](../ARCHITECTURE.md)
+[← Back to README](../README.md) · Previous: [Memory Benchmarks](memory.md) · Next: [Running Benchmarks →](running-benchmarks.md)

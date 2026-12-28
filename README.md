@@ -44,7 +44,7 @@ Show me how to start a conversation.
   <a href="docs/memory.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="charts/cook-memory-dark.png">
-      <img src="charts/cook-memory-light.png" width="880" alt="Cook blinded memory and dreaming benchmarks on DeepSeek Flash: #1 on BEAM 10M tokens at 67.4% (+15.2 pp over FreeHand) and fastest at 22.1s median, plus 4.2x dreaming lift on FrontierMemory v1.2 (55.6% vs 13.3%).">
+      <img src="charts/cook-memory-light.png" width="880" alt="Cook blinded 6-agent memory and dreaming benchmarks on DeepSeek Flash: #1 outright on BEAM 10M tokens at 67.4% (+15.2 pp over FreeHand), #1 outright on MemoryAgentBench Core 361 at 91.4%, and 4.2x dreaming lift on FrontierMemory v1.2 (55.6% vs 13.3%).">
     </picture>
   </a><br>
   <a href="docs/performance.md">
@@ -70,7 +70,7 @@ Show me how to start a conversation.
 - **Blinded 6-agent verbatim recall (`deepseek-flash`, cross-model `k3.2-flash` judge, 0 leaks, `$0` ingest LLM tokens):**
   - **BEAM `10M` (`100q`):** Cook **#1 outright** at **`67.4%`** (`$1.14`, **`22.1s`** med — fastest) vs Pi `67.1%` (`25.3s`), Hermes `64.8%` (`68.9s`), OpenClaw `60.5%` (`60.5s`), OpenCode `59.1%` (`127.9s`), FreeHand `52.2%` (`$1.44`, `36.9s` — **Cook `+15.2 pp` & 21% cheaper**).
   - **LongMemEval-S (`500q`, 0-leak blinded):** Cook **`93.0%`** (`465/500`, `$1.04`, `5.6s` med) vs FreeHand `94.0%` (`470/500`, `$1.40`, `7.0s` med; McNemar `p=0.405`, inside Cook's own `12:12` A/A noise floor while `26%` cheaper and `33%` fewer input tokens).
-  - **MemoryAgentBench Core (`361q`):** Cook leads finished agents at **`91.4%`** vs Hermes `90.3%`, OpenClaw `88.9%`, Pi `88.1%`, FreeHand `87.0%`.
+  - **MemoryAgentBench Core (`361q`, 6/6 complete):** Cook **#1 outright** at **`91.4%`** (`0` err, `5.6s` med) vs Hermes `90.3%` (`59.6s`), OpenClaw `88.9%`, Pi `88.1%`, FreeHand `87.0%`, OpenCode `85.6%`.
   - **LoCoMo (`conv-26` standard `152q`):** Hermes `92.8%`, Cook `91.4%` (`$0.35`), OpenCode `91.4%`, FreeHand `90.8%`, Pi `89.5%`, OpenClaw `88.8%`.
 - **FrontierMemory v1.2 (Dreaming · clean matched-prompt 3-gen protocol, zero domain hints):** Lifted `deepseek-flash` strict pass rate from **`13.3%`** (`2/15` no memory) to **`55.6%`** mean (`9/15`, `8/15`, `8/15` — **`4.2×`** control), and transferred to `kimi-k3.1-pro` (`6.7% → 24.4%`, `3.7×`).
 - **Full tables, raw JSON & audit trail:** [docs/memory.md](docs/memory.md) · [docs/data/memory_blinded_deepseek_flash.json](docs/data/memory_blinded_deepseek_flash.json) · [arXiv:2610.29823](https://arxiv.org/abs/2610.29823) · [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)

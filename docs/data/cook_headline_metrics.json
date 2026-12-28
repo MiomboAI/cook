@@ -26,12 +26,48 @@
       "record": "3W-4T-0L"
     },
     "automationbench_1_5_deepseek": {
-      "cook": { "passed": 28, "total": 30, "pct": 93.3, "median_agent_s": 78.8, "mean_agent_s": 103.8 },
-      "freehand": { "passed": 30, "total": 30, "pct": 100.0, "median_agent_s": 153.6, "mean_agent_s": 191.9 },
-      "hermes": { "passed": 30, "total": 30, "pct": 100.0, "median_agent_s": 190.1, "mean_agent_s": 208.6 },
-      "openclaw": { "passed": 29, "total": 30, "pct": 96.7, "median_agent_s": 147.5, "mean_agent_s": 155.7 },
-      "pi": { "passed": 28, "total": 30, "pct": 93.3, "median_agent_s": 82.4, "mean_agent_s": 85.3 },
-      "opencode": { "passed": 26, "total": 30, "pct": 86.7, "median_agent_s": 161.0, "mean_agent_s": 167.0 }
+      "cook": {
+        "passed": 28,
+        "total": 30,
+        "pct": 93.3,
+        "median_agent_s": 78.8,
+        "mean_agent_s": 103.8
+      },
+      "freehand": {
+        "passed": 30,
+        "total": 30,
+        "pct": 100.0,
+        "median_agent_s": 153.6,
+        "mean_agent_s": 191.9
+      },
+      "hermes": {
+        "passed": 30,
+        "total": 30,
+        "pct": 100.0,
+        "median_agent_s": 190.1,
+        "mean_agent_s": 208.6
+      },
+      "openclaw": {
+        "passed": 29,
+        "total": 30,
+        "pct": 96.7,
+        "median_agent_s": 147.5,
+        "mean_agent_s": 155.7
+      },
+      "pi": {
+        "passed": 28,
+        "total": 30,
+        "pct": 93.3,
+        "median_agent_s": 82.4,
+        "mean_agent_s": 85.3
+      },
+      "opencode": {
+        "passed": 26,
+        "total": 30,
+        "pct": 86.7,
+        "median_agent_s": 161.0,
+        "mean_agent_s": 167.0
+      }
     },
     "freehand_5_suites_status": {
       "automationbench_1_5": "Complete (360 trials across DeepSeek & GLM 5.4)",
@@ -48,23 +84,58 @@
   "memory": {
     "subtitle": "0-leak blinded 6-agent DeepSeek Flash recall + clean 3-gen FrontierMemory v1.2 dreaming",
     "beam_10m_deepseek_flash": {
-      "cook": { "score_pct": 67.38, "median_s": 22.0, "cost_usd": 1.14 },
-      "pi": { "score_pct": 67.06, "median_s": 25.1, "cost_usd": 1.27 },
-      "hermes": { "score_pct": 64.81, "median_s": 68.5, "cost_usd": 0.54 },
-      "openclaw": { "score_pct": 60.52, "median_s": 60.2, "cost_usd": 1.25 },
-      "opencode": { "score_pct": 59.13, "median_s": 127.6, "cost_usd": 1.41 },
-      "freehand": { "score_pct": 52.23, "median_s": 36.9, "cost_usd": 1.44 }
+      "cook": {
+        "score_pct": 67.38,
+        "median_s": 22.0,
+        "cost_usd": 1.14
+      },
+      "pi": {
+        "score_pct": 67.06,
+        "median_s": 25.1,
+        "cost_usd": 1.27
+      },
+      "hermes": {
+        "score_pct": 64.81,
+        "median_s": 68.5,
+        "cost_usd": 0.54
+      },
+      "openclaw": {
+        "score_pct": 60.52,
+        "median_s": 60.2,
+        "cost_usd": 1.25
+      },
+      "opencode": {
+        "score_pct": 59.13,
+        "median_s": 127.6,
+        "cost_usd": 1.41
+      },
+      "freehand": {
+        "score_pct": 52.23,
+        "median_s": 36.9,
+        "cost_usd": 1.44
+      }
     },
     "mab_core_361_deepseek_flash": {
       "cook": 91.41,
-      "hermes": 90.30,
+      "hermes": 90.3,
       "openclaw": 88.92,
       "pi": 88.09,
-      "freehand": 86.98
+      "freehand": 86.98,
+      "opencode": 85.6
     },
     "longmemeval_500_blinded_deepseek_flash": {
-      "cook_sym": { "score_pct": 93.0, "cost_usd": 1.04, "median_s": 5.6, "input_tokens": 18020000 },
-      "freehand": { "score_pct": 94.0, "cost_usd": 1.40, "median_s": 7.0, "input_tokens": 26920000 },
+      "cook_sym": {
+        "score_pct": 93.0,
+        "cost_usd": 1.04,
+        "median_s": 5.6,
+        "input_tokens": 18020000
+      },
+      "freehand": {
+        "score_pct": 94.0,
+        "cost_usd": 1.4,
+        "median_s": 7.0,
+        "input_tokens": 26920000
+      },
       "mcnemar_p": 0.405
     },
     "frontiermemory_v1_2_clean_3gen": {
@@ -78,15 +149,93 @@
     "source_file": "docs/data/memory_blinded_deepseek_flash.json"
   },
   "runtime": {
-    "subtitle": "Ubuntu 22.04 · 0 ms local SSE mock · 10 nonce-verified trials (median & IQR) · lower is better",
+    "subtitle": "Ubuntu 22.04 \u00b7 0 ms local SSE mock \u00b7 10 nonce-verified trials (median & IQR) \u00b7 lower is better",
     "source_json": "docs/data/container_perf_6agents_verified_2026-12-27.json",
     "rows": [
-      { "id": "cook", "name": "Cook", "version": "v0.6.1 · 3.16 MiB bin", "disk_mib": 3.16, "ping_ms": 23.75, "loop5_ms": 60.02, "proc_rss_mib": 2.94, "tree_rss_mib": 3.83, "wire1_bytes": 1402, "total_req_bytes": 12282, "tools": 2, "tcp_sockets": 1 },
-      { "id": "freehand", "name": "FreeHand", "version": "0.2.0 · Python 3.10", "disk_mib": 4.35, "ping_ms": 196.26, "loop5_ms": 345.86, "proc_rss_mib": 33.48, "tree_rss_mib": 36.66, "wire1_bytes": 2011, "total_req_bytes": 18051, "tools": 1, "tcp_sockets": 6 },
-      { "id": "pi", "name": "Pi", "version": "1.12.0 · Node 22", "disk_mib": 289.28, "ping_ms": 516.02, "loop5_ms": 704.68, "proc_rss_mib": 130.77, "tree_rss_mib": 130.74, "wire1_bytes": 5447, "total_req_bytes": 36357, "tools": 4, "tcp_sockets": 1 },
-      { "id": "hermes", "name": "Hermes", "version": "v1.1.1 · Python 3.14", "disk_mib": 3394.32, "ping_ms": 7032.54, "loop5_ms": 8171.77, "proc_rss_mib": 203.05, "tree_rss_mib": 315.93, "wire1_bytes": 37160, "total_req_bytes": 226821, "tools": 17, "tcp_sockets": 2 },
-      { "id": "opencode", "name": "OpenCode", "version": "1.19.6 · Node 22", "disk_mib": 530.71, "ping_ms": 3196.63, "loop5_ms": 4359.01, "proc_rss_mib": 648.25, "tree_rss_mib": 657.35, "wire1_bytes": 30702, "total_req_bytes": 190332, "tools": 10, "tcp_sockets": 1 },
-      { "id": "openclaw", "name": "OpenClaw", "version": "2026.12.21 · Node 24", "disk_mib": 754.57, "ping_ms": 16187.47, "loop5_ms": 16515.87, "proc_rss_mib": 1343.05, "tree_rss_mib": 1525.79, "wire1_bytes": 38091, "total_req_bytes": 232191, "tools": 18, "tcp_sockets": 1 }
+      {
+        "id": "cook",
+        "name": "Cook",
+        "version": "v0.6.1 \u00b7 3.16 MiB bin",
+        "disk_mib": 3.16,
+        "ping_ms": 23.75,
+        "loop5_ms": 60.02,
+        "proc_rss_mib": 2.94,
+        "tree_rss_mib": 3.83,
+        "wire1_bytes": 1402,
+        "total_req_bytes": 12282,
+        "tools": 2,
+        "tcp_sockets": 1
+      },
+      {
+        "id": "freehand",
+        "name": "FreeHand",
+        "version": "0.2.0 \u00b7 Python 3.10",
+        "disk_mib": 4.35,
+        "ping_ms": 196.26,
+        "loop5_ms": 345.86,
+        "proc_rss_mib": 33.48,
+        "tree_rss_mib": 36.66,
+        "wire1_bytes": 2011,
+        "total_req_bytes": 18051,
+        "tools": 1,
+        "tcp_sockets": 6
+      },
+      {
+        "id": "pi",
+        "name": "Pi",
+        "version": "1.12.0 \u00b7 Node 22",
+        "disk_mib": 289.28,
+        "ping_ms": 516.02,
+        "loop5_ms": 704.68,
+        "proc_rss_mib": 130.77,
+        "tree_rss_mib": 130.74,
+        "wire1_bytes": 5447,
+        "total_req_bytes": 36357,
+        "tools": 4,
+        "tcp_sockets": 1
+      },
+      {
+        "id": "hermes",
+        "name": "Hermes",
+        "version": "v1.1.1 \u00b7 Python 3.14",
+        "disk_mib": 3394.32,
+        "ping_ms": 7032.54,
+        "loop5_ms": 8171.77,
+        "proc_rss_mib": 203.05,
+        "tree_rss_mib": 315.93,
+        "wire1_bytes": 37160,
+        "total_req_bytes": 226821,
+        "tools": 17,
+        "tcp_sockets": 2
+      },
+      {
+        "id": "opencode",
+        "name": "OpenCode",
+        "version": "1.19.6 \u00b7 Node 22",
+        "disk_mib": 530.71,
+        "ping_ms": 3196.63,
+        "loop5_ms": 4359.01,
+        "proc_rss_mib": 648.25,
+        "tree_rss_mib": 657.35,
+        "wire1_bytes": 30702,
+        "total_req_bytes": 190332,
+        "tools": 10,
+        "tcp_sockets": 1
+      },
+      {
+        "id": "openclaw",
+        "name": "OpenClaw",
+        "version": "2026.12.21 \u00b7 Node 24",
+        "disk_mib": 754.57,
+        "ping_ms": 16187.47,
+        "loop5_ms": 16515.87,
+        "proc_rss_mib": 1343.05,
+        "tree_rss_mib": 1525.79,
+        "wire1_bytes": 38091,
+        "total_req_bytes": 232191,
+        "tools": 18,
+        "tcp_sockets": 1
+      }
     ]
   },
   "eval_integrity": {

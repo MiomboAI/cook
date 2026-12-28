@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "generated_at_utc": "2026-12-28T01:56:15Z",
+  "generated_at_utc": "2026-12-28T02:27:06Z",
   "model": "deepseek/deepseek-flash",
   "judge_model": "kimi-code/k3.2-flash (cross-model)",
   "blinding_audit": "0 leaks across all corpora (opaque sequential session IDs s001..sNNN, salted corpus hashes)",
@@ -363,16 +363,16 @@
         "output_tokens": 573983
       },
       "opencode": {
-        "n": 214,
-        "score_pct": 89.25,
-        "passing_ge_0_5": 191,
-        "errors": 7,
+        "n": 361,
+        "score_pct": 85.6,
+        "passing_ge_0_5": 309,
+        "errors": 13,
         "judge_errors": 0,
-        "query_cost_usd": 0.571,
+        "query_cost_usd": 1.023,
         "ingest_llm_tokens": 0,
-        "median_wall_s": 20.13,
-        "input_tokens": 13881991,
-        "output_tokens": 192493
+        "median_wall_s": 19.19,
+        "input_tokens": 26513732,
+        "output_tokens": 394311
       }
     }
   },

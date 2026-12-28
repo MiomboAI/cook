@@ -3,7 +3,7 @@
 # Memory: Dreaming & Verbatim Recall
 
 **TL;DR:** Cook separates two distinct memory problems without bolting a vector database or ingest daemon onto the core:
-1. **Verbatim recall (`$0` ingest LLM tokens):** Cook appends every turn verbatim to `events.jsonl` and searches it on demand with local SQLite FTS5 ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)). Under our 0-leak blinded 6-agent `deepseek-flash` sweep (cross-model `k3.2-flash` judge), Cook ranks **#1 outright on BEAM `10M` (`67.4%`, fastest at `22.0 s` median, `+15.2 pp` over FreeHand)**, **#1 among finished agents on MemoryAgentBench Core (`91.4%`, `0` errors)**, and ties FreeHand statistically on blinded `500`-question `LongMemEval-S` (`93.0%` vs `94.0%`, McNemar `p = 0.405`) while spending **`26%` less** and reading **`33%` fewer input tokens**.
+1. **Verbatim recall (`$0` ingest LLM tokens):** Cook appends every turn verbatim to `events.jsonl` and searches it on demand with local SQLite FTS5 ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)). Under our completed 0-leak blinded 6-agent `deepseek-flash` sweep (cross-model `k3.2-flash` judge), Cook ranks **#1 outright on BEAM `10M` (`67.4%`, fastest at `22.0 s` median, `+15.2 pp` over FreeHand)**, **#1 outright on MemoryAgentBench Core (`91.4%`, `0` errors, `+4.4 pp` over FreeHand)**, and ties FreeHand statistically on blinded `500`-question `LongMemEval-S` (`93.0%` vs `94.0%`, McNemar `p = 0.405`) while spending **`26%` less** and reading **`33%` fewer input tokens**.
 2. **Continual learning / Dreaming (`FrontierMemory v1.2`):** An optional offline consolidation pass reads `800` prior execution trajectories (outcome-only feedback) into a portable plain-markdown memory folder (`MEMORY.md` + linked guides). Under our **clean matched-prompt 3-generation protocol** (zero domain checklists, byte-identical base prompt), dreaming lifted `deepseek-flash` strict task passes **`4.2×`** (`13.3% → 55.6%` mean across 3 independent generations) and transferred **`3.7×`** to `kimi-k3.1-pro` (`6.7% → 24.4%`).
 
 Raw machine-readable dataset: [`docs/data/memory_blinded_deepseek_flash.json`](data/memory_blinded_deepseek_flash.json) · Reproduction guide: [`docs/running-benchmarks.md`](running-benchmarks.md).
@@ -62,9 +62,9 @@ All six persistent and coding agents (`Cook v0.6.1`, `FreeHand 0.2.0`, `Pi 1.12.
 | OpenClaw `2026.12.21` | 88.92% (`361`) | `321/361` | 8 | `54.2 s` | `47.13M` | `$1.03` | Complete |
 | Pi `1.12.0` | 88.09% (`361`) | `318/361` | 4 | `5.7 s` | `45.59M` | `$1.19` | Complete |
 | FreeHand `0.2.0` | 86.98% (`361`) | `314/361` | 0 | **`4.9 s`** | `26.94M` | `$1.19` | Complete |
-| OpenCode `1.19.6` | *89.15%* (`212/361`) | *189/212* | *7* | *`20.0 s`* | *`13.57M`* | *`$0.56`* | Running |
+| OpenCode `1.19.6` | `85.60%` (`361`) | `309/361` | 13 | `19.2 s` | `26.51M` | `$1.02` | Complete |
 
-- Cook leads all five completed harnesses by **`+1.11 pp`** over Hermes (at **`10.6×` faster** median latency) and **`+4.43 pp`** (`+16` questions) over FreeHand with **`0` runtime errors**.
+- Cook ranks **#1 outright across all six persistent agents**, beating Hermes by **`+1.11 pp`** (at **`10.6×` faster** median latency), FreeHand by **`+4.43 pp`** (`+16` questions), and OpenCode by **`+5.81 pp`** with **`0` runtime errors**.
 
 ### 2.3 Blinded `LongMemEval-S` Full `500` Questions (`0`-Leak Opaque IDs) & Access-Control Ablation
 

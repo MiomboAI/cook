@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import ClassVar
@@ -23,6 +26,63 @@ _POLL_INTERVAL_S = 2.0
 _TERM_GRACE_S = 2.0
 
 
+def _enable_linux_subreaper() -> bool:
+    """Adopt orphaned background grandchildren (e.g. GUI apps) so we can reap them on exit."""
+    if sys.platform != "linux":
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(36, 1, 0, 0, 0) == 0
+    except OSError:
+        return False
+
+
+def _reap_linux_descendants(grace_s: float = 0.5) -> None:
+    """Terminate and wait for any lingering child processes left by the agent after exit."""
+    if sys.platform != "linux":
+        return
+    children_path = Path(f"/proc/self/task/{os.getpid()}/children")
+
+    def _drain() -> bool:
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return True
+            if pid == 0:
+                return False
+
+    def _child_pids() -> list[int]:
+        try:
+            return [int(tok) for tok in children_path.read_text().split() if tok.isdigit()]
+        except OSError:
+            return []
+
+    if _drain():
+        return
+    for pid in _child_pids():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline:
+        if _drain():
+            return
+        time.sleep(0.05)
+    kill_deadline = time.monotonic() + 3.0
+    while time.monotonic() < kill_deadline:
+        if _drain():
+            return
+        for pid in _child_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.05)
+    _drain()
+
+
 class CookCliDeployer(BaseAgentDeployer):
     default_executor: ClassVar[str] = "sandbox"
     supported_executors: ClassVar[frozenset[str]] = frozenset({"sandbox"})
@@ -30,26 +90,26 @@ class CookCliDeployer(BaseAgentDeployer):
 
     @property
     def version(self) -> str | None:
-        return "0.6.1"
+        return "0.6.2"
 
     async def install(self) -> None:
         cfg: CookCliConfig = self.config  # type: ignore[assignment]
         home = Path(os.path.expanduser("~"))
         cook_bin = home / ".local/bin/cook"
         cook_bin.parent.mkdir(parents=True, exist_ok=True)
-        if not cook_bin.is_file() or not os.access(cook_bin, os.X_OK):
-            if cfg.local_binary and os.path.isfile(cfg.local_binary):
-                shutil.copy2(cfg.local_binary, cook_bin)
-            else:
-                proc = await asyncio.to_thread(
-                    subprocess.run,
-                    ["curl", "-fsSL", "--retry", "3", "-o", str(cook_bin), cfg.binary_url],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-                if proc.returncode != 0:
-                    raise RuntimeError(f"cook_cli download failed: {(proc.stderr or '')[:400]}")
+        if cfg.local_binary and os.path.isfile(cfg.local_binary):
+            shutil.copy2(cfg.local_binary, cook_bin)
+            os.chmod(cook_bin, 0o755)
+        elif not cook_bin.is_file() or not os.access(cook_bin, os.X_OK):
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                ["curl", "-fsSL", "--retry", "3", "-o", str(cook_bin), cfg.binary_url],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"cook_cli download failed: {(proc.stderr or '')[:400]}")
             os.chmod(cook_bin, 0o755)
         self._cook_bin = str(cook_bin)
         Path(self.executor.work_dir).mkdir(parents=True, exist_ok=True)
@@ -89,28 +149,33 @@ class CookCliDeployer(BaseAgentDeployer):
             env["COOK_REASONING_EFFORT"] = cfg.effort
 
         cook_bin = getattr(self, "_cook_bin", str(Path(os.path.expanduser("~")) / ".local/bin/cook"))
+        subreaper = _enable_linux_subreaper()
         t0 = time.monotonic()
-        with open(prompt_file, "rb") as pin, open(result_file, "wb") as pout, open(stderr_log, "wb") as perr:
-            proc = await asyncio.to_thread(
-                subprocess.Popen,
-                [cook_bin, "turn", cfg.protocol, "--json"],
-                stdin=pin,
-                stdout=pout,
-                stderr=perr,
-                env=env,
-                cwd=str(wd),
-                start_new_session=hasattr(os, "setsid"),
-            )
-            try:
-                while proc.poll() is None:
-                    await asyncio.sleep(_POLL_INTERVAL_S)
-            except asyncio.CancelledError:
-                proc.terminate()
+        try:
+            with open(prompt_file, "rb") as pin, open(result_file, "wb") as pout, open(stderr_log, "wb") as perr:
+                proc = await asyncio.to_thread(
+                    subprocess.Popen,
+                    [cook_bin, "turn", cfg.protocol, "--json"],
+                    stdin=pin,
+                    stdout=pout,
+                    stderr=perr,
+                    env=env,
+                    cwd=str(wd),
+                    start_new_session=hasattr(os, "setsid"),
+                )
                 try:
-                    await asyncio.wait_for(asyncio.to_thread(proc.wait), timeout=_TERM_GRACE_S)
-                except (asyncio.TimeoutError, asyncio.CancelledError):
-                    proc.kill()
-                raise
+                    while proc.poll() is None:
+                        await asyncio.sleep(_POLL_INTERVAL_S)
+                except asyncio.CancelledError:
+                    proc.terminate()
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(proc.wait), timeout=_TERM_GRACE_S)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        proc.kill()
+                    raise
+        finally:
+            if subreaper:
+                await asyncio.to_thread(_reap_linux_descendants)
 
         duration_s = time.monotonic() - t0
         rc = proc.returncode

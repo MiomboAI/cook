@@ -33,7 +33,11 @@ const MAX_COMPAT_RETRIES: usize = 8;
 const MAX_EMPTY_RETRIES: usize = 2;
 const MAX_TRUNCATED_RETRIES: usize = 3;
 const MAX_EOF_RETRIES: usize = 2;
-const MAX_ACTIVE_INLINE_IMAGES: usize = 4;
+/// High/low watermarks for inline `view_image` attachments: keep up to 16 images live across
+/// multi-screenshot turns and batch-evict down to 8 when exceeded so KV prefix caching stays hot
+/// instead of thrashing on every single screenshot.
+const MAX_ACTIVE_INLINE_IMAGES: usize = 16;
+const LOW_WATER_INLINE_IMAGES: usize = 8;
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 const MIN_POSIX_TIMEOUT: Duration = Duration::from_millis(1);
 const LOW_TIME_WARN_SECS: u64 = 45;
@@ -958,6 +962,7 @@ pub(super) fn run_unified_turn(
     let mut max_tokens_retries = 0usize;
     let mut overflow_retries = 0usize;
     let mut time_warned = false;
+    let mut step_warned = false;
     let mut progress = TurnProgress::default();
     let mut completed_steps = 0usize;
     let mut reply_prefix = String::new();
@@ -1034,7 +1039,7 @@ pub(super) fn run_unified_turn(
         if count_images_in_messages(&state.session.messages) > MAX_ACTIVE_INLINE_IMAGES {
             let evicted = evict_oldest_images_in_messages(
                 &mut state.session.messages,
-                MAX_ACTIVE_INLINE_IMAGES,
+                LOW_WATER_INLINE_IMAGES,
                 "[earlier image omitted to keep request size bounded; re-call view_image if needed]",
             );
             if evicted > 0 {
@@ -1140,7 +1145,7 @@ pub(super) fn run_unified_turn(
                     applied_steers,
                 });
             }
-            Err(err) if overflow_retries < 2 && is_context_overflow_err(&err.to_string()) => {
+            Err(err) if overflow_retries < 4 && is_context_overflow_err(&err.to_string()) => {
                 let cur_chars = history_wire_char_len(
                     &state.session.messages,
                     rt.cfg.protocol,
@@ -1485,9 +1490,21 @@ pub(super) fn run_unified_turn(
             note_parts
                 .push("[harness] previous assistant response was cut off at max_tokens".into());
         }
+        let low_step_warn = (rt.cfg.max_tool_steps / 12).clamp(3, 12);
+        if !cancelled_after_tools
+            && !step_warned
+            && rt.cfg.max_tool_steps >= 12
+            && remaining_steps > 2
+            && remaining_steps <= low_step_warn
+        {
+            step_warned = true;
+            note_parts.push(format!(
+                "[harness] {remaining_steps} tool step(s) remaining; ensure required outputs are written to disk and verified."
+            ));
+        }
         if !cancelled_after_tools && remaining_steps > 0 && remaining_steps <= 2 {
             note_parts.push(format!(
-                "[harness] {remaining_steps} tool step(s) left before wrap-up"
+                "[harness] {remaining_steps} tool step(s) left before wrap-up; write required outputs to disk now."
             ));
         }
         let low_time_warn_secs = (gov.turn_budget_secs / 12).clamp(20, LOW_TIME_WARN_SECS);

@@ -308,7 +308,7 @@ def query_memory_ctl(
     entity_token: str,
     addr_filter: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Run real `plugins/memory/ctl` SQLite FTS5 retrieval under `baseline` or `correction_aware`."""
+    """Run real `plugins/memory/ctl` SQLite FTS5 retrieval under `baseline`, `default_search`, or `correction_aware`."""
     env = {**os.environ, "COOK_ROOT": str(cook_root)}
 
     def _run_search(q: str, extra: list[str] | None = None) -> list[dict[str, Any]]:
@@ -320,16 +320,20 @@ def query_memory_ctl(
         cp = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=15, check=False)
         return _parse_ctl_search_seqs(cp.stdout)
 
-    hits = _run_search(query)
     if strategy == "baseline":
+        # Exercise strict-AND FTS5 behavior (explicit AND operator bypasses Stage 3 BM25-OR hybrid).
+        tokens = [t for t in query.split() if t]
+        strict_query = " AND ".join(f'"{t.replace(chr(34), "")}"' for t in tokens) if len(tokens) >= 2 else query
+        return _run_search(strict_query)
+
+    hits = _run_search(query)
+    if strategy == "default_search":
         return hits
 
     if strategy == "correction_aware":
         # Scoped entity-recency expansion: pull all recent records mentioning the target entity
         # (including vocabulary-shifted corrections, qualifiers, and owner overrides) ordered by seq DESC.
         seen = {h["seq"]: h for h in hits}
-        # Query via read-only `plugins/memory/ctl sql` (zero new core code!)
-        # Quote entity safely via FTS search on the entity token alone.
         ent_hits = _run_search(entity_token)
         for h in ent_hits:
             seen.setdefault(h["seq"], h)
@@ -343,7 +347,8 @@ def run_offline_verification() -> dict[str, Any]:
     """$0 deterministic retrieval verification across all 400 real SQLite FTS5 twin histories."""
     twins = build_200_history_twins()
     by_cat: dict[str, dict[str, int]] = {
-        c: {"n": 0, "baseline_hit": 0, "correction_hit": 0, "neg_clean": 0} for c in CATEGORIES
+        c: {"n": 0, "baseline_hit": 0, "default_hit": 0, "correction_hit": 0, "neg_clean": 0}
+        for c in CATEGORIES
     }
     t0 = time.perf_counter()
 
@@ -363,6 +368,13 @@ def run_offline_verification() -> dict[str, Any]:
                 entity_token=twin["entity_token"],
                 addr_filter=twin["addr_filter"],
             )
+            default_hits = query_memory_ctl(
+                pos_root,
+                twin["query"],
+                strategy="default_search",
+                entity_token=twin["entity_token"],
+                addr_filter=twin["addr_filter"],
+            )
             corr_hits = query_memory_ctl(
                 pos_root,
                 twin["query"],
@@ -372,6 +384,8 @@ def run_offline_verification() -> dict[str, Any]:
             )
             if any(h["seq"] == twin["expected_seq"] for h in base_hits):
                 by_cat[cat]["baseline_hit"] += 1
+            if any(h["seq"] == twin["expected_seq"] for h in default_hits):
+                by_cat[cat]["default_hit"] += 1
             if any(h["seq"] == twin["expected_seq"] for h in corr_hits):
                 by_cat[cat]["correction_hit"] += 1
 
@@ -381,7 +395,7 @@ def run_offline_verification() -> dict[str, Any]:
             neg_hits = query_memory_ctl(
                 neg_root,
                 twin["query"],
-                strategy="correction_aware",
+                strategy="default_search",
                 entity_token=twin["entity_token"],
                 addr_filter=twin["addr_filter"],
             )
@@ -389,9 +403,15 @@ def run_offline_verification() -> dict[str, Any]:
                 by_cat[cat]["neg_clean"] += 1
 
     base_total = sum(v["baseline_hit"] for v in by_cat.values())
+    default_total = sum(v["default_hit"] for v in by_cat.values())
     corr_total = sum(v["correction_hit"] for v in by_cat.values())
     neg_total = sum(v["neg_clean"] for v in by_cat.values())
-    passed_gate = (corr_total == 200) and (neg_total == 200) and (corr_total > base_total)
+    passed_gate = (
+        (default_total == 200)
+        and (corr_total == 200)
+        and (neg_total == 200)
+        and (default_total > base_total)
+    )
     return {
         "mode": "offline",
         "cost_usd": 0.0,
@@ -399,8 +419,9 @@ def run_offline_verification() -> dict[str, Any]:
         "total_comparisons": len(twins) * 2,
         "elapsed_s": round(time.perf_counter() - t0, 2),
         "baseline_positive_recall": base_total,
+        "default_search_positive_recall": default_total,
         "correction_aware_positive_recall": corr_total,
-        "recall_gain": corr_total - base_total,
+        "recall_gain": default_total - base_total,
         "negative_twins_clean": neg_total,
         "by_category": by_cat,
         "passed_gate": passed_gate,

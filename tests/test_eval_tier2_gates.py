@@ -51,6 +51,7 @@ class TestTier2OfflineHarnesses(unittest.TestCase):
         res = run_mem_offline()
         self.assertTrue(res["passed_gate"], f"memory supersession gate failed: {res}")
         self.assertEqual(res["total_comparisons"], 400)
+        self.assertEqual(res["default_search_positive_recall"], 200)
         self.assertEqual(res["correction_aware_positive_recall"], 200)
         self.assertEqual(res["negative_twins_clean"], 200)
         self.assertGreater(res["recall_gain"], 0)

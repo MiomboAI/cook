@@ -885,16 +885,60 @@ def cmd_search(db_path: Path, args: list[str]) -> dict[str, Any]:
             q_tokens = [_quote_fts_token(t) for t in query.split() if t]
             rows = _run_fts(con, " ".join(q_tokens), **filters) if q_tokens else []
 
-        # Stage 3: if strict AND returned 0 historical hits on a multi-word natural-language query,
-        # retry with BM25-ranked OR over non-stop-word tokens.
+        # Stage 3: for multi-word natural-language queries (without explicit FTS5 operators/quotes),
+        # fall back to BM25-ranked OR on 0 hits, or supplement under-limit strict-AND results with
+        # high-overlap partial BM25-OR hits (prioritizing >=2 matched query terms to avoid 1-term
+        # noise on multi-million-token archives while still surfacing vocabulary-shifted updates
+        # and entity-only supersessions when exact hits are sparse).
         content_tokens = [t for t in _TOKEN_RE.findall(query) if t.lower() not in _STOP_WORDS]
-        if not rows and len(content_tokens) >= 2:
+        has_explicit_fts = any(op in query for op in ('"', "*", ":")) or bool(
+            re.search(r"\b(?:OR|AND|NOT|NEAR)\b", query)
+        )
+        if len(content_tokens) >= 2 and not has_explicit_fts and len(rows) < limit:
+            tok_lowers = list(dict.fromkeys(t.lower() for t in content_tokens[:12]))
             or_expr = " OR ".join(_quote_fts_token(t) for t in content_tokens[:12])
+            pool_limit = max(limit * 3, 30)
             try:
-                or_rows = _run_fts(con, or_expr, **filters)
-                if or_rows:
-                    rows = or_rows
+                or_rows = _run_fts(con, or_expr, **{**filters, "limit": pool_limit})
+                if not rows and or_rows:
+                    def _ov(r: dict[str, Any]) -> int:
+                        txt = f"{r.get('snippet', '')} {r.get('sender', '')}".lower()
+                        return sum(1 for tok in tok_lowers if tok in txt)
+
+                    scored = [(r, _ov(r)) for r in or_rows]
+                    multi = [r for r, ov in scored if ov >= 2]
+                    if len(tok_lowers) >= 3 and len(multi) >= min(limit, 3):
+                        ranked = sorted(multi, key=lambda r: (-_ov(r), float(r.get("score", 0.0))))
+                    else:
+                        ranked = sorted(or_rows, key=lambda r: (-_ov(r), float(r.get("score", 0.0))))
+                    rows = ranked[:limit]
                     match_mode = "bm25_or"
+                elif rows and or_rows:
+                    seen_seqs = {int(r["seq"]) for r in rows}
+                    extra_raw = [r for r in or_rows if int(r["seq"]) not in seen_seqs]
+                    if extra_raw:
+                        def _ov2(r: dict[str, Any]) -> int:
+                            txt = f"{r.get('snippet', '')} {r.get('sender', '')}".lower()
+                            return sum(1 for tok in tok_lowers if tok in txt)
+
+                        # When exact hits already exist and query has >=3 terms, require >=2-term
+                        # overlap if we already have >=2 exact hits (prevents 1-term flooding on
+                        # huge corpora while still catching rare-entity 1-term supersessions).
+                        scored = [(r, _ov2(r)) for r in extra_raw]
+                        multi = [r for r, ov in scored if ov >= 2]
+                        if len(tok_lowers) >= 3 and len(rows) >= 2:
+                            chosen = sorted(multi, key=lambda r: (-_ov2(r), float(r.get("score", 0.0))))
+                        else:
+                            chosen = sorted(extra_raw, key=lambda r: (-_ov2(r), float(r.get("score", 0.0))))
+                        supp_cap = min(limit - len(rows), 5 if len(rows) < 4 else 4)
+                        chosen = chosen[: max(0, supp_cap)]
+                        if chosen:
+                            for r in rows:
+                                r["match"] = "exact"
+                            for r in chosen:
+                                r["match"] = "partial"
+                                rows.append(r)
+                            match_mode = "fts5+bm25_or"
             except sqlite3.OperationalError:
                 pass
 

@@ -3771,6 +3771,54 @@ class TestWave3Hardening(unittest.TestCase):
             ))
             self.assertEqual([m["seq"] for m in res_in["matches"]], [101])
 
+            # Hybrid exact-AND + BM25-OR supplement keeps strict-AND hits ranked first while
+            # recovering partial-vocabulary matches instead of hiding them behind 1 strict hit.
+            with (mem_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "seq": 102, "ts_ms": 1700000102000, "iso_utc": "2026-01-07T00:00:00Z",
+                    "addr": "cli:hyb", "direction": "in", "kind": "message",
+                    "sender": "u", "text": "I cooked Indian cuisine in a class last week",
+                }) + "\n")
+                fh.write(json.dumps({
+                    "seq": 103, "ts_ms": 1700000103000, "iso_utc": "2026-01-08T00:00:00Z",
+                    "addr": "cli:hyb", "direction": "in", "kind": "message",
+                    "sender": "u", "text": "I tried a new Ethiopian recipe for dinner",
+                }) + "\n")
+            res_hyb = json.loads(subprocess.check_output(
+                [ctl, "search", "cuisine recipe", "--limit", "5"],
+                env=env, text=True,
+            ))
+            # Neither row has both terms -> pure bm25_or
+            self.assertEqual(res_hyb["match_mode"], "bm25_or")
+            self.assertEqual({m["seq"] for m in res_hyb["matches"]}, {102, 103})
+
+            res_mix = json.loads(subprocess.check_output(
+                [ctl, "search", "Indian cuisine recipe", "--limit", "5"],
+                env=env, text=True,
+            ))
+            # Both rows match partially via bm25_or; now add a strict-AND row matching all terms.
+            with (mem_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "seq": 104, "ts_ms": 1700000104000, "iso_utc": "2026-01-09T00:00:00Z",
+                    "addr": "cli:hyb", "direction": "in", "kind": "message",
+                    "sender": "u", "text": "My favorite Indian cuisine recipe is tikka masala",
+                }) + "\n")
+            res_mix = json.loads(subprocess.check_output(
+                [ctl, "search", "Indian cuisine recipe", "--limit", "5"],
+                env=env, text=True,
+            ))
+            self.assertEqual(res_mix["match_mode"], "fts5+bm25_or")
+            self.assertEqual(res_mix["matches"][0]["seq"], 104)
+            self.assertEqual(res_mix["matches"][0]["match"], "exact")
+            self.assertEqual({m["seq"] for m in res_mix["matches"]}, {102, 103, 104})
+            # Explicit FTS5 quotes stay strictly exact without OR supplementation.
+            res_exact = json.loads(subprocess.check_output(
+                [ctl, "search", '"Indian cuisine recipe"', "--limit", "5"],
+                env=env, text=True,
+            ))
+            self.assertEqual(res_exact["match_mode"], "fts5")
+            self.assertEqual([m["seq"] for m in res_exact["matches"]], [104])
+
             # `sessions` returns a concise opening inbound preview per thread/session.
             sess_out = json.loads(subprocess.check_output(
                 [ctl, "sessions", "--limit", "10"],

@@ -119,7 +119,12 @@ class CookHarborAgent(BaseAgent):
             else None
         )
         self.http_timeout_ms = int(self.overrides.pop("http_timeout_ms", 600_000))
-        self.max_history_chars = int(self.overrides.pop("max_history_chars", 480_000))
+        raw_max_hist = self.overrides.pop("max_history_chars", None)
+        self.max_history_chars: int | None = (
+            int(raw_max_hist)
+            if raw_max_hist not in (None, "", "auto", "none", 0, "0")
+            else None
+        )
         self._user = "root"
         self._workdir = "/app"
         self._t0 = 0.0
@@ -130,7 +135,7 @@ class CookHarborAgent(BaseAgent):
         return "cook"
 
     def version(self) -> str | None:
-        return "0.6.1"
+        return "0.6.2"
 
     def _resolved_model(self) -> str:
         if self.model_name:
@@ -244,10 +249,11 @@ class CookHarborAgent(BaseAgent):
                 "COOK_TURN_TIMEOUT_SECS": str(turn_timeout_s),
                 "COOK_WRAP_UP_GRACE_SECS": "0",
                 "COOK_HTTP_TIMEOUT_MS": str(self.http_timeout_ms),
-                "COOK_MAX_HISTORY_CHARS": str(self.max_history_chars),
                 "COOK_SYSTEM_PROMPT": sys_prompt,
             }
         )
+        if self.max_history_chars is not None:
+            run_env["COOK_MAX_HISTORY_CHARS"] = str(self.max_history_chars)
         if self.max_output_tokens is not None:
             run_env["COOK_MAX_TOKENS"] = str(self.max_output_tokens)
         if api_key and "OPENAI_API_KEY" not in run_env and "COOK_API_KEY" not in run_env:

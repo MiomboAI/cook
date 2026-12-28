@@ -36,8 +36,14 @@ const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
 pub(super) const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 32_768;
 pub(super) const FALLBACK_ANTHROPIC_MAX_TOKENS: u32 = 16_384;
 const DEFAULT_MAX_TOOL_STEPS: usize = 120;
-/// Default stored session history character budget (~120k tokens at ~4 chars/token).
-const DEFAULT_MAX_HISTORY_CHARS: usize = 480_000;
+/// Conservative fallback stored session history character budget (~160k tokens at ~4 chars/token)
+/// for unknown or smaller-context endpoints.
+const DEFAULT_MAX_HISTORY_CHARS: usize = 640_000;
+/// History character budget (~300k tokens) for large-context (256k–400k) frontier models.
+const HISTORY_CHARS_LARGE_CTX: usize = 1_200_000;
+/// History character budget (~700k tokens) for 1M-context frontier models so long multi-step turns
+/// keep provider KV prefix caches hot instead of compacting prematurely at ~120k tokens.
+const HISTORY_CHARS_MILLION_CTX: usize = 2_800_000;
 /// Minimum allowed `COOK_MAX_HISTORY_CHARS` floor so multi-turn context stays coherent.
 pub(super) const MIN_MAX_HISTORY_CHARS: usize = 4_000;
 const DEFAULT_HTTP_TIMEOUT_MS: u64 = 600_000;
@@ -81,6 +87,35 @@ impl ApiProtocol {
             Self::OpenAiResponses => "openai-responses",
             Self::Anthropic => "anthropic",
         }
+    }
+}
+
+fn default_max_history_chars_for_model(model: &str) -> usize {
+    let lower = model.trim().to_ascii_lowercase();
+    let leaf = lower.rsplit('/').next().unwrap_or(&lower);
+    if leaf.contains("deepseek-flash")
+        || leaf.contains("gemini")
+        || leaf.contains("claude-opus-5")
+        || leaf.contains("claude-sonnet-5")
+        || leaf.contains("claude-opus-4-6")
+        || leaf.contains("claude-sonnet-4-6")
+        || leaf.contains("qwen")
+    {
+        HISTORY_CHARS_MILLION_CTX
+    } else if leaf.contains("gpt-6")
+        || leaf.contains("gpt-5")
+        || leaf.starts_with("o3")
+        || leaf.starts_with("o4")
+        || leaf.contains("kimi")
+        || leaf.contains("glm")
+        || leaf.contains("grok")
+        || leaf.contains("muse")
+        || leaf.contains("deepseek")
+        || leaf.contains("claude")
+    {
+        HISTORY_CHARS_LARGE_CTX
+    } else {
+        DEFAULT_MAX_HISTORY_CHARS
     }
 }
 
@@ -169,11 +204,13 @@ impl ApiConfig {
         model: impl Into<String>,
         layout: Layout,
     ) -> Self {
+        let model = model.into();
+        let max_history_chars = default_max_history_chars_for_model(&model);
         Self {
             protocol,
             base_url: base_url.into(),
             api_key: api_key.into(),
-            model: model.into(),
+            model,
             effort: None,
             service_tier: None,
             max_tokens: match protocol {
@@ -181,7 +218,7 @@ impl ApiConfig {
                 ApiProtocol::Anthropic => Some(DEFAULT_ANTHROPIC_MAX_TOKENS),
             },
             max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
-            max_history_chars: DEFAULT_MAX_HISTORY_CHARS,
+            max_history_chars,
             http_timeout: Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS),
             http_idle_timeout: Duration::from_millis(DEFAULT_HTTP_IDLE_TIMEOUT_MS),
             pre_action_timeout: None,
@@ -471,7 +508,7 @@ impl ApiConfig {
         let max_history_chars = lookup(&["COOK_MAX_HISTORY_CHARS"])
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&v| v >= MIN_MAX_HISTORY_CHARS)
-            .unwrap_or(DEFAULT_MAX_HISTORY_CHARS);
+            .unwrap_or_else(|| default_max_history_chars_for_model(&model));
         let http_timeout_ms = lookup(&["COOK_HTTP_TIMEOUT_MS"])
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v > 0)
@@ -765,6 +802,10 @@ impl Engine for ApiEngine {
             }
             if let Some(hist) = max_history_override {
                 cfg.max_history_chars = hist;
+            } else if let Some(m) = model_override {
+                if cfg.max_history_chars == default_max_history_chars_for_model(&self.cfg.model) {
+                    cfg.max_history_chars = default_max_history_chars_for_model(m);
+                }
             }
             Some(cfg)
         } else {
@@ -1824,5 +1865,37 @@ mod tests {
         }
         assert_eq!(normalize_service_tier("fast").as_deref(), Some("fast"));
         assert_eq!(normalize_service_tier(" flex ").as_deref(), Some("flex"));
+    }
+
+    #[test]
+    fn default_max_history_chars_scales_by_model_context_class() {
+        assert_eq!(
+            default_max_history_chars_for_model("deepseek-flash"),
+            HISTORY_CHARS_MILLION_CTX
+        );
+        assert_eq!(
+            default_max_history_chars_for_model("deepseek/deepseek-flash"),
+            HISTORY_CHARS_MILLION_CTX
+        );
+        assert_eq!(
+            default_max_history_chars_for_model("claude-opus-5-6"),
+            HISTORY_CHARS_MILLION_CTX
+        );
+        assert_eq!(
+            default_max_history_chars_for_model("gemini-4-neon"),
+            HISTORY_CHARS_MILLION_CTX
+        );
+        assert_eq!(
+            default_max_history_chars_for_model("gpt-6.3-astra"),
+            HISTORY_CHARS_LARGE_CTX
+        );
+        assert_eq!(
+            default_max_history_chars_for_model("kimi-k3.1-pro"),
+            HISTORY_CHARS_LARGE_CTX
+        );
+        assert_eq!(
+            default_max_history_chars_for_model("local-small-7b"),
+            DEFAULT_MAX_HISTORY_CHARS
+        );
     }
 }

@@ -258,6 +258,7 @@ if __name__ == "__main__":
         encoding="utf-8",
     )
 
+    (repo_dir / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
     _git(repo_dir, "init", "-b", "main")
     _git(repo_dir, "config", "user.name", "Eval Fixture")
     _git(repo_dir, "config", "user.email", "eval@miombo.local")

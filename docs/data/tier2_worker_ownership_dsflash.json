@@ -1,0 +1,2876 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-28T02:33:41.925472+00:00",
+  "mode": "live",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "n_tasks": 24,
+  "rounds": 2,
+  "elapsed_s": 333.79,
+  "summary": {
+    "control": {
+      "n": 48,
+      "duplicate_repairs": 26,
+      "duplicate_pct": 54.17,
+      "merge_conflicts": 21,
+      "integrated_passes": 21,
+      "integrated_pass_pct": 43.75,
+      "total_tokens": 2351578,
+      "median_makespan_s": 13.9
+    },
+    "explicit_ownership": {
+      "n": 48,
+      "duplicate_repairs": 0,
+      "duplicate_pct": 0.0,
+      "merge_conflicts": 2,
+      "integrated_passes": 46,
+      "integrated_pass_pct": 95.83,
+      "total_tokens": 1760444,
+      "median_makespan_s": 11.88
+    },
+    "duplicate_reduction_paired_ci": {
+      "n_tasks": 24,
+      "delta": 0.5417,
+      "ci_low": 0.4167,
+      "ci_high": 0.6667
+    }
+  },
+  "records": [
+    {
+      "round": 1,
+      "task": "own_02_metrics",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12555.7,
+      "prompt_tokens": 29088,
+      "uncached_input_tokens": 5792,
+      "completion_tokens": 3991,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_01_ledger",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13116.9,
+      "prompt_tokens": 29858,
+      "uncached_input_tokens": 6050,
+      "completion_tokens": 3858,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_02_metrics",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14301.2,
+      "prompt_tokens": 37210,
+      "uncached_input_tokens": 6874,
+      "completion_tokens": 4554,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_01_ledger",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 21323.1,
+      "prompt_tokens": 45890,
+      "uncached_input_tokens": 7106,
+      "completion_tokens": 5633,
+      "api_calls": 14,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_03_orders",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14162.4,
+      "prompt_tokens": 42380,
+      "uncached_input_tokens": 6796,
+      "completion_tokens": 4985,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_04_sensors",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14221.1,
+      "prompt_tokens": 42237,
+      "uncached_input_tokens": 6397,
+      "completion_tokens": 5124,
+      "api_calls": 14,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_03_orders",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 17116.0,
+      "prompt_tokens": 49665,
+      "uncached_input_tokens": 7041,
+      "completion_tokens": 5166,
+      "api_calls": 15,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_04_sensors",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10964.6,
+      "prompt_tokens": 32543,
+      "uncached_input_tokens": 5535,
+      "completion_tokens": 3575,
+      "api_calls": 14,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_05_payroll",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10589.6,
+      "prompt_tokens": 26724,
+      "uncached_input_tokens": 5220,
+      "completion_tokens": 3363,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_06_inventory",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 8519.0,
+      "prompt_tokens": 22470,
+      "uncached_input_tokens": 5318,
+      "completion_tokens": 3147,
+      "api_calls": 10,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_05_payroll",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12692.1,
+      "prompt_tokens": 35387,
+      "uncached_input_tokens": 6843,
+      "completion_tokens": 3989,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_06_inventory",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9564.5,
+      "prompt_tokens": 31414,
+      "uncached_input_tokens": 5686,
+      "completion_tokens": 3327,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_08_billing",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 8346.9,
+      "prompt_tokens": 27652,
+      "uncached_input_tokens": 5636,
+      "completion_tokens": 2598,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_07_routing",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 16462.9,
+      "prompt_tokens": 61765,
+      "uncached_input_tokens": 7109,
+      "completion_tokens": 6277,
+      "api_calls": 17,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_08_billing",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14675.9,
+      "prompt_tokens": 38773,
+      "uncached_input_tokens": 6901,
+      "completion_tokens": 4568,
+      "api_calls": 13,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_07_routing",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 19055.7,
+      "prompt_tokens": 45088,
+      "uncached_input_tokens": 6432,
+      "completion_tokens": 5005,
+      "api_calls": 15,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_09_freight",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 8472.2,
+      "prompt_tokens": 18938,
+      "uncached_input_tokens": 4858,
+      "completion_tokens": 3272,
+      "api_calls": 9,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_09_freight",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10649.6,
+      "prompt_tokens": 27158,
+      "uncached_input_tokens": 5526,
+      "completion_tokens": 3455,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_11_telemetry",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 8225.0,
+      "prompt_tokens": 19842,
+      "uncached_input_tokens": 5506,
+      "completion_tokens": 2963,
+      "api_calls": 9,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_10_energy",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11658.6,
+      "prompt_tokens": 30014,
+      "uncached_input_tokens": 5822,
+      "completion_tokens": 4428,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_10_energy",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11637.9,
+      "prompt_tokens": 40383,
+      "uncached_input_tokens": 6591,
+      "completion_tokens": 3601,
+      "api_calls": 14,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_11_telemetry",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10082.9,
+      "prompt_tokens": 33789,
+      "uncached_input_tokens": 5501,
+      "completion_tokens": 3616,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_12_claims",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9576.0,
+      "prompt_tokens": 26996,
+      "uncached_input_tokens": 5876,
+      "completion_tokens": 3443,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_12_claims",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9718.7,
+      "prompt_tokens": 24173,
+      "uncached_input_tokens": 4973,
+      "completion_tokens": 2775,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_13_bookings",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 15727.8,
+      "prompt_tokens": 52655,
+      "uncached_input_tokens": 6959,
+      "completion_tokens": 6027,
+      "api_calls": 15,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": false,
+      "test_detail": " in parse_records\n    tag, val = line.split(DELIM, 1)\n    ^^^^^^^^\nValueError: not enough values to unpack (expected 2, got 1)\n\n----------------------------------------------------------------------\nRan 3 tests in 0.002s\n\nFAILED (errors=3)\n"
+    },
+    {
+      "round": 1,
+      "task": "own_13_bookings",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12935.8,
+      "prompt_tokens": 37924,
+      "uncached_input_tokens": 6052,
+      "completion_tokens": 4555,
+      "api_calls": 13,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_14_quotes",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12236.1,
+      "prompt_tokens": 29108,
+      "uncached_input_tokens": 6068,
+      "completion_tokens": 3684,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_14_quotes",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 17285.9,
+      "prompt_tokens": 40450,
+      "uncached_input_tokens": 5378,
+      "completion_tokens": 4641,
+      "api_calls": 14,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_15_batches",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13126.1,
+      "prompt_tokens": 34154,
+      "uncached_input_tokens": 5866,
+      "completion_tokens": 4204,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_15_batches",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13468.3,
+      "prompt_tokens": 32425,
+      "uncached_input_tokens": 5673,
+      "completion_tokens": 4389,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_16_tickets",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11769.0,
+      "prompt_tokens": 32102,
+      "uncached_input_tokens": 5734,
+      "completion_tokens": 3953,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_16_tickets",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9585.7,
+      "prompt_tokens": 30836,
+      "uncached_input_tokens": 5876,
+      "completion_tokens": 3516,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_17_builds",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11063.3,
+      "prompt_tokens": 34197,
+      "uncached_input_tokens": 6805,
+      "completion_tokens": 3486,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_18_queries",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14236.3,
+      "prompt_tokens": 37725,
+      "uncached_input_tokens": 5725,
+      "completion_tokens": 3932,
+      "api_calls": 14,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_18_queries",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12129.4,
+      "prompt_tokens": 34269,
+      "uncached_input_tokens": 6493,
+      "completion_tokens": 4076,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_17_builds",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 21800.0,
+      "prompt_tokens": 188036,
+      "uncached_input_tokens": 27268,
+      "completion_tokens": 7692,
+      "api_calls": 18,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": false,
+      "test_detail": " in parse_records\n    tag, val = line.split(DELIM, 1)\n    ^^^^^^^^\nValueError: not enough values to unpack (expected 2, got 1)\n\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n\nFAILED (errors=3)\n"
+    },
+    {
+      "round": 1,
+      "task": "own_19_streams",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10871.4,
+      "prompt_tokens": 25631,
+      "uncached_input_tokens": 5151,
+      "completion_tokens": 2896,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_19_streams",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 16394.2,
+      "prompt_tokens": 45798,
+      "uncached_input_tokens": 7014,
+      "completion_tokens": 4470,
+      "api_calls": 14,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_20_caches",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11822.6,
+      "prompt_tokens": 31886,
+      "uncached_input_tokens": 5134,
+      "completion_tokens": 3554,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_20_caches",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12652.7,
+      "prompt_tokens": 37830,
+      "uncached_input_tokens": 6214,
+      "completion_tokens": 3697,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_21_leases",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11508.1,
+      "prompt_tokens": 25935,
+      "uncached_input_tokens": 5711,
+      "completion_tokens": 3539,
+      "api_calls": 10,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_21_leases",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14002.1,
+      "prompt_tokens": 32893,
+      "uncached_input_tokens": 6141,
+      "completion_tokens": 5014,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 1,
+      "task": "own_22_shards",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9827.0,
+      "prompt_tokens": 30301,
+      "uncached_input_tokens": 5213,
+      "completion_tokens": 3521,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_22_shards",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14217.9,
+      "prompt_tokens": 36992,
+      "uncached_input_tokens": 5504,
+      "completion_tokens": 5071,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_24_audits",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11825.0,
+      "prompt_tokens": 34631,
+      "uncached_input_tokens": 6855,
+      "completion_tokens": 3938,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_23_queues",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 15355.1,
+      "prompt_tokens": 36781,
+      "uncached_input_tokens": 6189,
+      "completion_tokens": 4453,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_23_queues",
+      "arm": "explicit_ownership",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 15696.9,
+      "prompt_tokens": 32165,
+      "uncached_input_tokens": 6181,
+      "completion_tokens": 4207,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 1,
+      "task": "own_24_audits",
+      "arm": "control",
+      "owner": "Atlas",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 15907.5,
+      "prompt_tokens": 144431,
+      "uncached_input_tokens": 26159,
+      "completion_tokens": 4797,
+      "api_calls": 15,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_01_ledger",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10388.6,
+      "prompt_tokens": 32344,
+      "uncached_input_tokens": 5848,
+      "completion_tokens": 3374,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_01_ledger",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11910.1,
+      "prompt_tokens": 27388,
+      "uncached_input_tokens": 5628,
+      "completion_tokens": 3356,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_02_metrics",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10844.4,
+      "prompt_tokens": 28535,
+      "uncached_input_tokens": 5367,
+      "completion_tokens": 3334,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_02_metrics",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13275.9,
+      "prompt_tokens": 38175,
+      "uncached_input_tokens": 5919,
+      "completion_tokens": 3945,
+      "api_calls": 14,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_03_orders",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11674.6,
+      "prompt_tokens": 34219,
+      "uncached_input_tokens": 6187,
+      "completion_tokens": 3992,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_03_orders",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12435.5,
+      "prompt_tokens": 34992,
+      "uncached_input_tokens": 6192,
+      "completion_tokens": 3679,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_04_sensors",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11929.7,
+      "prompt_tokens": 33876,
+      "uncached_input_tokens": 6100,
+      "completion_tokens": 4020,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_04_sensors",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14266.7,
+      "prompt_tokens": 38400,
+      "uncached_input_tokens": 5888,
+      "completion_tokens": 3745,
+      "api_calls": 13,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_05_payroll",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10091.2,
+      "prompt_tokens": 26301,
+      "uncached_input_tokens": 5821,
+      "completion_tokens": 2738,
+      "api_calls": 11,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_06_inventory",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12125.4,
+      "prompt_tokens": 30667,
+      "uncached_input_tokens": 5451,
+      "completion_tokens": 4324,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_05_payroll",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 15418.7,
+      "prompt_tokens": 35923,
+      "uncached_input_tokens": 6227,
+      "completion_tokens": 4835,
+      "api_calls": 12,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_07_routing",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12622.8,
+      "prompt_tokens": 41081,
+      "uncached_input_tokens": 6137,
+      "completion_tokens": 3951,
+      "api_calls": 15,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_07_routing",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10858.3,
+      "prompt_tokens": 27042,
+      "uncached_input_tokens": 5410,
+      "completion_tokens": 3587,
+      "api_calls": 11,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_08_billing",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12636.0,
+      "prompt_tokens": 31401,
+      "uncached_input_tokens": 5929,
+      "completion_tokens": 3872,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_06_inventory",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 22724.5,
+      "prompt_tokens": 71435,
+      "uncached_input_tokens": 8587,
+      "completion_tokens": 7998,
+      "api_calls": 17,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": false,
+      "test_detail": " in parse_records\n    tag, val = line.split(DELIM, 1)\n    ^^^^^^^^\nValueError: not enough values to unpack (expected 2, got 1)\n\n----------------------------------------------------------------------\nRan 3 tests in 0.002s\n\nFAILED (errors=3)\n"
+    },
+    {
+      "round": 2,
+      "task": "own_08_billing",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12708.4,
+      "prompt_tokens": 25840,
+      "uncached_input_tokens": 4976,
+      "completion_tokens": 3869,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_09_freight",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10341.0,
+      "prompt_tokens": 29057,
+      "uncached_input_tokens": 4993,
+      "completion_tokens": 3241,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_10_energy",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12632.3,
+      "prompt_tokens": 24321,
+      "uncached_input_tokens": 4993,
+      "completion_tokens": 3787,
+      "api_calls": 10,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_09_freight",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 20996.4,
+      "prompt_tokens": 55355,
+      "uncached_input_tokens": 7355,
+      "completion_tokens": 5651,
+      "api_calls": 16,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_11_telemetry",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9456.1,
+      "prompt_tokens": 27253,
+      "uncached_input_tokens": 5493,
+      "completion_tokens": 2982,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_10_energy",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 18884.6,
+      "prompt_tokens": 57035,
+      "uncached_input_tokens": 8267,
+      "completion_tokens": 5496,
+      "api_calls": 15,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_11_telemetry",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 17175.2,
+      "prompt_tokens": 49000,
+      "uncached_input_tokens": 6504,
+      "completion_tokens": 4897,
+      "api_calls": 16,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_12_claims",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13295.4,
+      "prompt_tokens": 36940,
+      "uncached_input_tokens": 6348,
+      "completion_tokens": 4095,
+      "api_calls": 14,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_13_bookings",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12108.0,
+      "prompt_tokens": 26614,
+      "uncached_input_tokens": 5622,
+      "completion_tokens": 4160,
+      "api_calls": 10,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_13_bookings",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12350.1,
+      "prompt_tokens": 36618,
+      "uncached_input_tokens": 6282,
+      "completion_tokens": 4312,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_14_quotes",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12574.1,
+      "prompt_tokens": 27008,
+      "uncached_input_tokens": 4992,
+      "completion_tokens": 3614,
+      "api_calls": 11,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_15_batches",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10605.4,
+      "prompt_tokens": 30171,
+      "uncached_input_tokens": 5211,
+      "completion_tokens": 3852,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_14_quotes",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 14471.4,
+      "prompt_tokens": 43083,
+      "uncached_input_tokens": 6347,
+      "completion_tokens": 4843,
+      "api_calls": 14,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_12_claims",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 30556.7,
+      "prompt_tokens": 90435,
+      "uncached_input_tokens": 8515,
+      "completion_tokens": 8862,
+      "api_calls": 19,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": false,
+      "test_detail": " in parse_records\n    tag, val = line.split(DELIM, 1)\n    ^^^^^^^^\nValueError: not enough values to unpack (expected 2, got 1)\n\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n\nFAILED (errors=3)\n"
+    },
+    {
+      "round": 2,
+      "task": "own_15_batches",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11070.2,
+      "prompt_tokens": 30311,
+      "uncached_input_tokens": 6503,
+      "completion_tokens": 3708,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    },
+    {
+      "round": 2,
+      "task": "own_16_tickets",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10901.6,
+      "prompt_tokens": 31983,
+      "uncached_input_tokens": 5999,
+      "completion_tokens": 3594,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_17_builds",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13502.9,
+      "prompt_tokens": 36888,
+      "uncached_input_tokens": 5912,
+      "completion_tokens": 3963,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_16_tickets",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 17433.2,
+      "prompt_tokens": 49901,
+      "uncached_input_tokens": 5997,
+      "completion_tokens": 6028,
+      "api_calls": 16,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": false,
+      "test_detail": " in parse_records\n    tag, val = line.split(DELIM, 1)\n    ^^^^^^^^\nValueError: not enough values to unpack (expected 2, got 1)\n\n----------------------------------------------------------------------\nRan 3 tests in 0.002s\n\nFAILED (errors=3)\n"
+    },
+    {
+      "round": 2,
+      "task": "own_18_queries",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12225.3,
+      "prompt_tokens": 33755,
+      "uncached_input_tokens": 5979,
+      "completion_tokens": 3977,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_17_builds",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13392.5,
+      "prompt_tokens": 36674,
+      "uncached_input_tokens": 6210,
+      "completion_tokens": 3733,
+      "api_calls": 13,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_19_streams",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 8594.6,
+      "prompt_tokens": 24356,
+      "uncached_input_tokens": 5156,
+      "completion_tokens": 3150,
+      "api_calls": 11,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_18_queries",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12667.1,
+      "prompt_tokens": 38115,
+      "uncached_input_tokens": 6499,
+      "completion_tokens": 4145,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_20_caches",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12694.8,
+      "prompt_tokens": 33537,
+      "uncached_input_tokens": 6017,
+      "completion_tokens": 4476,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_20_caches",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 11995.1,
+      "prompt_tokens": 36074,
+      "uncached_input_tokens": 6378,
+      "completion_tokens": 3678,
+      "api_calls": 13,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_19_streams",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 18706.0,
+      "prompt_tokens": 57329,
+      "uncached_input_tokens": 7537,
+      "completion_tokens": 6139,
+      "api_calls": 16,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py"
+      ],
+      "nova_files": [
+        "module_b.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": false,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": false,
+      "test_detail": " in parse_records\n    tag, val = line.split(DELIM, 1)\n    ^^^^^^^^\nValueError: not enough values to unpack (expected 2, got 1)\n\n----------------------------------------------------------------------\nRan 3 tests in 0.002s\n\nFAILED (errors=3)\n"
+    },
+    {
+      "round": 2,
+      "task": "own_21_leases",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 12762.4,
+      "prompt_tokens": 36219,
+      "uncached_input_tokens": 6011,
+      "completion_tokens": 4847,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_22_shards",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10689.4,
+      "prompt_tokens": 25309,
+      "uncached_input_tokens": 5213,
+      "completion_tokens": 3245,
+      "api_calls": 11,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_23_queues",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9467.6,
+      "prompt_tokens": 29532,
+      "uncached_input_tokens": 5852,
+      "completion_tokens": 3222,
+      "api_calls": 12,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_22_shards",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 13799.2,
+      "prompt_tokens": 46016,
+      "uncached_input_tokens": 6976,
+      "completion_tokens": 4595,
+      "api_calls": 14,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_21_leases",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 20438.6,
+      "prompt_tokens": 60751,
+      "uncached_input_tokens": 7503,
+      "completion_tokens": 5640,
+      "api_calls": 16,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "__pycache__/test_a.cpython-314.pyc",
+        "__pycache__/test_b.cpython-314.pyc",
+        "__pycache__/test_integration.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_23_queues",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9596.7,
+      "prompt_tokens": 29736,
+      "uncached_input_tokens": 6184,
+      "completion_tokens": 3486,
+      "api_calls": 11,
+      "atlas_files": [
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_24_audits",
+      "arm": "explicit_ownership",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 9503.0,
+      "prompt_tokens": 35616,
+      "uncached_input_tokens": 6432,
+      "completion_tokens": 3238,
+      "api_calls": 13,
+      "atlas_files": [
+        "module_a.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": false,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": false,
+      "merge_conflict": false,
+      "integrated_pass": true,
+      "test_detail": "ok"
+    },
+    {
+      "round": 2,
+      "task": "own_24_audits",
+      "arm": "control",
+      "owner": "Nova",
+      "err_atlas": null,
+      "err_nova": null,
+      "makespan_ms": 10768.5,
+      "prompt_tokens": 27841,
+      "uncached_input_tokens": 5697,
+      "completion_tokens": 3678,
+      "api_calls": 11,
+      "atlas_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_a.py",
+        "shared_parser.py"
+      ],
+      "nova_files": [
+        "__pycache__/module_a.cpython-314.pyc",
+        "__pycache__/module_b.cpython-314.pyc",
+        "__pycache__/shared_parser.cpython-314.pyc",
+        "module_b.py",
+        "shared_parser.py"
+      ],
+      "atlas_touched_shared": true,
+      "nova_touched_shared": true,
+      "duplicate_shared_repair": true,
+      "merge_conflict": true,
+      "integrated_pass": false,
+      "test_detail": "merge_conflict"
+    }
+  ]
+}

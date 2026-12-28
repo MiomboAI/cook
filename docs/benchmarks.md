@@ -12,6 +12,7 @@
   - [`memory_blinded_deepseek_flash.json`](data/memory_blinded_deepseek_flash.json) — 0-leak blinded 6-agent `deepseek-flash` memory sweeps + clean 3-gen `FrontierMemory v1.2`
   - [`container_perf_6agents_verified_2026-12-27.json`](data/container_perf_6agents_verified_2026-12-27.json) — `10`-trial nonce-verified container runtime arrays (`ping` & `loop5`)
   - [`livelock_probe_results.json`](data/livelock_probe_results.json) — `180` real Cook runs across `36` pressure-vs-ample pairs + `3` escape controls
+  - [`tier2_worker_ownership_dsflash.json`](data/tier2_worker_ownership_dsflash.json) · [`tier2_skill_counterfactual_dsflash.json`](data/tier2_skill_counterfactual_dsflash.json) · [`tier2_memory_supersession_dsflash.json`](data/tier2_memory_supersession_dsflash.json) — Live `deepseek-flash` Tier-2 plugin/eval A/B studies (`1,112` runs, `0` Rust bytes)
 
 <p align="center">
   <picture>
@@ -172,6 +173,18 @@ Testing the Self-Induced Livelock hypothesis ([arXiv:2612.29384](https://arxiv.o
 | **Pressure · Escape Control 3 (`parallel_cat` in 1 step)** | **`36/36` (`100.0%`)** | **`0/36` (`0.0%`)** | **`0`** | `4.00` |
 
 - **Takeaway (0 Rust bytes added):** Compaction livelock reproduces deterministically (`36/36`) ONLY when a stateless policy dumps entire oversized files sequentially under severe history pressure. Cook's default `480k` budget (`36/36`), targeted extraction (`36/36`), batched extraction (`36/36`), and Cook's native parallel `bash` execution (`36/36`, protected by Cook's recent-step compaction window) all solve `100%` with zero re-reads—confirming no invasive Rust runtime novelty governor is justified unless live model traces demonstrate genuine unrecovered stalls.
+
+### Live Tier-2 Plugin & Eval A/B Studies (`deepseek/deepseek-flash` · `0` Rust Core Bytes)
+
+Following our 11-paper synthesis, we first verified all three `$0` offline gates (`tests/test_eval_tier2_gates.py`, `3/3 OK`), then ran full live counterbalanced `deepseek-flash` A/B studies (`1,112` runs total):
+
+| Experiment (`arXiv` Basis) | Scope & Trials | Control vs Treatment | Outcome & Decision (`0` Rust Bytes) |
+| :--- | :--- | :--- | :--- |
+| **Worker Ownership** ([Swarms App. J.5](https://arxiv.org/abs/2612.31265)) | `24` git repos × `2` rounds × `2` parallel workers (`192` Cook runs) | Dup repairs: `26/48` (`54.2%`) → **`0/48` (`0.0%`)** (`95% CI [+41.7, +66.7] pp`)<br>Integrated pass: `21/48` (`43.8%`) → **`46/48` (`95.8%`)**\*<br>Tokens: `2.35M` → **`1.76M` (`−25.1%`)** · Makespan: `13.90 s` → **`11.88 s`** | **Promoted to optional brief template:** one ownership sentence eliminated 100% of duplicate shared-file repairs and cut token spend 25%. |
+| **Counterfactual Skill Audit** ([PAWL](https://arxiv.org/abs/2612.38463)) | `40` tasks (`30` app + `10` adj) × `3` arms (`120` Cook runs, `LOCAL_ONLY=1`) | `no_skill`: `40/40` (`2.92 s`, `268.8k` in)<br>`proposed_revision`: `40/40` (`3.24 s`, `+10%` in; `30/30` app / `0/10` adj reads)<br>`planted_harm`: `40/40` (`3.59 s`, `+39.6%` comp tokens resisting bad skill) | **Rejected skill bloat:** `100%` progressive-disclosure precision, but `+0.0 pp` gain fails the `≥6` gained admission bar. |
+| **Memory Supersession Twins** ([MemoraX W1](https://arxiv.org/abs/2612.37536)) | `200` histories × `2` twins × `2` strategies (`800` fixed-reader calls on real SQLite FTS5) | Complete pairs: `79/200` (`39.5%`) → **`199/200` (`99.5%`, `+120`)**<br>Negative twins: `199/200` → **`200/200` (`0` unsupported citations)**<br>`p95` latency: `1,522 ms` → **`1,314 ms` (`−13.7%`)** | **Promoted as opt-in retrieval strategy:** entity-recency union resolves strict-AND vocabulary-shift masking (`1` format-only miss `9202` vs `port-9202`, exact `seq=3`). |
+
+<sub>\*Both non-passing `explicit_ownership` runs (`own_01_ledger`, `own_15_batches`) had zero source conflicts and failed solely due to untracked `__pycache__/*.pyc` binary merge collisions in the initial fixture (`.gitignore` added to fixture generator for subsequent runs). Raw ledgers: [`tier2_worker_ownership_dsflash.json`](data/tier2_worker_ownership_dsflash.json), [`tier2_skill_counterfactual_dsflash.json`](data/tier2_skill_counterfactual_dsflash.json), [`tier2_memory_supersession_dsflash.json`](data/tier2_memory_supersession_dsflash.json).</sub>
 
 <details>
 <summary><strong>Historical Preprint v6 panels (DeepSeek 49-task 3-way, BYOC-15, TB2-71, sealed holdouts, SWE-bench Pro)</strong></summary>

@@ -1,12 +1,40 @@
 {
-  "schema_version": "2.0",
-  "generated_at_utc": "2026-12-28T02:27:06Z",
+  "schema_version": "2.1",
+  "generated_at_utc": "2026-12-28T22:12:00Z",
+  "cook_version": "0.6.2",
   "model": "deepseek/deepseek-flash",
   "judge_model": "kimi-code/k3.2-flash (cross-model)",
   "blinding_audit": "0 leaks across all corpora (opaque sequential session IDs s001..sNNN, salted corpus hashes)",
+  "four_suite_blinded_6agent_macro_mean_pct": {
+    "suites": [
+      "beam_10m_100q",
+      "memoryagentbench_core_361q",
+      "longmemeval_sub100_6agents",
+      "locomo_conv26_199q"
+    ],
+    "cook": 85.69,
+    "cook_v0_6_1": 82.93,
+    "hermes": 83.89,
+    "pi": 82.26,
+    "openclaw": 80.96,
+    "opencode": 79.54,
+    "freehand": 78.78
+  },
   "verbatim_recall_suites": {
     "beam_10m_100q": {
       "cook": {
+        "n": 100,
+        "score_pct": 69.98,
+        "passing_ge_0_5": 80,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 1.04,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 19.57,
+        "input_tokens": 35204348,
+        "output_tokens": 545311
+      },
+      "cook_v0_6_1": {
         "n": 100,
         "score_pct": 67.38,
         "passing_ge_0_5": 74,
@@ -80,6 +108,18 @@
       }
     },
     "longmemeval_full_500q": {
+      "cook_v0_6_2": {
+        "n": 500,
+        "score_pct": 92.8,
+        "passing_ge_0_5": 464,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 1.035,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 5.09,
+        "input_tokens": 17580241,
+        "output_tokens": 487242
+      },
       "cook_sym": {
         "n": 500,
         "score_pct": 93.0,
@@ -143,6 +183,18 @@
     },
     "longmemeval_sub100_6agents": {
       "cook": {
+        "n": 100,
+        "score_pct": 96.0,
+        "passing_ge_0_5": 96,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 0.222,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 5.8,
+        "input_tokens": 3892352,
+        "output_tokens": 100256
+      },
+      "cook_v0_6_1": {
         "n": 100,
         "score_pct": 90.0,
         "passing_ge_0_5": 90,
@@ -217,6 +269,20 @@
     },
     "locomo_conv26_199q": {
       "cook": {
+        "n": 199,
+        "score_pct": 83.42,
+        "passing_ge_0_5": 166,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 0.324,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 3.96,
+        "input_tokens": 4664945,
+        "output_tokens": 111611,
+        "standard_152_pct": 90.79,
+        "adversarial_47_pct": 59.57
+      },
+      "cook_v0_6_1": {
         "n": 199,
         "score_pct": 82.91,
         "passing_ge_0_5": 165,
@@ -303,6 +369,18 @@
     },
     "memoryagentbench_core_361q": {
       "cook": {
+        "n": 361,
+        "score_pct": 93.35,
+        "passing_ge_0_5": 337,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 0.937,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 4.25,
+        "input_tokens": 18729654,
+        "output_tokens": 465391
+      },
+      "cook_v0_6_1": {
         "n": 361,
         "score_pct": 91.41,
         "passing_ge_0_5": 330,

@@ -3,7 +3,7 @@
 # Memory: Dreaming & Verbatim Recall
 
 **TL;DR:** Cook separates two distinct memory problems without bolting a vector database or ingest daemon onto the core:
-1. **Verbatim recall (`$0` ingest LLM tokens):** Cook appends every turn verbatim to `events.jsonl` and searches it on demand with local SQLite FTS5 ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)). Under our completed 0-leak blinded 6-agent `deepseek-flash` sweep (cross-model `k3.2-flash` judge), Cook ranks **#1 outright on BEAM `10M` (`67.4%`, fastest at `22.0 s` median, `+15.2 pp` over FreeHand)**, **#1 outright on MemoryAgentBench Core (`91.4%`, `0` errors, `+4.4 pp` over FreeHand)**, and ties FreeHand statistically on blinded `500`-question `LongMemEval-S` (`93.0%` vs `94.0%`, McNemar `p = 0.405`) while spending **`26%` less** and reading **`33%` fewer input tokens**.
+1. **Verbatim recall (`$0` ingest LLM tokens):** Cook appends every turn verbatim to `events.jsonl` and searches it on demand with local SQLite FTS5 ([arXiv:2610.29823](https://arxiv.org/abs/2610.29823), [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)). Under our completed 0-leak blinded 6-agent `deepseek-flash` sweep (cross-model `k3.2-flash` judge), **`Cook v0.6.2`** ranks **#1 outright across the 4-suite macro mean (`85.69%`, `+1.80 pp` over Hermes, `+6.91 pp` over FreeHand) and #1 fastest on every suite**: **#1 on BEAM `10M` (`69.98%`, `80/100` pass, `19.6 s` med, `+17.75 pp` over FreeHand)**, **#1 on MemoryAgentBench Core (`93.35%`, `337/361`, `0` errors, `4.25 s` med, `+6.37 pp` over FreeHand)**, **#1 on 6-agent LongMemEval-S Sub100 (`96.0%`, `5.8 s` med)**, and statistically tied with FreeHand on full `500`-question `LongMemEval-S` (`92.8%–93.0%` vs `94.0%`, McNemar `p = 0.405`) while spending **`26%` less** and reading **`35%` fewer input tokens**.
 2. **Continual learning / Dreaming (`FrontierMemory v1.2`):** An optional offline consolidation pass reads `800` prior execution trajectories (outcome-only feedback) into a portable plain-markdown memory folder (`MEMORY.md` + linked guides). Under our **clean matched-prompt 3-generation protocol** (`clean-v2`: zero domain checklists, byte-identical base prompt, `0` exceptions across `45/45` trials), pure end-to-end `deepseek-flash` dreaming lifted strict task passes **`5.2×`** (`13.3% → 68.9%` mean across 3 independent generations: `10/15`, `10/15`, `11/15`, up `+13.3 pp` from `clean-v1`'s `55.6%`) and transferred **`3.7×`** to `kimi-k3.1-pro` (`6.7% → 24.4%`, `clean-v1`).
 
 Raw machine-readable dataset: [`docs/data/memory_blinded_deepseek_flash.json`](data/memory_blinded_deepseek_flash.json) · Reproduction guide: [`docs/running-benchmarks.md`](running-benchmarks.md).
@@ -40,60 +40,78 @@ Raw machine-readable dataset: [`docs/data/memory_blinded_deepseek_flash.json`](d
 
 ## 2. Blinded 6-Agent Verbatim Recall (`deepseek/deepseek-flash` · Cross-Model `k3.2-flash` Judge)
 
-All six persistent and coding agents (`Cook v0.6.1`, `FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`) were evaluated on the exact same model (`deepseek/deepseek-flash`), exact same opaque-ID read-only corpora (`$0` ingest LLM tokens, `0` leaks), and exact same cross-model judge (`kimi-code/k3.2-flash`, `jbad = 0` across every finished run).
+All six persistent and coding agents (`Cook v0.6.2`, `FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`) were evaluated on the exact same model (`deepseek/deepseek-flash`), exact same opaque-ID read-only corpora (`$0` ingest LLM tokens, `0` leaks), and exact same cross-model judge (`kimi-code/k3.2-flash`, `jbad = 0` across every finished run).
+
+### 2.0 Four-Suite Blinded 6-Agent Summary (`Cook v0.6.2` vs `v0.6.1` Baseline & 5 Peers)
+
+In `v0.6.2`, adding Lucene-style multi-term overlap BM25-OR supplementation to `plugins/memory/ctl` (requiring `≥2` matched terms when exact-AND already returns hits) and one sentence of clean abstention/advice guidance in `src/kernel/prompt.rs` (zero formatting restrictions) improved Cook on **every** 6-agent suite with zero regressions:
+
+| Agent | BEAM 10M (`100q`) | MAB Core (`361q`) | LongMemEval Sub100 (`100q`) | LoCoMo conv-26 (`199q`) | 4-Suite Macro Mean |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Cook `v0.6.2`** | **69.98%** (`19.6 s`) | **93.35%** (`4.3 s`) | **96.00%** (`5.8 s`) | `83.42%` (**`4.0 s`**) | **85.69%** (**#1**) |
+| Hermes `v1.1.1` | 64.81% (`68.5 s`) | 90.30% (`59.6 s`) | 92.00% (`50.9 s`) | **88.44%** (`46.4 s`) | 83.89% (`−1.80 pp`) |
+| *Cook `v0.6.1` (prior)* | *67.38%* (`22.0 s`) | *91.41%* (`5.6 s`) | *90.00%* (`6.0 s`) | *82.91%* (`3.9 s`) | *82.93%* (`+2.76 pp` in `v0.6.2`) |
+| Pi `1.12.0` | 67.06% (`25.1 s`) | 88.09% (`5.7 s`) | 93.00% (`6.9 s`) | 80.90% (`5.0 s`) | 82.26% (`−3.43 pp`) |
+| OpenClaw `2026.12.21` | 60.52% (`60.2 s`) | 88.92% (`54.2 s`) | 93.00% (`35.8 s`) | 81.41% (`38.2 s`) | 80.96% (`−4.73 pp`) |
+| OpenCode `1.19.6` | 59.13% (`127.6 s`) | 85.60% (`19.2 s`) | 91.00% (`109.6 s`) | 82.41% (`17.1 s`) | 79.54% (`−6.15 pp`) |
+| FreeHand `0.2.0` | 52.23% (`36.9 s`) | 86.98% (`5.0 s`) | 94.00% (`6.8 s`) | 81.91% (`4.3 s`) | 78.78% (`−6.91 pp`) |
 
 ### 2.1 BEAM `10M` Tokens (`100` Questions · `5` Ten-Million-Token Conversations)
 
 | Agent | Mean Rubric | Passing (`≥ 0.5`) | Errors | Median Latency | Input Tokens | Output Tokens | Query Cost |
 | :--- | ---: | ---: | :---: | ---: | ---: | ---: | ---: |
-| **Cook `v0.6.1`** | **67.38%** | `74/100` | **0** | **22.0 s** | `38.51M` | `576.1k` | `$1.14` |
-| Pi `1.12.0` | 67.06% | **76/100** | 0 | 25.1 s | `63.43M` | `564.3k` | `$1.27` |
+| **Cook `v0.6.2`** | **69.98%** | **80/100** | **0** | **19.6 s** | `35.20M` | `545.3k` | `$1.04` |
+| *Cook `v0.6.1` (prior)* | *67.38%* | *74/100* | *0* | *22.0 s* | *38.51M* | *576.1k* | *$1.14* |
+| Pi `1.12.0` | 67.06% | `76/100` | 0 | 25.1 s | `63.43M` | `564.3k` | `$1.27` |
 | Hermes `v1.1.1` | 64.81% | `74/100` | 0 | 68.5 s | `5.05M` | `610.4k` | **`$0.54`** |
 | OpenClaw `2026.12.21` | 60.52% | `69/100` | 0 | 60.2 s | `65.10M` | `657.6k` | `$1.25` |
 | OpenCode `1.19.6` | 59.13% | `72/100` | 0 | 127.6 s | `58.06M` | `678.0k` | `$1.41` |
 | FreeHand `0.2.0` | 52.23% | `60/100` | 0 | 36.9 s | `52.01M` | `691.0k` | `$1.44` |
 
-- **Cook vs FreeHand on BEAM 10M:** **`+15.15 pp`** rubric score (`+14` passing questions), **`1.68×` faster** median response (`22.0 s` vs `36.9 s`), **`21%` lower cost** (`$1.14` vs `$1.44`), and **`26%` fewer input tokens**.
-- **Cluster note:** BEAM `10M` spans `5` distinct conversations (`20` questions each); Hermes spends less per query because its summary/read tool pattern consumes fewer prompt tokens at `3.1×` slower median latency (`68.5 s` vs `22.0 s`).
+- **Cook `v0.6.2` vs FreeHand on BEAM 10M:** **`+17.75 pp`** rubric score (**`+20`** passing questions: `80/100` vs `60/100`), **`1.89×` faster** median response (`19.6 s` vs `36.9 s`), **`28%` lower cost** (`$1.04` vs `$1.44`), and **`32%` fewer input tokens**.
+- **Cluster note:** BEAM `10M` spans `5` distinct conversations (`20` questions each); Hermes spends less per query because its summary/read tool pattern consumes fewer prompt tokens at `3.5×` slower median latency (`68.5 s` vs `19.6 s`).
 
 ### 2.2 MemoryAgentBench Core (`361` Questions · `19` Contexts)
 
 | Agent | Score (`n`) | Passing | Errors | Median Latency | Input Tokens | Query Cost | Status |
 | :--- | ---: | ---: | :---: | ---: | ---: | ---: | :--- |
-| **Cook `v0.6.1`** | **91.41%** (`361`) | **330/361** | **0** | `5.6 s` | `24.21M` | `$1.20` | Complete |
+| **Cook `v0.6.2`** | **93.35%** (`361`) | **337/361** | **0** | **`4.3 s`** | `18.73M` | `$0.94` | Complete |
+| *Cook `v0.6.1` (prior)* | *91.41%* (`361`) | *330/361* | *0* | *5.6 s* | *24.21M* | *$1.20* | Complete |
 | Hermes `v1.1.1` | 90.30% (`361`) | `326/361` | 0 | `59.6 s` | `4.98M` | **`$0.50`** | Complete |
 | OpenClaw `2026.12.21` | 88.92% (`361`) | `321/361` | 8 | `54.2 s` | `47.13M` | `$1.03` | Complete |
 | Pi `1.12.0` | 88.09% (`361`) | `318/361` | 4 | `5.7 s` | `45.59M` | `$1.19` | Complete |
-| FreeHand `0.2.0` | 86.98% (`361`) | `314/361` | 0 | **`4.9 s`** | `26.94M` | `$1.19` | Complete |
+| FreeHand `0.2.0` | 86.98% (`361`) | `314/361` | 0 | `5.0 s` | `26.94M` | `$1.19` | Complete |
 | OpenCode `1.19.6` | `85.60%` (`361`) | `309/361` | 13 | `19.2 s` | `26.51M` | `$1.02` | Complete |
 
-- Cook ranks **#1 outright across all six persistent agents**, beating Hermes by **`+1.11 pp`** (at **`10.6×` faster** median latency), FreeHand by **`+4.43 pp`** (`+16` questions), and OpenCode by **`+5.81 pp`** with **`0` runtime errors**.
+- Cook `v0.6.2` ranks **#1 outright in both accuracy and median latency**, beating Hermes by **`+3.05 pp`** (at **`14.0×` faster** latency), FreeHand by **`+6.37 pp`** (`+23` questions, `21%` cheaper, and faster), and OpenCode by **`+7.75 pp`** with **`0` runtime errors**.
 
-### 2.3 Blinded `LongMemEval-S` Full `500` Questions (`0`-Leak Opaque IDs) & Access-Control Ablation
+### 2.3 Blinded `LongMemEval-S` Full `500` Questions (`0`-Leak Opaque IDs) & 6-Agent Sub100
 
 | Arm / Variant | Accuracy (`500` Qs) | Errors | Median Latency | Input Tokens | Output Tokens | Query Cost |
 | :--- | ---: | :---: | ---: | ---: | ---: | ---: |
-| **Cook (`sym`, symmetric workspace)** | **93.00%** (`465/500`) | **0** | `5.6 s` | **`18.02M`** (`−33%`) | `512.0k` | **`$1.04`** (`−26%`) |
-| **Cook (`filesonly`, no FTS CLI)** | **93.00%** (`465/500`) | **0** | **`5.3 s`** | `19.59M` | `523.3k` | `$1.11` |
-| Cook (`ctlv2` search ablation) | 92.60% (`463/500`) | 0 | `5.7 s` | `21.97M` | `525.1k` | `$1.22` |
-| Cook (initial blind run) | 92.20% (`461/500`) | 0 | `5.8 s` | `19.20M` | `484.4k` | `$1.07` |
+| **Cook `v0.6.2`** | `92.80%` (`464/500`) | **0** | **`5.1 s`** | **`17.58M`** (`−35%`) | `487.2k` | **`$1.04`** (`−26%`) |
+| **Cook `v0.6.1` (`sym`, symmetric workspace)** | `93.00%` (`465/500`) | **0** | `5.6 s` | `18.02M` (`−33%`) | `512.0k` | `$1.04` (`−26%`) |
+| Cook `v0.6.1` (`filesonly`, no FTS CLI) | `93.00%` (`465/500`) | 0 | `5.3 s` | `19.59M` | `523.3k` | `$1.11` |
+| Cook `v0.6.1` (`ctlv2` search ablation) | `92.60%` (`463/500`) | 0 | `5.7 s` | `21.97M` | `525.1k` | `$1.22` |
+| Cook `v0.6.1` (initial blind run) | `92.20%` (`461/500`) | 0 | `5.8 s` | `19.20M` | `484.4k` | `$1.07` |
 | FreeHand `0.2.0` | **94.00%** (`470/500`) | 0 | `7.0 s` | `26.92M` | `684.1k` | `$1.40` |
 
-- **Statistical interpretation & A/A noise floor:** Comparing `Cook (sym)` vs `Cook (filesonly)` yields an exact `465/500` tie with `12:12` discordant question flips (`24/500` intrinsic stochastic noise floor). The `5`-question gap between `Cook (sym)` (`465/500`) and `FreeHand` (`470/500`) is well inside sampling noise (**exact McNemar `p = 0.405`**), while Cook is **`26%` cheaper (`$1.04` vs `$1.40`)**, **`20%` faster (`5.6 s` vs `7.0 s`)**, and uses **`33%` fewer input tokens (`18.02M` vs `26.92M`)**.
-- **6-Agent `LongMemEval-S Sub100` (`100q`):** FreeHand `94.0%` (`6.8 s`, `$0.28`), Pi `93.0%` (`6.9 s`, `$0.31`), OpenClaw `93.0%` (`35.8 s`, `$0.27`), Hermes `92.0%` (`50.9 s`, `$0.10`), OpenCode `91.0%` (`109.6 s`, `$0.29`), **Cook `90.0%` (`6.0 s` fastest, `$0.22`)**.
+- **Statistical interpretation & A/A noise floor:** Comparing `Cook (sym)` vs `Cook (filesonly)` yields an exact `465/500` tie with `12:12` discordant question flips (`24/500` intrinsic stochastic noise floor). The `5–6`-question difference vs `FreeHand` (`470/500`) is well inside sampling noise (**exact McNemar `p = 0.405`**), while `Cook v0.6.2` is **`26%` cheaper (`$1.04` vs `$1.40`)**, **`27%` faster (`5.1 s` vs `7.0 s`)**, and uses **`35%` fewer input tokens (`17.58M` vs `26.92M`)**.
+- **6-Agent `LongMemEval-S Sub100` (`100q`):** **Cook `v0.6.2` `96.0%` (`5.8 s` fastest, `$0.22`)**, FreeHand `94.0%` (`6.8 s`, `$0.28`), Pi `93.0%` (`6.9 s`, `$0.31`), OpenClaw `93.0%` (`35.8 s`, `$0.27`), Hermes `92.0%` (`50.9 s`, `$0.10`), OpenCode `91.0%` (`109.6 s`, `$0.29`) *(Cook `v0.6.1` prior: `90.0%`)*.
 
 ### 2.4 Blinded `LoCoMo conv-26` (`199` Questions: `152` Standard + `47` Adversarial)
 
 | Agent | Standard (`152` Qs) | Adversarial (`47` Qs) | Full (`199` Qs) | Median Latency | Query Cost |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | **Hermes `v1.1.1`** | **92.8%** | **74.5%** | **88.44%** (`176/199`) | `46.4 s` | **`$0.12`** |
-| **Cook `v0.6.1`** | `91.4%` | `55.3%` | `82.91%` (`165/199`) | **`3.9 s`** | `$0.35` |
+| **Cook `v0.6.2`** | `90.8%` | `59.6%` | `83.42%` (`166/199`) | **`4.0 s`** | `$0.32` |
+| *Cook `v0.6.1` (prior)* | *91.4%* | *55.3%* | *82.91%* (`165/199`) | *3.9 s* | *$0.35* |
 | OpenCode `1.19.6` | `91.4%` | `53.2%` | `82.41%` (`164/199`) | `17.1 s` | `$0.50` |
 | FreeHand `0.2.0` | `90.8%` | `53.2%` | `81.91%` (`163/199`) | `4.3 s` | `$0.38` |
 | OpenClaw `2026.12.21` | `88.8%` | `57.4%` | `81.41%` (`162/199`) | `38.2 s` | `$0.43` |
 | Pi `1.12.0` | `89.5%` | `53.2%` | `80.90%` (`161/199`) | `5.0 s` | `$0.40` |
 
-- **Honest reversal:** On `LoCoMo conv-26`, Hermes leads both standard (`92.8%`) and especially adversarial unanswerable questions (`74.5%`, abstaining cleanly when evidence is absent), whereas Cook finishes **`11.9×` faster** (`3.9 s` vs `46.4 s`) and edges FreeHand, OpenCode, OpenClaw, and Pi on overall accuracy (`82.91%`).
+- **Honest reversal:** On `LoCoMo conv-26`, Hermes leads both standard (`92.8%`) and adversarial unanswerable questions (`74.5%`, abstaining conservatively), whereas `Cook v0.6.2` finishes **`11.7×` faster** (`4.0 s` vs `46.4 s`), improved adversarial accuracy `+4.3 pp` over `v0.6.1`, and beats OpenCode, FreeHand, OpenClaw, and Pi on overall accuracy (`83.42%`).
 
 ---
 

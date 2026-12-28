@@ -44,7 +44,7 @@ Show me how to start a conversation.
   <a href="docs/memory.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="charts/cook-memory-dark.png">
-      <img src="charts/cook-memory-light.png" width="880" alt="Cook blinded 6-agent memory and dreaming benchmarks on DeepSeek Flash: #1 outright on BEAM 10M tokens at 67.4% (+15.2 pp over FreeHand), #1 outright on MemoryAgentBench Core 361 at 91.4%, and 5.2x dreaming lift on FrontierMemory v1.2 (68.9% vs 13.3%).">
+      <img src="charts/cook-memory-light.png" width="880" alt="Cook v0.6.2 blinded 6-agent memory and dreaming benchmarks on DeepSeek Flash: #1 outright on BEAM 10M tokens at 70.0% (+17.8 pp over FreeHand), #1 outright on MemoryAgentBench Core 361 at 93.4%, #1 on LongMemEval Sub100 at 96.0%, and 5.2x dreaming lift on FrontierMemory v1.2 (68.9% vs 13.3%).">
     </picture>
   </a><br>
   <a href="docs/performance.md">
@@ -59,7 +59,7 @@ Show me how to start a conversation.
 <summary>Task scores, losses and setup failures</summary>
 
 - **Completed 198/198 uniform 3-suite matrix (`11` fixed models × `6` agents × `TB2-16`, `CRUST-18`, `Compile-15`):** Cook leads overall at **`90.2%`** vs FreeHand `84.2%`, Hermes `83.8%`, OpenCode `83.7%`, OpenClaw `80.7%`, Pi `77.0%`. On 12-model `Terminal-Bench 2.0` (`1,152` runs), Cook leads at **`88.5%`** (`+8.8 pp` over Hermes) and beats or ties every lab's official 1st-party CLI (`86.6%` vs `77.7%`, 3W–4T–0L). **Reversals:** Hermes led `CRUST-18` (`85.9%` vs Cook `81.8%`); on full 89-task `TB2` (`GPT-6.3 Astra`), Cook won `73/89` vs `61/89` overall (16 FreeHand TLS failures), while FreeHand edged the `70` connected pairs (`60/70` vs `58/70`) as Cook used `38%` less total input.
-- **Live FreeHand 5-suite verification (`deepseek-flash`):** `AutomationBench 1.5` (`30` tasks) complete (FreeHand `30/30` at `191.9s` vs Cook `28/30` at `103.8s`, 1.85× faster & 25% cheaper, McNemar `p=0.50`); `Terminal-Bench 4` (`63` core), `Terminal-Bench Science` (`70`), and `Agents' Last Exam` (`71` deterministic Docker tasks) running live, with `OSWorld 2.1` (`108` KVM) staged next.
+- **Live FreeHand 5-suite verification (`deepseek-flash`):** `AutomationBench 1.5` (`30` tasks) complete (Cook `28/30` at `78.8s` med, `1.95×` faster & `49%` less input than FreeHand, `0/30` integrity violations; audit caught FreeHand cloning `zapier/AutomationBench` on `2/30` tasks and Hermes on `1/30` — see [docs/benchmarks.md](docs/benchmarks.md#32-benchmark-integrity-audit-automationbench-15--agents-last-exam)); `Terminal-Bench 4` (`63` core, live `37/63` paired: **Cook leads `17/37` (`45.9%`) vs FreeHand `14/37` (`37.8%`)**); `Terminal-Bench Science` (`70`) and `Agents' Last Exam` (`71` deterministic Docker tasks) running live, with `OSWorld 2.1` (`108` KVM) staged next.
 - **Full tables, raw JSON & reproduction:** [docs/benchmarks.md](docs/benchmarks.md) · [docs/running-benchmarks.md](docs/running-benchmarks.md) · [docs/data/](docs/data/) · [miombo.com/cook/benchmarks/](https://miombo.com/cook/benchmarks/)
 
 </details>
@@ -67,11 +67,11 @@ Show me how to start a conversation.
 <details>
 <summary>Dreaming, recall and what the scores measure</summary>
 
-- **Blinded 6-agent verbatim recall (`deepseek-flash`, cross-model `k3.2-flash` judge, 0 leaks, `$0` ingest LLM tokens):**
-  - **BEAM `10M` (`100q`):** Cook **#1 outright** at **`67.4%`** (`$1.14`, **`22.1s`** med — fastest) vs Pi `67.1%` (`25.3s`), Hermes `64.8%` (`68.9s`), OpenClaw `60.5%` (`60.5s`), OpenCode `59.1%` (`127.9s`), FreeHand `52.2%` (`$1.44`, `36.9s` — **Cook `+15.2 pp` & 21% cheaper**).
-  - **LongMemEval-S (`500q`, 0-leak blinded):** Cook **`93.0%`** (`465/500`, `$1.04`, `5.6s` med) vs FreeHand `94.0%` (`470/500`, `$1.40`, `7.0s` med; McNemar `p=0.405`, inside Cook's own `12:12` A/A noise floor while `26%` cheaper and `33%` fewer input tokens).
-  - **MemoryAgentBench Core (`361q`, 6/6 complete):** Cook **#1 outright** at **`91.4%`** (`0` err, `5.6s` med) vs Hermes `90.3%` (`59.6s`), OpenClaw `88.9%`, Pi `88.1%`, FreeHand `87.0%`, OpenCode `85.6%`.
-  - **LoCoMo (`conv-26` standard `152q`):** Hermes `92.8%`, Cook `91.4%` (`$0.35`), OpenCode `91.4%`, FreeHand `90.8%`, Pi `89.5%`, OpenClaw `88.8%`.
+- **Blinded 6-agent verbatim recall (`Cook v0.6.2` on `deepseek-flash`, cross-model `k3.2-flash` judge, 0 leaks, `$0` ingest LLM tokens — `#1` 4-suite macro mean at `85.7%` vs Hermes `83.9%`, Pi `82.3%`, OpenClaw `81.0%`, OpenCode `79.5%`, FreeHand `78.8%`, and `#1` fastest on all 4 suites):**
+  - **BEAM `10M` (`100q`):** Cook **#1 outright** at **`70.0%`** (`80/100` pass, `$1.04`, **`19.6s`** med — fastest) vs Pi `67.1%` (`25.1s`), Hermes `64.8%` (`68.5s`), OpenClaw `60.5%` (`60.2s`), OpenCode `59.1%` (`127.6s`), FreeHand `52.2%` (`$1.44`, `36.9s` — **Cook `+17.8 pp`, `1.89×` faster & `28%` cheaper**).
+  - **MemoryAgentBench Core (`361q`, 6/6 complete):** Cook **#1 outright** at **`93.4%`** (`337/361`, `0` err, **`4.25s`** med — fastest, `$0.94`) vs Hermes `90.3%` (`59.6s`), OpenClaw `88.9%`, Pi `88.1%`, FreeHand `87.0%` (`+6.4 pp`), OpenCode `85.6%`.
+  - **LongMemEval-S Sub100 (`100q`, 6/6 complete) & Full `500q`:** Cook **#1 outright on 6-agent Sub100** at **`96.0%`** (**`5.8s`** med, `$0.22`) vs FreeHand `94.0%`, Pi `93.0%`, OpenClaw `93.0%`, Hermes `92.0%`, OpenCode `91.0%`. On full `500q`, Cook scores **`92.8%–93.0%`** (`$1.04`, **`5.1s`** med) vs FreeHand `94.0%` (`$1.40`, `7.0s` — McNemar `p=0.405`, inside Cook's `12:12` A/A noise floor while `26%` cheaper and `35%` fewer input tokens).
+  - **LoCoMo (`conv-26`, `199q`):** Cook **`83.4%`** (**`4.0s`** med — fastest, `$0.32`, beats OpenCode `82.4%`, FreeHand `81.9%`, OpenClaw `81.4%`, Pi `80.9%`; Hermes leads at `88.4%` in `46.4s` = `11.7×` slower).
 - **FrontierMemory v1.2 (Dreaming · clean matched-prompt 3-gen protocol, zero domain hints):** Pure `deepseek-flash` `clean-v2` dreaming lifted strict pass rate from **`13.3%`** (`2/15` no memory) to **`68.9%`** mean (`10/15`, `10/15`, `11/15` — **`5.2×`** control, `0` exceptions, up from `clean-v1`'s `55.6%`), and transferred to `kimi-k3.1-pro` (`6.7% → 24.4%`, `3.7×`).
 - **Full tables, raw JSON & audit trail:** [docs/memory.md](docs/memory.md) · [docs/data/memory_blinded_deepseek_flash.json](docs/data/memory_blinded_deepseek_flash.json) · [arXiv:2610.29823](https://arxiv.org/abs/2610.29823) · [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)
 

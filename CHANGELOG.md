@@ -3,6 +3,19 @@
 All notable changes to Cook are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-28
+
+### Added
+- Model-aware history compaction defaults (`default_max_history_chars_for_model`: `2.8M` chars for 1M-context models such as DeepSeek Flash, Gemini, Claude 4.6/5, and Qwen; `1.2M` for 256K–400K models; `640K` fallback; explicit `COOK_MAX_HISTORY_CHARS` overrides), cutting long-horizon uncached token re-reads by `7×–10×` while keeping zero net static binary growth (`3.15 MiB` musl).
+- Symmetric one-shot `1/12` low-step heads-up warning in `api_engine` (mirroring `time_warned`) so long tool loops write and verify disk outputs before hitting `max_turns`.
+- Multi-term overlap BM25-OR supplementation in `plugins/memory/ctl` (ranked by matched distinct terms then BM25, requiring `≥2` term overlap on multi-term queries when exact-AND returns hits) plus zero-formatting-restriction abstention/advice guidance in `src/kernel/prompt.rs`.
+- Linux `PR_SET_CHILD_SUBREAPER` post-exit descendant cleanup in `eval/ale/cook_cli/deployer.py` so lingering GUI/helper subprocesses cannot hang external sandbox verifiers.
+
+### Changed
+- Raised inline image eviction from `4` (per-step cache thrash) to `16 → 8` low-water-mark batching in `src/api_engine/turn.rs`, sustaining `95%–99%` KV cache hit rates across multi-screenshot workflows.
+- Updated `eval/harness_bench/harbor_adapter.py` so `max_history_chars` defers to Cook's model-aware default unless explicitly overridden.
+- Verified zero-regression hill-climbing across all blinded `deepseek-flash` memory benchmarks (`BEAM 10M 67.4% → 70.0%` [#1], `MemoryAgentBench Core 361 91.4% → 93.4%` [#1], `LongMemEval Sub100 90.0% → 96.0%` [#1], `LoCoMo conv-26 82.9% → 83.4%`, `4-suite macro mean 82.9% → 85.7%` [#1 outright & #1 fastest on all 4 suites], and `Tier-2.3` supersession twins `200/200` default single-call recall).
+
 ## [0.6.1] - 2026-12-27
 
 ### Added

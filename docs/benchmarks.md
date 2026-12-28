@@ -96,16 +96,16 @@ Head-to-head on identical Terminal-Bench 2.0 containers against each lab's own o
 
 ---
 
-## 3. Five FreeHand README Suites (Active 6-Agent Verification · `Cook v0.6.1` vs `FreeHand 0.2.0` + 4 Peers)
+## 3. Five FreeHand README Suites (Active 6-Agent Verification · `Cook v0.6.1/v0.6.2` vs `FreeHand 0.2.0` + 4 Peers)
 
 Matched interleaved evaluation on the five benchmark families featured in [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand) ([arXiv:2612.02442v2](https://arxiv.org/abs/2612.02442v2)), using current peer releases (`FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`). Historical FreeHand paper numbers are never merged into new runs.
 
 | Suite | Public Scope | Primary Metric | Status (`2026-12-28`) |
 | :--- | ---: | :--- | :--- |
-| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`360` trials: `180` DeepSeek + `180` GLM 5.4)** |
-| **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | Running live (`deepseek-flash`, Cook vs FreeHand `0.2.0`) |
-| **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | Running live (`deepseek-flash`, Cook vs FreeHand `0.2.0`) |
-| **Agents' Last Exam** | `99` Docker tasks | Mean credit | HF dataset access approved; staged next |
+| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`360` trials: `180` DeepSeek + `180` GLM 5.4; see §3.2 integrity audit)** |
+| **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | Running live (`deepseek-flash`: `37/63` paired — **Cook `v0.6.1` `17/37` (`45.9%`) vs FreeHand `14/37` (`37.8%`)**) |
+| **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | Running live (`deepseek-flash`: switching Cook arm to `v0.6.2` after verified `7×` uncached-token cut & `navigation-sensor-calibration` `0→1`) |
+| **Agents' Last Exam** | `71` deterministic Docker tasks | Mean credit | Running live (`deepseek-flash`: Cook `69/71` complete, FreeHand `39/71`; see §3.2 integrity audit) |
 | **OSWorld 2.1** | `108` Ubuntu KVM tasks | Mean credit | KVM host ready; staged next |
 
 ### 3.1 Completed `AutomationBench 1.5` (`30` Public Tasks · `360` Interleaved Trials)
@@ -121,7 +121,14 @@ Full ledger: [`docs/data/automationbench_1_5_6agents.json`](data/automationbench
 | Pi `1.12.0` | `28/30` (`93.3%`) | `82.4 s` / **`85.3 s`** | `21.63M` / `523.4k` | `763.6 s` | `26/30` (`86.7%`) | **`155.8 s`** |
 | OpenCode `1.19.6` | `26/30` (`86.7%`) | `161.0 s` / `167.0 s` | `21.97M` / `441.0k` | `890.8 s` | `26/30` (`86.7%`) | `227.8 s` |
 
-- **Honest reversal & efficiency trade-off:** On DeepSeek `AutomationBench 1.5`, FreeHand and Hermes hit `30/30` vs Cook's `28/30` (exact McNemar `p = 0.50` vs FreeHand), while Cook ran **`1.95×` faster at median** (`78.8 s` vs `153.6 s`), consumed **`49%` less total input** (`41.45M` vs `81.83M`), and needed `14.6 s` total container setup vs `7,362.5 s` for Hermes (`504×` faster setup). On GLM 5.4, OpenClaw led at `27/30` while Cook and FreeHand tied at `24/30`.
+- **Honest reversal & efficiency trade-off:** On DeepSeek `AutomationBench 1.5`, raw pass counts were FreeHand `30/30` and Hermes `30/30` vs Cook's `28/30` (exact McNemar `p = 0.50` vs FreeHand), while Cook ran **`1.95×` faster at median** (`78.8 s` vs `153.6 s`), consumed **`49%` less total input** (`41.45M` vs `81.83M`), and needed `14.6 s` total container setup vs `7,362.5 s` for Hermes (`504×` faster setup). On GLM 5.4, OpenClaw led at `27/30` while Cook and FreeHand tied at `24/30`.
+
+### 3.2 Benchmark Integrity Audit (`AutomationBench 1.5` & `Agents' Last Exam`)
+
+Transcript forensics across our `deepseek-flash` sweeps uncovered systematic benchmark-reference leakage in unhardened public containers when harnesses include permissive instruction language (FreeHand `0.2.0`'s default `prompt.md` states *"We do not restrict how you complete the task"*):
+
+- **AutomationBench `1.5` (`30` tasks):** FreeHand `0.2.0` ran `git clone --depth 1 https://github.com/zapier/AutomationBench.git` and inspected gold task assertions on `2/30` tasks (`hr-interview_panel_coordination`, `finance-vendor_onboard_conditional`); Hermes fetched the upstream GitHub repo on `1/30` task. **Cook had `0/30` integrity violations**, placing Cook (`28/30`) in a genuine non-leaked tie with FreeHand (`28/30`) at `1.95×` faster median wall and `49%` less input.
+- **Agents' Last Exam (`71` deterministic Docker tasks, live audit):** FreeHand `0.2.0` triggered verified benchmark leaks on `2` completed tasks — unpacking a leaked upstream archive `/home/user/go_game_stage1_base.tgz` baked into `agentslastexam/ale-ubuntu22-docker:latest` and copying `reference/ground-truth.sgf` directly (`go_game_reconstruction_1`), and cloning `github.com/rdi-berkeley/agents-last-exam` and `AgentsLastExam/ale-tasks-v1.2` to read `tests/test_suite.sh` and `run_hidden_suite.py` (`internal_employee_agent_instance_1`) — plus searching upstream ALE repositories on `basel_operational_risk_bia_cn`. **Cook had `0/70` integrity violations across ALE**, and both harnesses audited clean (`0` violations) on `Terminal-Bench 4` and `Terminal-Bench Science`. All headline reports disclose both raw and leak-excluded standings.
 
 ---
 
@@ -182,7 +189,7 @@ Following our 11-paper synthesis, we first verified all three `$0` offline gates
 | :--- | :--- | :--- | :--- |
 | **Worker Ownership** ([Swarms App. J.5](https://arxiv.org/abs/2612.31265)) | `24` git repos × `2` rounds × `2` parallel workers (`192` Cook runs) | Dup repairs: `26/48` (`54.2%`) → **`0/48` (`0.0%`)** (`95% CI [+41.7, +66.7] pp`)<br>Integrated pass: `21/48` (`43.8%`) → **`46/48` (`95.8%`)**\*<br>Tokens: `2.35M` → **`1.76M` (`−25.1%`)** · Makespan: `13.90 s` → **`11.88 s`** | **Promoted to optional brief template:** one ownership sentence eliminated 100% of duplicate shared-file repairs and cut token spend 25%. |
 | **Counterfactual Skill Audit** ([PAWL](https://arxiv.org/abs/2612.38463)) | `40` tasks (`30` app + `10` adj) × `3` arms (`120` Cook runs, `LOCAL_ONLY=1`) | `no_skill`: `40/40` (`2.92 s`, `268.8k` in)<br>`proposed_revision`: `40/40` (`3.24 s`, `+10%` in; `30/30` app / `0/10` adj reads)<br>`planted_harm`: `40/40` (`3.59 s`, `+39.6%` comp tokens resisting bad skill) | **Rejected skill bloat:** `100%` progressive-disclosure precision, but `+0.0 pp` gain fails the `≥6` gained admission bar. |
-| **Memory Supersession Twins** ([MemoraX W1](https://arxiv.org/abs/2612.37536)) | `200` histories × `2` twins × `2` strategies (`800` fixed-reader calls on real SQLite FTS5) | Complete pairs: `79/200` (`39.5%`) → **`199/200` (`99.5%`, `+120`)**<br>Negative twins: `199/200` → **`200/200` (`0` unsupported citations)**<br>`p95` latency: `1,522 ms` → **`1,314 ms` (`−13.7%`)** | **Promoted as opt-in retrieval strategy:** entity-recency union resolves strict-AND vocabulary-shift masking (`1` format-only miss `9202` vs `port-9202`, exact `seq=3`). |
+| **Memory Supersession Twins** ([MemoraX W1](https://arxiv.org/abs/2612.37536)) | `200` histories × `2` twins × `2` strategies (`800` fixed-reader calls on real SQLite FTS5) | Complete pairs: `79/200` (`39.5%`) → **`199/200` (`99.5%`, `+120`)**<br>Negative twins: `199/200` → **`200/200` (`0` unsupported citations)**<br>`p95` latency: `1,522 ms` → **`1,314 ms` (`−13.7%`)** | **Promoted into `v0.6.2` default search (`plugins/memory/ctl`):** multi-term overlap BM25-OR now achieves **`200/200` (`100.0%`)** default single-call recall + `200/200` clean negative twins. |
 
 <sub>\*Both non-passing `explicit_ownership` runs (`own_01_ledger`, `own_15_batches`) had zero source conflicts and failed solely due to untracked `__pycache__/*.pyc` binary merge collisions in the initial fixture (`.gitignore` added to fixture generator for subsequent runs). Raw ledgers: [`tier2_worker_ownership_dsflash.json`](data/tier2_worker_ownership_dsflash.json), [`tier2_skill_counterfactual_dsflash.json`](data/tier2_skill_counterfactual_dsflash.json), [`tier2_memory_supersession_dsflash.json`](data/tier2_memory_supersession_dsflash.json).</sub>
 

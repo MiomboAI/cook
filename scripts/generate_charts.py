@@ -114,16 +114,16 @@ PLATES = [
     },
     {
         "slug": "cook-memory",
-        "top_right": "<strong>Blinded memory &amp; dreaming</strong> on DeepSeek Flash · $0 ingest LLM tokens.",
+        "top_right": "<strong>Blinded memory &amp; dreaming</strong> on DeepSeek Flash · Cook v0.6.2 · $0 ingest tokens.",
         "panels": [
             {
                 "title": "BEAM 10M score",
                 "sub": "10M-token archive, rubric % (higher wins)",
                 "y_min": 35.0,
-                "y_max": 76.0,
+                "y_max": 78.0,
                 "axis_label": "35%",
                 "bars": [
-                    {"name": "Cook", "val": 67.4, "disp": "67.4%", "cook": True},
+                    {"name": "Cook", "val": 70.0, "disp": "70.0%", "cook": True},
                     {"name": "Pi", "val": 67.1, "disp": "67.1%"},
                     {"name": "Hermes", "val": 64.8, "disp": "64.8%"},
                     {"name": "OpenClaw", "val": 60.5, "disp": "60.5%"},
@@ -135,10 +135,10 @@ PLATES = [
                 "title": "MemoryAgentBench",
                 "sub": "361 Qs, blinded 6-agent accuracy % (higher wins)",
                 "y_min": 80.0,
-                "y_max": 94.0,
+                "y_max": 96.0,
                 "axis_label": "80%",
                 "bars": [
-                    {"name": "Cook", "val": 91.4, "disp": "91.4%", "cook": True},
+                    {"name": "Cook", "val": 93.4, "disp": "93.4%", "cook": True},
                     {"name": "Hermes", "val": 90.3, "disp": "90.3%"},
                     {"name": "OpenClaw", "val": 88.9, "disp": "88.9%"},
                     {"name": "Pi", "val": 88.1, "disp": "88.1%"},
@@ -161,10 +161,10 @@ PLATES = [
             },
         ],
         "footer": [
-            ("BEAM 10M Tokens", "Cook #1 at 67.4% (+15.2 pp vs FreeHand) &amp; fastest (22.0s)"),
-            ("MemoryAgentBench 361", "6/6 blinded · Cook #1 at 91.4% (+4.4 pp vs FreeHand)"),
-            ("FrontierMemory v1.2", "800 trajectories → markdown dream · 5.2× control"),
-            ("LongMemEval-S 500", "Blinded 0-leak · 93.0% at $1.04 (−26% vs FreeHand)"),
+            ("BEAM 10M Tokens", "Cook #1 at 70.0% (+17.8 pp vs FreeHand) &amp; fastest (19.6s)"),
+            ("MemoryAgentBench 361", "6/6 blinded · Cook #1 at 93.4% (+6.4 pp) &amp; fastest (4.3s)"),
+            ("LongMemEval Sub100", "6/6 blinded · Cook #1 at 96.0% · 4-suite mean 85.7% (#1)"),
+            ("FrontierMemory v1.2", "800 trajectories → markdown dream · 5.2× control (68.9%)"),
         ],
     },
     {

@@ -1,7 +1,7 @@
 {
-  "schema_version": "3.1",
+  "schema_version": "3.2",
   "updated": "2026-12-28",
-  "cook_version": "0.6.1",
+  "cook_version": "0.6.2",
   "work": {
     "subtitle": "Completed 198/198 uniform 3-suite matrix + 12-model TB2 + 7-model 1st-party CLI showdown + live FreeHand 5-suite sweep",
     "uniform_198_11models": {
@@ -70,10 +70,10 @@
       }
     },
     "freehand_5_suites_status": {
-      "automationbench_1_5": "Complete (360 trials across DeepSeek & GLM 5.4)",
-      "terminal_bench_4": "Running live (63 core tasks, deepseek-flash)",
-      "terminal_bench_science": "Running live (70 tasks, deepseek-flash)",
-      "agents_last_exam": "HF access approved; staged (99 Docker tasks)",
+      "automationbench_1_5": "Complete (360 trials across DeepSeek & GLM 5.4; integrity audit: Cook 0/30 leaks vs FreeHand 2/30 & Hermes 1/30 GitHub gold-assertion clones)",
+      "terminal_bench_4": "Running live (63 core tasks, deepseek-flash; 37/63 paired: Cook v0.6.1 leads 17/37 [45.9%] vs FreeHand 0.2.0 14/37 [37.8%])",
+      "terminal_bench_science": "Running live (70 tasks, deepseek-flash; switching Cook arm to v0.6.2 after 7x uncached-token cut & navigation-sensor-calibration 0->1 win)",
+      "agents_last_exam": "Running live (71 deterministic Docker tasks, deepseek-flash; integrity audit: Cook 0/70 leaks vs FreeHand 2 verified cheats)",
       "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks)"
     },
     "source_files": [
@@ -82,12 +82,22 @@
     ]
   },
   "memory": {
-    "subtitle": "0-leak blinded 6-agent DeepSeek Flash recall + clean 3-gen FrontierMemory v1.2 dreaming",
+    "subtitle": "Cook v0.6.2 · 0-leak blinded 6-agent DeepSeek Flash recall (#1 across 4-suite mean at 85.69%) + clean 3-gen FrontierMemory v1.2 dreaming",
+    "four_suite_macro_mean_deepseek_flash": {
+      "cook": 85.69,
+      "cook_v0_6_1": 82.93,
+      "hermes": 83.89,
+      "pi": 82.26,
+      "openclaw": 80.96,
+      "opencode": 79.54,
+      "freehand": 78.78
+    },
     "beam_10m_deepseek_flash": {
       "cook": {
-        "score_pct": 67.38,
-        "median_s": 22.0,
-        "cost_usd": 1.14
+        "score_pct": 69.98,
+        "passing_ge_0_5": 80,
+        "median_s": 19.6,
+        "cost_usd": 1.04
       },
       "pi": {
         "score_pct": 67.06,
@@ -116,14 +126,36 @@
       }
     },
     "mab_core_361_deepseek_flash": {
-      "cook": 91.41,
+      "cook": 93.35,
       "hermes": 90.3,
       "openclaw": 88.92,
       "pi": 88.09,
       "freehand": 86.98,
       "opencode": 85.6
     },
+    "longmemeval_sub100_deepseek_flash": {
+      "cook": 96.0,
+      "freehand": 94.0,
+      "pi": 93.0,
+      "openclaw": 93.0,
+      "hermes": 92.0,
+      "opencode": 91.0
+    },
+    "locomo_conv26_deepseek_flash": {
+      "hermes": 88.44,
+      "cook": 83.42,
+      "opencode": 82.41,
+      "freehand": 81.91,
+      "openclaw": 81.41,
+      "pi": 80.9
+    },
     "longmemeval_500_blinded_deepseek_flash": {
+      "cook_v0_6_2": {
+        "score_pct": 92.8,
+        "cost_usd": 1.04,
+        "median_s": 5.09,
+        "input_tokens": 17580241
+      },
       "cook_sym": {
         "score_pct": 93.0,
         "cost_usd": 1.04,

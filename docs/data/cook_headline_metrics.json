@@ -1,7 +1,7 @@
 {
-  "schema_version": "3.3",
+  "schema_version": "3.4",
   "updated": "2026-12-29",
-  "cook_version": "0.6.2",
+  "cook_version": "0.6.3",
   "work": {
     "subtitle": "Completed 198/198 uniform 3-suite matrix + 12-model TB2 + 7-model 1st-party CLI showdown + live FreeHand 5-suite sweep",
     "uniform_198_11models": {

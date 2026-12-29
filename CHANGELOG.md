@@ -3,6 +3,12 @@
 All notable changes to Cook are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.3] - 2026-12-29
+
+### Changed
+- **Long-context SSE stream resilience (`src/api_engine/mod.rs`, `src/api_engine/turn.rs`):** Raised `DEFAULT_HTTP_IDLE_TIMEOUT_MS` from `75s` to `120s`, raised `MAX_EOF_RETRIES` from `2` to `4` (progressive up to `600s`), and scaled attempt-0 `content_idle_timeout` to `2×` (`240s`) for large (`≥200k`-char) contexts so heavy prefill/thinking phases never abort prematurely (`0` stream aborts across a 2.5h / `321k`-token / `141`-call `TB-Science` `energy-routing` run where `v0.6.2` crashed with `exit_code=1`).
+- **Step-limit wrap-up & short-budget hygiene (`src/api_engine/turn.rs`):** Extended `BudgetStop::MaxSteps` wrap-up grace up to `60s` (bounded by remaining turn time) so reasoning models finish final summaries cleanly, and gated early `1/12` `step_warn` to `max_tool_steps >= 40` with neutral output-finalization wording so short `24`-step memory/Q&A loops do not stop early (`BEAM 10M` `#1` at `67.7%`, `$0.93`, `19.3 s` med).
+
 ## [0.6.2] - 2026-12-28
 
 ### Added

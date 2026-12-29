@@ -32,7 +32,11 @@ const MAX_RATE_LIMIT_ATTEMPTS: usize = 7;
 const MAX_COMPAT_RETRIES: usize = 8;
 const MAX_EMPTY_RETRIES: usize = 2;
 const MAX_TRUNCATED_RETRIES: usize = 3;
-const MAX_EOF_RETRIES: usize = 2;
+const MAX_EOF_RETRIES: usize = 4;
+/// Serialized history size above which attempt-0 `content_idle_timeout` doubles (bounded by
+/// `http_timeout`) so heavy long-context prefill/thinking passes (~50k+ tokens) do not abort
+/// prematurely while the provider emits SSE keepalives.
+const LARGE_CONTEXT_IDLE_SCALE_CHARS: usize = 200_000;
 /// High/low watermarks for inline `view_image` attachments: keep up to 16 images live across
 /// multi-screenshot turns and batch-evict down to 8 when exceeded so KV prefix caching stays hot
 /// instead of thrashing on every single screenshot.
@@ -634,24 +638,19 @@ impl TurnRuntime<'_> {
             } else {
                 None
             };
-            let content_idle_timeout = if eof_retries == 0 {
-                self.cfg.http_idle_timeout
-            } else {
-                // Widen the semantic-progress window progressively on retries (2x, 3x, bounded by
-                // http_timeout and remaining turn budget) so legitimately long provider thinking
-                // phases (e.g. Anthropic adaptive thinking sending only SSE pings for >90s) finish
-                // cleanly without sacrificing attempt-0 fast stall recovery.
-                let scaled = self
-                    .cfg
-                    .http_idle_timeout
-                    .saturating_mul((eof_retries + 1) as u32)
-                    .min(self.cfg.http_timeout);
-                if remaining_for_step.is_zero() {
-                    scaled
-                } else {
-                    scaled.min(remaining_for_step)
-                }
-            };
+            let wire_chars = history_wire_char_len(
+                wire_messages,
+                self.cfg.protocol,
+                effective_opts.active_turn_start,
+                effective_opts.send_active_reasoning,
+            );
+            let content_idle_timeout = compute_content_idle_timeout(
+                self.cfg.http_idle_timeout,
+                self.cfg.http_timeout,
+                remaining_for_step,
+                wire_chars,
+                eof_retries,
+            );
             let watchdog_cfg = StreamWatchdogConfig {
                 content_idle_timeout,
                 pre_action_timeout,
@@ -851,7 +850,14 @@ impl TurnRuntime<'_> {
             append_steer_message(self.cfg.protocol, &mut state.session.messages, &prompt);
         self.store.save_checkpoint(state.session_id, state.session);
 
-        let wrap_gov = gov.for_wrap_up(self.cfg.wrap_up_grace);
+        let wrap_grace = match stop {
+            BudgetStop::MaxSteps(_) => {
+                let rem = gov.deadline.saturating_duration_since(Instant::now());
+                self.cfg.wrap_up_grace.max(rem.min(Duration::from_secs(60)))
+            }
+            BudgetStop::TurnDeadline(_) => self.cfg.wrap_up_grace,
+        };
+        let wrap_gov = gov.for_wrap_up(wrap_grace);
         match self.call_model_step(
             url,
             state.session_id,
@@ -1490,21 +1496,21 @@ pub(super) fn run_unified_turn(
             note_parts
                 .push("[harness] previous assistant response was cut off at max_tokens".into());
         }
-        let low_step_warn = (rt.cfg.max_tool_steps / 12).clamp(3, 12);
+        let low_step_warn = (rt.cfg.max_tool_steps / 12).clamp(4, 12);
         if !cancelled_after_tools
             && !step_warned
-            && rt.cfg.max_tool_steps >= 12
+            && rt.cfg.max_tool_steps >= 40
             && remaining_steps > 2
             && remaining_steps <= low_step_warn
         {
             step_warned = true;
             note_parts.push(format!(
-                "[harness] {remaining_steps} tool step(s) remaining; ensure required outputs are written to disk and verified."
+                "[harness] {remaining_steps} tool step(s) remaining; finalize and verify any required outputs."
             ));
         }
         if !cancelled_after_tools && remaining_steps > 0 && remaining_steps <= 2 {
             note_parts.push(format!(
-                "[harness] {remaining_steps} tool step(s) left before wrap-up; write required outputs to disk now."
+                "[harness] {remaining_steps} tool step(s) left before wrap-up; finalize any required outputs."
             ));
         }
         let low_time_warn_secs = (gov.turn_budget_secs / 12).clamp(20, LOW_TIME_WARN_SECS);
@@ -1954,4 +1960,29 @@ fn compact_title(text: &str, max_chars: usize) -> String {
     let mut out: String = clean.chars().take(keep).collect();
     out.push('…');
     out
+}
+
+/// Compute the per-attempt SSE semantic-progress timeout, scaling progressively across retries
+/// and starting at 2x for large (>=200k chars, ~50k+ tokens) contexts where provider prefill or
+/// extended reasoning legitimately streams keepalives longer than a short-prompt stall threshold.
+pub(super) fn compute_content_idle_timeout(
+    http_idle_timeout: Duration,
+    http_timeout: Duration,
+    remaining_for_step: Duration,
+    wire_chars: usize,
+    eof_retries: usize,
+) -> Duration {
+    let base_mult: u32 = if wire_chars >= LARGE_CONTEXT_IDLE_SCALE_CHARS {
+        2
+    } else {
+        1
+    };
+    let scaled = http_idle_timeout
+        .saturating_mul(base_mult.saturating_add(eof_retries as u32))
+        .min(http_timeout);
+    if remaining_for_step.is_zero() {
+        scaled
+    } else {
+        scaled.min(remaining_for_step)
+    }
 }

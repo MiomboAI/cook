@@ -49,7 +49,7 @@ pub(super) const MIN_MAX_HISTORY_CHARS: usize = 4_000;
 const DEFAULT_HTTP_TIMEOUT_MS: u64 = 600_000;
 /// Default per-read socket idle timeout so a silently stalled HTTP/SSE stream triggers
 /// Cook's transport/stream retry cleanly instead of burning an entire turn deadline.
-const DEFAULT_HTTP_IDLE_TIMEOUT_MS: u64 = 75_000;
+const DEFAULT_HTTP_IDLE_TIMEOUT_MS: u64 = 120_000;
 const MIN_AUTO_IDLE_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 900;
 const DEFAULT_WRAP_UP_GRACE_SECS: u64 = 20;
@@ -1896,6 +1896,44 @@ mod tests {
         assert_eq!(
             default_max_history_chars_for_model("local-small-7b"),
             DEFAULT_MAX_HISTORY_CHARS
+        );
+    }
+
+    #[test]
+    fn content_idle_timeout_scales_for_large_contexts_and_retries() {
+        let idle = Duration::from_secs(120);
+        let cap = Duration::from_secs(600);
+        let rem = Duration::from_secs(3600);
+        // Small prompt: attempt 0 keeps fast 1x idle recovery, retries widen linearly up to cap.
+        assert_eq!(
+            turn::compute_content_idle_timeout(idle, cap, rem, 50_000, 0),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            turn::compute_content_idle_timeout(idle, cap, rem, 50_000, 1),
+            Duration::from_secs(240)
+        );
+        assert_eq!(
+            turn::compute_content_idle_timeout(idle, cap, rem, 50_000, 4),
+            Duration::from_secs(600)
+        );
+        // Large (>=200k chars) prompt: starts at 2x to absorb heavy prefill/thinking pauses.
+        assert_eq!(
+            turn::compute_content_idle_timeout(idle, cap, rem, 250_000, 0),
+            Duration::from_secs(240)
+        );
+        assert_eq!(
+            turn::compute_content_idle_timeout(idle, cap, rem, 250_000, 1),
+            Duration::from_secs(360)
+        );
+        assert_eq!(
+            turn::compute_content_idle_timeout(idle, cap, rem, 250_000, 4),
+            Duration::from_secs(600)
+        );
+        // Clamped by remaining turn budget when tighter than scaled window.
+        assert_eq!(
+            turn::compute_content_idle_timeout(idle, cap, Duration::from_secs(90), 250_000, 0),
+            Duration::from_secs(90)
         );
     }
 }

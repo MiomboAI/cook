@@ -90,7 +90,7 @@ class CookCliDeployer(BaseAgentDeployer):
 
     @property
     def version(self) -> str | None:
-        return "0.6.2"
+        return "0.6.3"
 
     async def install(self) -> None:
         cfg: CookCliConfig = self.config  # type: ignore[assignment]

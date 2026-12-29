@@ -135,7 +135,7 @@ class CookHarborAgent(BaseAgent):
         return "cook"
 
     def version(self) -> str | None:
-        return "0.6.2"
+        return "0.6.3"
 
     def _resolved_model(self) -> str:
         if self.model_name:

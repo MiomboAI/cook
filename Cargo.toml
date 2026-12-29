@@ -1,6 +1,6 @@
 [package]
 name = "cook"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 rust-version = "1.91"
 description = "Cook — a minimal, self-modifying persistent Rust agent with file-spool IPC, pluggable engine and comms plugins, and Layer 0 rollback supervision."

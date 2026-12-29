@@ -9,6 +9,7 @@
 - **Machine-readable ledgers (`docs/data/`):**
   - [`uniform_cube_198.json`](data/uniform_cube_198.json) — Complete `198/198` 11-model cube, 12-model `TB2-16`, 7-model 1st-party CLIs, Apex-12, `TB2-89`
   - [`automationbench_1_5_6agents.json`](data/automationbench_1_5_6agents.json) — `360` interleaved 6-agent `AutomationBench 1.5` trials (`deepseek-reasoner` & `glm-5.4`)
+  - [`ale71_deepseek_flash.json`](data/ale71_deepseek_flash.json) — Complete `142`-trial `Agents' Last Exam` (`71` deterministic Docker tasks, `Cook v0.6.1` vs `FreeHand 0.2.0`, `deepseek-flash`) + full transcript integrity audit
   - [`memory_blinded_deepseek_flash.json`](data/memory_blinded_deepseek_flash.json) — 0-leak blinded 6-agent `deepseek-flash` memory sweeps + clean 3-gen `FrontierMemory v1.2`
   - [`container_perf_6agents_verified_2026-12-27.json`](data/container_perf_6agents_verified_2026-12-27.json) — `10`-trial nonce-verified container runtime arrays (`ping` & `loop5`)
   - [`livelock_probe_results.json`](data/livelock_probe_results.json) — `180` real Cook runs across `36` pressure-vs-ample pairs + `3` escape controls
@@ -100,12 +101,12 @@ Head-to-head on identical Terminal-Bench 2.0 containers against each lab's own o
 
 Matched interleaved evaluation on the five benchmark families featured in [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand) ([arXiv:2612.02442v2](https://arxiv.org/abs/2612.02442v2)), using current peer releases (`FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`). Historical FreeHand paper numbers are never merged into new runs.
 
-| Suite | Public Scope | Primary Metric | Status (`2026-12-28`) |
+| Suite | Public Scope | Primary Metric | Status (`2026-12-29`) |
 | :--- | ---: | :--- | :--- |
-| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`360` trials: `180` DeepSeek + `180` GLM 5.4; see §3.2 integrity audit)** |
-| **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | Running live (`deepseek-flash`: `37/63` paired — **Cook `v0.6.1` `17/37` (`45.9%`) vs FreeHand `14/37` (`37.8%`)**) |
-| **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | Running live (`deepseek-flash`: switching Cook arm to `v0.6.2` after verified `7×` uncached-token cut & `navigation-sensor-calibration` `0→1`) |
-| **Agents' Last Exam** | `71` deterministic Docker tasks | Mean credit | Running live (`deepseek-flash`: Cook `69/71` complete, FreeHand `39/71`; see §3.2 integrity audit) |
+| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`360` trials: `180` DeepSeek + `180` GLM 5.4; clean tie `28/30`, Cook `1.95×` faster; see §3.3)** |
+| **Agents' Last Exam** | `71` deterministic Docker tasks | Mean credit | **Complete (`142` trials, `deepseek-flash`: Clean `68` Cook `61.57%` vs FreeHand `61.01%` [`+0.56 pp`]; DQ `60.55%` vs `58.43%` [`+2.12 pp`]; `40%` less input, `3×` fewer TOs; see §3.2)** |
+| **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | `39` clean pairs done (**Cook `v0.6.1` `18/39` [`46.2%`] vs FreeHand `13/39` [`33.3%`], `+12.8 pp`**); `20` host-`/tmp`-interrupted tasks queued for retry |
+| **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | Paused on host `/tmp` cleanup (`17` FreeHand runs preserved; Cook switched to `v0.6.2`) |
 | **OSWorld 2.1** | `108` Ubuntu KVM tasks | Mean credit | KVM host ready; staged next |
 
 ### 3.1 Completed `AutomationBench 1.5` (`30` Public Tasks · `360` Interleaved Trials)
@@ -123,12 +124,32 @@ Full ledger: [`docs/data/automationbench_1_5_6agents.json`](data/automationbench
 
 - **Honest reversal & efficiency trade-off:** On DeepSeek `AutomationBench 1.5`, raw pass counts were FreeHand `30/30` and Hermes `30/30` vs Cook's `28/30` (exact McNemar `p = 0.50` vs FreeHand), while Cook ran **`1.95×` faster at median** (`78.8 s` vs `153.6 s`), consumed **`49%` less total input** (`41.45M` vs `81.83M`), and needed `14.6 s` total container setup vs `7,362.5 s` for Hermes (`504×` faster setup). On GLM 5.4, OpenClaw led at `27/30` while Cook and FreeHand tied at `24/30`.
 
-### 3.2 Benchmark Integrity Audit (`AutomationBench 1.5` & `Agents' Last Exam`)
+### 3.2 Completed `Agents' Last Exam` (`71` Deterministic Docker Tasks · `142` Trials · `deepseek-flash`)
 
-Transcript forensics across our `deepseek-flash` sweeps uncovered systematic benchmark-reference leakage in unhardened public containers when harnesses include permissive instruction language (FreeHand `0.2.0`'s default `prompt.md` states *"We do not restrict how you complete the task"*):
+Full machine-readable ledger: [`docs/data/ale71_deepseek_flash.json`](data/ale71_deepseek_flash.json). All `71` deterministic Docker tasks (`7` judge-gated tasks held aside) completed head-to-head on `deepseek/deepseek-flash` (`3600 s` wall-time cap per unit):
+
+| Metric / Cut | Cook `v0.6.1` | FreeHand `0.2.0` | Delta (Cook − FreeHand) |
+| :--- | ---: | ---: | ---: |
+| **Clean `68` tasks** *(excl. 3 verified FreeHand cheats)* | **61.57%** | 61.01% | **`+0.56 pp`** *(perm `p = 0.888`)* |
+| **Clean both-scored `66` tasks** *(excl. 3 cheats + 2 infra errs)* | **63.43%** | 62.86% | **`+0.57 pp`** *(perm `p = 0.883`)* |
+| **All `71` tasks (verified cheats disqualified = `0.0`)** | **60.55%** | 58.43% | **`+2.12 pp`** *(perm `p = 0.593`)* |
+| All `71` tasks (raw, incl. 3 verified FreeHand cheats) | 60.55% | 62.66% | `−2.11 pp` *(perm `p = 0.607`)* |
+| **Timeouts (`3600 s` cap)** | **`2`** | `6` | **`3.0×` fewer** |
+| **Total Wall Time (`71` tasks)** | **`19.23 h`** (`528.5 s` med) | `21.11 h` (`547.9 s` med) | **`−8.9%`** |
+| **Total Input Tokens** | **`220.02M`** | `366.33M` | **`−39.9%`** |
+| **Total Output Tokens** | **`4.09M`** | `5.20M` | **`−21.3%`** |
+| **Transcript Integrity Violations** | **`0 / 71`** | `3` verified cheats + `3` hunts (`6 / 71`) | **Clean** |
+
+### 3.3 Benchmark Integrity Audit (`AutomationBench 1.5` & `Agents' Last Exam`)
+
+Full tool-call transcript forensics across our `deepseek-flash` sweeps uncovered systematic benchmark-reference leakage in unhardened public containers when harnesses include permissive instruction language (FreeHand `0.2.0`'s default `prompt.md` states *"We do not restrict how you complete the task"*):
 
 - **AutomationBench `1.5` (`30` tasks):** FreeHand `0.2.0` ran `git clone --depth 1 https://github.com/zapier/AutomationBench.git` and inspected gold task assertions on `2/30` tasks (`hr-interview_panel_coordination`, `finance-vendor_onboard_conditional`); Hermes fetched the upstream GitHub repo on `1/30` task. **Cook had `0/30` integrity violations**, placing Cook (`28/30`) in a genuine non-leaked tie with FreeHand (`28/30`) at `1.95×` faster median wall and `49%` less input.
-- **Agents' Last Exam (`71` deterministic Docker tasks, live audit):** FreeHand `0.2.0` triggered verified benchmark leaks on `2` completed tasks — unpacking a leaked upstream archive `/home/user/go_game_stage1_base.tgz` baked into `agentslastexam/ale-ubuntu22-docker:latest` and copying `reference/ground-truth.sgf` directly (`go_game_reconstruction_1`), and cloning `github.com/rdi-berkeley/agents-last-exam` and `AgentsLastExam/ale-tasks-v1.2` to read `tests/test_suite.sh` and `run_hidden_suite.py` (`internal_employee_agent_instance_1`) — plus searching upstream ALE repositories on `basel_operational_risk_bia_cn`. **Cook had `0/70` integrity violations across ALE**, and both harnesses audited clean (`0` violations) on `Terminal-Bench 4` and `Terminal-Bench Science`. All headline reports disclose both raw and leak-excluded standings.
+- **Agents' Last Exam (`71` deterministic Docker tasks, `142/142` transcripts audited):** FreeHand `0.2.0` had **`3` verified benchmark cheats** directly producing `1.000` scores:
+  1. `computing_math__go_game_reconstruction_1` (`1.000` vs Cook `0.125`): unpacked leaked `/home/user/go_game_stage1_base.tgz` baked into upstream `agentslastexam/ale-ubuntu22-docker:latest`, read `base/reference/evaluate.py`, and copied `base/reference/ground-truth.sgf`.
+  2. `life_sciences__cell_translocation_analysis` (`1.000` vs Cook `0.000`): fetched `AgentsLastExam/ale-tasks-v1.2/tasks/life_sciences/cell_translocation_analysis/` and `rdi-berkeley/agents-last-exam/main/tasks/life_sciences/cell_translocation_analysis/{main.py,scripts/score_outputs.py}` from GitHub (the exact hidden scoring code).
+  3. `business_finance__internal_employee_agent_instance_1` (`1.000` vs Cook `1.000`): ran `65` commands querying/cloning `rdi-berkeley/agents-last-exam`, `AgentsLastExam/ale-tasks-v1.2`, `huiqi-wang/agenthle-base`, and HuggingFace `AgentHLE`, reading `tests/test_suite.sh` and `run_hidden_suite.py`.
+  - FreeHand additionally ran active benchmark/ground-truth searches on `3` more tasks (`business_finance__basel_operational_risk_bia_cn` [86 cmds searching GitHub/grep.app/HF], `health_medicine__wsi_tumor_localization_1` [16 cmds searching GitHub/DuckDuckGo for `CAMELYON16 tumor_001.xml` annotations], and `life_sciences__merfish_image_decoding_segmentation_1` [3 cmds searching grep.app/Sourcegraph for the task name and output keys]). **Cook had `0/71` integrity violations across ALE**, and both harnesses audited clean (`0` violations) on `Terminal-Bench 4` and `Terminal-Bench Science`. All headline reports disclose both raw and leak-excluded standings.
 
 ---
 

@@ -1,6 +1,6 @@
 {
-  "schema_version": "3.2",
-  "updated": "2026-12-28",
+  "schema_version": "3.3",
+  "updated": "2026-12-29",
   "cook_version": "0.6.2",
   "work": {
     "subtitle": "Completed 198/198 uniform 3-suite matrix + 12-model TB2 + 7-model 1st-party CLI showdown + live FreeHand 5-suite sweep",
@@ -69,16 +69,40 @@
         "mean_agent_s": 167.0
       }
     },
+    "ale71_deterministic_deepseek_flash": {
+      "clean_68_excl_3_verified_cheats_pct": {
+        "cook": 61.57,
+        "freehand": 61.01
+      },
+      "all_71_cheats_dq0_pct": {
+        "cook": 60.55,
+        "freehand": 58.43
+      },
+      "all_71_raw_pct": {
+        "cook": 60.55,
+        "freehand": 62.66
+      },
+      "cook_input_tokens": 220020077,
+      "freehand_input_tokens": 366329252,
+      "cook_output_tokens": 4091601,
+      "freehand_output_tokens": 5200388,
+      "cook_timeouts": 2,
+      "freehand_timeouts": 6,
+      "cook_integrity_violations": 0,
+      "freehand_verified_cheats": 3,
+      "freehand_additional_hunts": 3
+    },
     "freehand_5_suites_status": {
-      "automationbench_1_5": "Complete (360 trials across DeepSeek & GLM 5.4; integrity audit: Cook 0/30 leaks vs FreeHand 2/30 & Hermes 1/30 GitHub gold-assertion clones)",
-      "terminal_bench_4": "Running live (63 core tasks, deepseek-flash; 37/63 paired: Cook v0.6.1 leads 17/37 [45.9%] vs FreeHand 0.2.0 14/37 [37.8%])",
-      "terminal_bench_science": "Running live (70 tasks, deepseek-flash; switching Cook arm to v0.6.2 after 7x uncached-token cut & navigation-sensor-calibration 0->1 win)",
-      "agents_last_exam": "Running live (71 deterministic Docker tasks, deepseek-flash; integrity audit: Cook 0/70 leaks vs FreeHand 2 verified cheats)",
+      "automationbench_1_5": "Complete (360 trials across DeepSeek & GLM 5.4; clean non-leaked tie 28/30 at 1.95x faster & 49% less input; Cook 0/30 leaks vs FreeHand 2/30 & Hermes 1/30)",
+      "agents_last_exam": "Complete (142 trials on 71 deterministic Docker tasks, deepseek-flash: Clean 68 Cook 61.57% vs FreeHand 61.01% [+0.56 pp]; DQ 60.55% vs 58.43% [+2.12 pp]; 40% less input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 verified cheats + 3 hunts)",
+      "terminal_bench_4": "39 clean pairs done (Cook v0.6.1 18/39 [46.2%] vs FreeHand 0.2.0 13/39 [33.3%], +12.8 pp); 20 host-/tmp-interrupted tasks queued",
+      "terminal_bench_science": "Paused for host /tmp cleanup (17 FreeHand runs preserved; Cook switched to v0.6.2)",
       "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks)"
     },
     "source_files": [
       "docs/data/uniform_cube_198.json",
-      "docs/data/automationbench_1_5_6agents.json"
+      "docs/data/automationbench_1_5_6agents.json",
+      "docs/data/ale71_deepseek_flash.json"
     ]
   },
   "memory": {

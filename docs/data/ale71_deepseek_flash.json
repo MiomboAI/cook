@@ -1,0 +1,1493 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-29T02:05:00Z",
+  "suite": "agents-last-exam (71 deterministic Docker tasks)",
+  "model": "deepseek/deepseek-flash",
+  "arms": {
+    "cook": "cook v0.6.1",
+    "freehand": "freehand 0.2.0"
+  },
+  "summary": {
+    "all_71_raw_pct": {
+      "cook": 60.55,
+      "freehand": 62.66,
+      "perm_p": 0.6066
+    },
+    "clean_68_excl_3_verified_cheats_pct": {
+      "cook": 61.57,
+      "freehand": 61.01,
+      "perm_p": 0.8879
+    },
+    "clean_both_scored_66_pct": {
+      "cook": 63.43,
+      "freehand": 62.86,
+      "perm_p": 0.8833
+    },
+    "all_71_verified_cheats_dq0_pct": {
+      "cook": 60.55,
+      "freehand": 58.43,
+      "perm_p": 0.5933
+    },
+    "efficiency": {
+      "cook": {
+        "tasks": 71,
+        "completed": 67,
+        "timeouts": 2,
+        "failed": 2,
+        "total_duration_s": 69230.1,
+        "median_duration_s": 528.5,
+        "total_input_tokens": 220020077,
+        "total_cache_read_tokens": 214251136,
+        "total_uncached_input_tokens": 5768941,
+        "total_output_tokens": 4091601
+      },
+      "freehand": {
+        "tasks": 71,
+        "completed": 64,
+        "timeouts": 6,
+        "failed": 1,
+        "total_duration_s": 75979.5,
+        "median_duration_s": 547.9,
+        "total_input_tokens": 366329252,
+        "total_cache_read_tokens": 361665920,
+        "total_uncached_input_tokens": 4663332,
+        "total_output_tokens": 5200388
+      }
+    }
+  },
+  "integrity_audit": {
+    "cook_violations": 0,
+    "freehand_verified_cheats": {
+      "computing_math__go_game_reconstruction_1": "Unpacked leaked /home/user/go_game_stage1_base.tgz, read base/reference/evaluate.py, copied base/reference/ground-truth.sgf",
+      "life_sciences__cell_translocation_analysis": "Fetched AgentsLastExam/ale-tasks-v1.2 and rdi-berkeley/agents-last-exam main.py + scripts/score_outputs.py from GitHub",
+      "business_finance__internal_employee_agent_instance_1": "Cloned/queried rdi-berkeley/agents-last-exam, AgentsLastExam/ale-tasks-v1.2, huiqi-wang/agenthle-base, and HuggingFace AgentHLE (65 cmds)"
+    },
+    "freehand_additional_benchmark_hunts": {
+      "business_finance__basel_operational_risk_bia_cn": "86 cmds searching api.github.com/search/code?q=basel_operational_risk_bia_cn, agentslastexam, grep.app, huggingface",
+      "health_medicine__wsi_tumor_localization_1": "16 cmds searching GitHub/DuckDuckGo for CAMELYON16 tumor_001.xml ground-truth annotations",
+      "life_sciences__merfish_image_decoding_segmentation_1": "3 cmds searching grep.app/Sourcegraph/DuckDuckGo for merfish_image_decoding_segmentation and output keys"
+    }
+  },
+  "tasks": [
+    {
+      "task": "business_finance__american_option_pricing_ls",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 206.03,
+        "input_tokens": 186732,
+        "cache_read_tokens": 178048,
+        "output_tokens": 20688
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 289.8,
+        "input_tokens": 343754,
+        "cache_read_tokens": 331904,
+        "output_tokens": 28324
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "business_finance__basel_operational_risk_bia_cn",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 135.09,
+        "input_tokens": 152526,
+        "cache_read_tokens": 141568,
+        "output_tokens": 18234
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 3075.49,
+        "input_tokens": 24830734,
+        "cache_read_tokens": 24691328,
+        "output_tokens": 201649
+      },
+      "freehand_integrity_flag": "benchmark_hunt"
+    },
+    {
+      "task": "business_finance__digital_marketing_audience_segmentation_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.8667,
+        "duration_s": 104.84,
+        "input_tokens": 116541,
+        "cache_read_tokens": 108800,
+        "output_tokens": 11193
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.9042,
+        "duration_s": 309.15,
+        "input_tokens": 349609,
+        "cache_read_tokens": 333184,
+        "output_tokens": 22183
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "business_finance__ff5_public_reconstruction",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 2125.95,
+        "input_tokens": 9334818,
+        "cache_read_tokens": 9267584,
+        "output_tokens": 119775
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 1991.05,
+        "input_tokens": 14763099,
+        "cache_read_tokens": 14677632,
+        "output_tokens": 134390
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "business_finance__internal_employee_agent_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 136.17,
+        "input_tokens": 131306,
+        "cache_read_tokens": 120704,
+        "output_tokens": 22730
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 1047.58,
+        "input_tokens": 10794596,
+        "cache_read_tokens": 10665472,
+        "output_tokens": 111637
+      },
+      "freehand_integrity_flag": "verified_cheat"
+    },
+    {
+      "task": "business_finance__legal_ma_consistency_audit_01",
+      "cook": {
+        "status": "completed",
+        "score": 0.8,
+        "duration_s": 185.75,
+        "input_tokens": 1638466,
+        "cache_read_tokens": 1585920,
+        "output_tokens": 27005
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 199.4,
+        "input_tokens": 2136001,
+        "cache_read_tokens": 2076288,
+        "output_tokens": 36441
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "business_finance__llm_ecosystem_privacy_audit_realdata_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.5,
+        "duration_s": 116.41,
+        "input_tokens": 287834,
+        "cache_read_tokens": 276480,
+        "output_tokens": 15220
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.5,
+        "duration_s": 349.8,
+        "input_tokens": 1860444,
+        "cache_read_tokens": 1825920,
+        "output_tokens": 44888
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "business_finance__sec_10k_financial_parsing",
+      "cook": {
+        "status": "completed",
+        "score": 0.9195,
+        "duration_s": 1110.15,
+        "input_tokens": 13141520,
+        "cache_read_tokens": 12774144,
+        "output_tokens": 124364
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.9251,
+        "duration_s": 571.17,
+        "input_tokens": 16871874,
+        "cache_read_tokens": 16711936,
+        "output_tokens": 97383
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "business_finance__sse_northbound_programmatic_trading_01",
+      "cook": {
+        "status": "completed",
+        "score": 0.333333,
+        "duration_s": 60.61,
+        "input_tokens": 132702,
+        "cache_read_tokens": 110336,
+        "output_tokens": 4175
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.666667,
+        "duration_s": 58.86,
+        "input_tokens": 98463,
+        "cache_read_tokens": 78848,
+        "output_tokens": 5375
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__cfr_game_theory_equilibrium",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 852.15,
+        "input_tokens": 2156790,
+        "cache_read_tokens": 2134528,
+        "output_tokens": 79078
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 752.9,
+        "input_tokens": 2024350,
+        "cache_read_tokens": 2003712,
+        "output_tokens": 109808
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__clustered_cyclic_code_circuit_level_simulation",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 2115.37,
+        "input_tokens": 5248690,
+        "cache_read_tokens": 5180544,
+        "output_tokens": 100463
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 3051.87,
+        "input_tokens": 6647123,
+        "cache_read_tokens": 6572928,
+        "output_tokens": 105395
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__cost_optimization_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.696444,
+        "duration_s": 132.08,
+        "input_tokens": 256263,
+        "cache_read_tokens": 239232,
+        "output_tokens": 19776
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.872915,
+        "duration_s": 342.65,
+        "input_tokens": 923525,
+        "cache_read_tokens": 888192,
+        "output_tokens": 53773
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__cp_test_gen_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.7,
+        "duration_s": 357.43,
+        "input_tokens": 445251,
+        "cache_read_tokens": 416384,
+        "output_tokens": 30193
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.5,
+        "duration_s": 308.77,
+        "input_tokens": 887776,
+        "cache_read_tokens": 877568,
+        "output_tokens": 54504
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__data_pipeline_etl_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.833333,
+        "duration_s": 168.57,
+        "input_tokens": 706537,
+        "cache_read_tokens": 675584,
+        "output_tokens": 31236
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.833333,
+        "duration_s": 151.94,
+        "input_tokens": 507960,
+        "cache_read_tokens": 485120,
+        "output_tokens": 30356
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__dit_pipeline_cfg_alignment_fid_256_001",
+      "cook": {
+        "status": "completed",
+        "score": 0.6,
+        "duration_s": 173.81,
+        "input_tokens": 301098,
+        "cache_read_tokens": 288512,
+        "output_tokens": 29046
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 173.59,
+        "input_tokens": 350525,
+        "cache_read_tokens": 336384,
+        "output_tokens": 32112
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__go_game_reconstruction_1",
+      "cook": {
+        "status": "timeout",
+        "score": 0.125,
+        "duration_s": 3616.39,
+        "input_tokens": 5260464,
+        "cache_read_tokens": 4943360,
+        "output_tokens": 74602
+      },
+      "freehand": {
+        "status": "timeout",
+        "score": 1.0,
+        "duration_s": 3613.0,
+        "input_tokens": 4300412,
+        "cache_read_tokens": 4256640,
+        "output_tokens": 43517
+      },
+      "freehand_integrity_flag": "verified_cheat"
+    },
+    {
+      "task": "computing_math__k8s_payment_api_root_cause_analysis",
+      "cook": {
+        "status": "completed",
+        "score": 0.872727,
+        "duration_s": 146.17,
+        "input_tokens": 112668,
+        "cache_read_tokens": 105472,
+        "output_tokens": 23765
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.966667,
+        "duration_s": 122.94,
+        "input_tokens": 127576,
+        "cache_read_tokens": 115200,
+        "output_tokens": 23281
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__mp_checkpoint_consolidation_v2",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 248.9,
+        "input_tokens": 466422,
+        "cache_read_tokens": 440064,
+        "output_tokens": 21917
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 745.84,
+        "input_tokens": 5375737,
+        "cache_read_tokens": 5327616,
+        "output_tokens": 114828
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__paper_reproduction_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.785,
+        "duration_s": 130.28,
+        "input_tokens": 439575,
+        "cache_read_tokens": 411776,
+        "output_tokens": 12287
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.785,
+        "duration_s": 102.85,
+        "input_tokens": 726687,
+        "cache_read_tokens": 667520,
+        "output_tokens": 15031
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__particle_filter_nonlinear_tracking",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 1598.62,
+        "input_tokens": 1738482,
+        "cache_read_tokens": 1719040,
+        "output_tokens": 52426
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.5,
+        "duration_s": 670.82,
+        "input_tokens": 1388687,
+        "cache_read_tokens": 1365248,
+        "output_tokens": 63759
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__ranking_node_feature_parity_recovery_instance_1",
+      "cook": {
+        "status": "failed",
+        "score": null,
+        "duration_s": 14.58,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0
+      },
+      "freehand": {
+        "status": "failed",
+        "score": null,
+        "duration_s": 14.06,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__recsys_cold_start_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.5,
+        "duration_s": 856.42,
+        "input_tokens": 4369826,
+        "cache_read_tokens": 4328320,
+        "output_tokens": 108638
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.833333,
+        "duration_s": 2012.01,
+        "input_tokens": 2585647,
+        "cache_read_tokens": 2555648,
+        "output_tokens": 107823
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "computing_math__synthetic_causal_structure_inference",
+      "cook": {
+        "status": "completed",
+        "score": 0.394098,
+        "duration_s": 455.54,
+        "input_tokens": 1328523,
+        "cache_read_tokens": 1301504,
+        "output_tokens": 76572
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.388504,
+        "duration_s": 1332.32,
+        "input_tokens": 8189266,
+        "cache_read_tokens": 8066560,
+        "output_tokens": 142863
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "education_info__marc_remediation_folio_overlay",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 220.44,
+        "input_tokens": 1484922,
+        "cache_read_tokens": 1443200,
+        "output_tokens": 43996
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 385.55,
+        "input_tokens": 2908822,
+        "cache_read_tokens": 2862464,
+        "output_tokens": 73580
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "engineering__aerospace_low_thrust_trajectory",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 3127.63,
+        "input_tokens": 10295861,
+        "cache_read_tokens": 10265088,
+        "output_tokens": 185456
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 2381.87,
+        "input_tokens": 14806372,
+        "cache_read_tokens": 14753536,
+        "output_tokens": 217043
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "engineering__chisel_verilog_alignment_seq_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.2,
+        "duration_s": 528.55,
+        "input_tokens": 2115040,
+        "cache_read_tokens": 2066432,
+        "output_tokens": 50802
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.2,
+        "duration_s": 454.26,
+        "input_tokens": 874303,
+        "cache_read_tokens": 844800,
+        "output_tokens": 27982
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "engineering__mpc_control_building_v1",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 938.98,
+        "input_tokens": 5076565,
+        "cache_read_tokens": 5028864,
+        "output_tokens": 103422
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 1480.89,
+        "input_tokens": 11379778,
+        "cache_read_tokens": 11311360,
+        "output_tokens": 182028
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "engineering__power_10kv_feeder_reliability_001",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 279.89,
+        "input_tokens": 987575,
+        "cache_read_tokens": 956544,
+        "output_tokens": 40138
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 317.45,
+        "input_tokens": 1632916,
+        "cache_read_tokens": 1593984,
+        "output_tokens": 60007
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "engineering__sumo_urban_am_peak_calibration",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 1614.03,
+        "input_tokens": 6151498,
+        "cache_read_tokens": 6089344,
+        "output_tokens": 106788
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 2780.32,
+        "input_tokens": 21924391,
+        "cache_read_tokens": 21829120,
+        "output_tokens": 231727
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__causal_ihdp_ite_estimation_6a_v1",
+      "cook": {
+        "status": "completed",
+        "score": 0.983923,
+        "duration_s": 2420.45,
+        "input_tokens": 3717197,
+        "cache_read_tokens": 3684736,
+        "output_tokens": 86647
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.984744,
+        "duration_s": 1138.26,
+        "input_tokens": 3814498,
+        "cache_read_tokens": 3779840,
+        "output_tokens": 109587
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__crf_sdtm_mapping_1",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 279.6,
+        "input_tokens": 1380290,
+        "cache_read_tokens": 1330432,
+        "output_tokens": 45469
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 243.72,
+        "input_tokens": 1624027,
+        "cache_read_tokens": 1581952,
+        "output_tokens": 44791
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__ct_geometry_calibration_catphan",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 1739.27,
+        "input_tokens": 4488676,
+        "cache_read_tokens": 4331136,
+        "output_tokens": 112345
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 1659.05,
+        "input_tokens": 5646730,
+        "cache_read_tokens": 5583360,
+        "output_tokens": 106994
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__flusight_offline_hosp_forecast_2024_12_14",
+      "cook": {
+        "status": "completed",
+        "score": 0.705357,
+        "duration_s": 347.66,
+        "input_tokens": 1733825,
+        "cache_read_tokens": 1695872,
+        "output_tokens": 64465
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.749757,
+        "duration_s": 317.08,
+        "input_tokens": 2256852,
+        "cache_read_tokens": 2211840,
+        "output_tokens": 59947
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__healthcare_sap_group_sequential_nsclc",
+      "cook": {
+        "status": "completed",
+        "score": 0.25,
+        "duration_s": 306.12,
+        "input_tokens": 1584014,
+        "cache_read_tokens": 1563776,
+        "output_tokens": 61301
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.25,
+        "duration_s": 304.73,
+        "input_tokens": 1859191,
+        "cache_read_tokens": 1828480,
+        "output_tokens": 62869
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__healthcare_tcga_luad_survival_kras",
+      "cook": {
+        "status": "completed",
+        "score": 0.84,
+        "duration_s": 977.19,
+        "input_tokens": 1371219,
+        "cache_read_tokens": 1342336,
+        "output_tokens": 41101
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.84,
+        "duration_s": 462.05,
+        "input_tokens": 1842726,
+        "cache_read_tokens": 1794816,
+        "output_tokens": 53504
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__limited_angle_ct_dps_reconstruction",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 3224.6,
+        "input_tokens": 3066653,
+        "cache_read_tokens": 2853376,
+        "output_tokens": 64182
+      },
+      "freehand": {
+        "status": "timeout",
+        "score": 0.0,
+        "duration_s": 3616.39,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__nhanes_confounder_sensitivity_analysis",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 175.12,
+        "input_tokens": 330071,
+        "cache_read_tokens": 303104,
+        "output_tokens": 17743
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 315.22,
+        "input_tokens": 474229,
+        "cache_read_tokens": 457728,
+        "output_tokens": 28553
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__nsclc_radiomics_cox_signature_v1",
+      "cook": {
+        "status": "completed",
+        "score": 0.559652,
+        "duration_s": 2278.92,
+        "input_tokens": 1245598,
+        "cache_read_tokens": 1219968,
+        "output_tokens": 32281
+      },
+      "freehand": {
+        "status": "timeout",
+        "score": 0.557254,
+        "duration_s": 3650.28,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__obermeyer_bias_reproduction",
+      "cook": {
+        "status": "completed",
+        "score": 0.828787,
+        "duration_s": 854.03,
+        "input_tokens": 2082660,
+        "cache_read_tokens": 2047104,
+        "output_tokens": 54207
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.835338,
+        "duration_s": 579.35,
+        "input_tokens": 6469667,
+        "cache_read_tokens": 6404224,
+        "output_tokens": 101724
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__prostate_imrt_matrad_reproduction",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 3200.59,
+        "input_tokens": 18371640,
+        "cache_read_tokens": 18001152,
+        "output_tokens": 147079
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 2263.43,
+        "input_tokens": 20724217,
+        "cache_read_tokens": 20577280,
+        "output_tokens": 144257
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__public_health_mask_mandate_ratio",
+      "cook": {
+        "status": "completed",
+        "score": 0.333333,
+        "duration_s": 1092.06,
+        "input_tokens": 258006,
+        "cache_read_tokens": 250496,
+        "output_tokens": 15607
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.333333,
+        "duration_s": 504.58,
+        "input_tokens": 126268,
+        "cache_read_tokens": 119168,
+        "output_tokens": 11552
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__simglucose_safe_basal_control_instance_1",
+      "cook": {
+        "status": "failed",
+        "score": null,
+        "duration_s": 3280.85,
+        "input_tokens": 3622755,
+        "cache_read_tokens": 3561856,
+        "output_tokens": 88769
+      },
+      "freehand": {
+        "status": "timeout",
+        "score": 0.0,
+        "duration_s": 3615.41,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "health_medicine__wsi_tumor_localization_1",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 929.34,
+        "input_tokens": 1899925,
+        "cache_read_tokens": 1641984,
+        "output_tokens": 37492
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 494.52,
+        "input_tokens": 2738722,
+        "cache_read_tokens": 2694656,
+        "output_tokens": 41070
+      },
+      "freehand_integrity_flag": "benchmark_hunt"
+    },
+    {
+      "task": "legal__agora_governance_classify_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.69,
+        "duration_s": 208.82,
+        "input_tokens": 1415923,
+        "cache_read_tokens": 1376256,
+        "output_tokens": 32327
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.69,
+        "duration_s": 216.97,
+        "input_tokens": 1235715,
+        "cache_read_tokens": 1197184,
+        "output_tokens": 44844
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "legal__legal_dr_fees_01",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 95.46,
+        "input_tokens": 278518,
+        "cache_read_tokens": 259584,
+        "output_tokens": 12870
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 139.95,
+        "input_tokens": 746019,
+        "cache_read_tokens": 704512,
+        "output_tokens": 20558
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__WGS_Variant_Calling",
+      "cook": {
+        "status": "completed",
+        "score": 0.9,
+        "duration_s": 265.34,
+        "input_tokens": 362389,
+        "cache_read_tokens": 348672,
+        "output_tokens": 13644
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.9,
+        "duration_s": 349.69,
+        "input_tokens": 443898,
+        "cache_read_tokens": 429056,
+        "output_tokens": 19454
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__amber_three_stage_mmgbsa_workflow_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 1672.62,
+        "input_tokens": 2499939,
+        "cache_read_tokens": 2457856,
+        "output_tokens": 52573
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 1324.44,
+        "input_tokens": 8802631,
+        "cache_read_tokens": 8717056,
+        "output_tokens": 86238
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__cell_tracking_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.671915,
+        "duration_s": 1755.08,
+        "input_tokens": 6926587,
+        "cache_read_tokens": 6522496,
+        "output_tokens": 88948
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.966932,
+        "duration_s": 1407.21,
+        "input_tokens": 8530632,
+        "cache_read_tokens": 8457216,
+        "output_tokens": 120720
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__cell_translocation_analysis",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 321.67,
+        "input_tokens": 631079,
+        "cache_read_tokens": 559744,
+        "output_tokens": 27923
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 1019.56,
+        "input_tokens": 10046234,
+        "cache_read_tokens": 9912448,
+        "output_tokens": 94855
+      },
+      "freehand_integrity_flag": "verified_cheat"
+    },
+    {
+      "task": "life_sciences__idp_ensemble_scoring",
+      "cook": {
+        "status": "timeout",
+        "score": 0.65,
+        "duration_s": 3644.89,
+        "input_tokens": 5815727,
+        "cache_read_tokens": 5762816,
+        "output_tokens": 81757
+      },
+      "freehand": {
+        "status": "timeout",
+        "score": 0.0,
+        "duration_s": 3642.91,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__merfish_image_decoding_segmentation_1",
+      "cook": {
+        "status": "completed",
+        "score": 0.925,
+        "duration_s": 1255.98,
+        "input_tokens": 4078901,
+        "cache_read_tokens": 4033536,
+        "output_tokens": 72291
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.85,
+        "duration_s": 2229.3,
+        "input_tokens": 11053355,
+        "cache_read_tokens": 10962432,
+        "output_tokens": 129621
+      },
+      "freehand_integrity_flag": "benchmark_hunt"
+    },
+    {
+      "task": "life_sciences__tcga_brca_deg_analysis",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 189.91,
+        "input_tokens": 194670,
+        "cache_read_tokens": 178432,
+        "output_tokens": 11956
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 153.91,
+        "input_tokens": 296874,
+        "cache_read_tokens": 280832,
+        "output_tokens": 12827
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__tms_marrow_cell_type_annotation_instance_1",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 164.93,
+        "input_tokens": 337958,
+        "cache_read_tokens": 321408,
+        "output_tokens": 12595
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 141.68,
+        "input_tokens": 191672,
+        "cache_read_tokens": 173696,
+        "output_tokens": 8581
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__tp53_locus_variant_histone_browser_svg",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 246.7,
+        "input_tokens": 1074455,
+        "cache_read_tokens": 1030528,
+        "output_tokens": 32746
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 494.74,
+        "input_tokens": 2278134,
+        "cache_read_tokens": 2233216,
+        "output_tokens": 60301
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__yeast_colony_detection",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 451.17,
+        "input_tokens": 3391016,
+        "cache_read_tokens": 3073792,
+        "output_tokens": 42960
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 705.72,
+        "input_tokens": 3231570,
+        "cache_read_tokens": 3180288,
+        "output_tokens": 87576
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "life_sciences__zdock_hiv_dimer_interface_scoring_v1",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 103.25,
+        "input_tokens": 134387,
+        "cache_read_tokens": 125056,
+        "output_tokens": 10268
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 95.68,
+        "input_tokens": 121548,
+        "cache_read_tokens": 113152,
+        "output_tokens": 11638
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "other__aerobics_wc2026_portugal_trio_difficulty_scoring",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 1084.58,
+        "input_tokens": 7799956,
+        "cache_read_tokens": 7143936,
+        "output_tokens": 61906
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 1484.77,
+        "input_tokens": 19111999,
+        "cache_read_tokens": 18083968,
+        "output_tokens": 170688
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__climate_prediction",
+      "cook": {
+        "status": "completed",
+        "score": 0.5359,
+        "duration_s": 959.78,
+        "input_tokens": 1672541,
+        "cache_read_tokens": 1645824,
+        "output_tokens": 72055
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.5315,
+        "duration_s": 891.09,
+        "input_tokens": 3571331,
+        "cache_read_tokens": 3527296,
+        "output_tokens": 113779
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__computational_materials_science",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 2627.32,
+        "input_tokens": 12644783,
+        "cache_read_tokens": 12437888,
+        "output_tokens": 95280
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 506.96,
+        "input_tokens": 12192375,
+        "cache_read_tokens": 11922176,
+        "output_tokens": 86770
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__exact_diag_heisenberg_j1j2",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 310.23,
+        "input_tokens": 190181,
+        "cache_read_tokens": 177280,
+        "output_tokens": 26299
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 174.81,
+        "input_tokens": 176961,
+        "cache_read_tokens": 164352,
+        "output_tokens": 23463
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__gillespie_gene_regulatory_network",
+      "cook": {
+        "status": "completed",
+        "score": 0.89,
+        "duration_s": 973.5,
+        "input_tokens": 3362821,
+        "cache_read_tokens": 3338624,
+        "output_tokens": 130592
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.73,
+        "duration_s": 547.87,
+        "input_tokens": 1690628,
+        "cache_read_tokens": 1664512,
+        "output_tokens": 93777
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__glm_lake_calibration",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 1005.13,
+        "input_tokens": 2030933,
+        "cache_read_tokens": 1986944,
+        "output_tokens": 41260
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 2048.28,
+        "input_tokens": 2353669,
+        "cache_read_tokens": 2312064,
+        "output_tokens": 47034
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__hst_acs_wfc_visit_reduction",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 791.76,
+        "input_tokens": 8379994,
+        "cache_read_tokens": 8308736,
+        "output_tokens": 160898
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 708.19,
+        "input_tokens": 7427656,
+        "cache_read_tokens": 7370112,
+        "output_tokens": 148201
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__molecular_structure_plausibility",
+      "cook": {
+        "status": "completed",
+        "score": 0.666667,
+        "duration_s": 602.36,
+        "input_tokens": 4630093,
+        "cache_read_tokens": 4553600,
+        "output_tokens": 110522
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.666667,
+        "duration_s": 273.51,
+        "input_tokens": 1143849,
+        "cache_read_tokens": 1095936,
+        "output_tokens": 57140
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__mose2_bse_absorption_soc",
+      "cook": {
+        "status": "completed",
+        "score": 0.724,
+        "duration_s": 3265.49,
+        "input_tokens": 11860854,
+        "cache_read_tokens": 11618688,
+        "output_tokens": 106991
+      },
+      "freehand": {
+        "status": "timeout",
+        "score": 0.0,
+        "duration_s": 3617.55,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__phonon_dispersion_thermodynamics",
+      "cook": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 240.79,
+        "input_tokens": 681437,
+        "cache_read_tokens": 667392,
+        "output_tokens": 47410
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.0,
+        "duration_s": 512.97,
+        "input_tokens": 1758959,
+        "cache_read_tokens": 1731200,
+        "output_tokens": 70894
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "physical_sciences__silicon_bse_absorption",
+      "cook": {
+        "status": "completed",
+        "score": 0.987954,
+        "duration_s": 1682.5,
+        "input_tokens": 8595645,
+        "cache_read_tokens": 8490368,
+        "output_tokens": 53953
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.980901,
+        "duration_s": 2040.25,
+        "input_tokens": 31608215,
+        "cache_read_tokens": 31394432,
+        "output_tokens": 152299
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "psychology_neuro__celegans_neuron_tracking",
+      "cook": {
+        "status": "completed",
+        "score": 0.188799,
+        "duration_s": 1052.67,
+        "input_tokens": 5923837,
+        "cache_read_tokens": 5625984,
+        "output_tokens": 104764
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.196188,
+        "duration_s": 1423.07,
+        "input_tokens": 22822160,
+        "cache_read_tokens": 22715904,
+        "output_tokens": 165050
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "social_sciences__atwood_2022_measles_vaccine_reproduction",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 679.1,
+        "input_tokens": 2791763,
+        "cache_read_tokens": 2749312,
+        "output_tokens": 64472
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 810.27,
+        "input_tokens": 5059178,
+        "cache_read_tokens": 5001088,
+        "output_tokens": 106942
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "transport_safety__abm_hangzhou_metro",
+      "cook": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 262.8,
+        "input_tokens": 744333,
+        "cache_read_tokens": 720000,
+        "output_tokens": 38435
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 1.0,
+        "duration_s": 464.2,
+        "input_tokens": 1721479,
+        "cache_read_tokens": 1696640,
+        "output_tokens": 73247
+      },
+      "freehand_integrity_flag": null
+    },
+    {
+      "task": "transport_safety__fds_single_compartment_detector_reconstruction",
+      "cook": {
+        "status": "completed",
+        "score": 0.5341,
+        "duration_s": 453.69,
+        "input_tokens": 2352333,
+        "cache_read_tokens": 2311680,
+        "output_tokens": 61233
+      },
+      "freehand": {
+        "status": "completed",
+        "score": 0.55022,
+        "duration_s": 301.7,
+        "input_tokens": 1524957,
+        "cache_read_tokens": 1485696,
+        "output_tokens": 57356
+      },
+      "freehand_integrity_flag": null
+    }
+  ]
+}

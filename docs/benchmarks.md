@@ -103,11 +103,11 @@ Matched interleaved evaluation on the five benchmark families featured in [`micr
 
 | Suite | Public Scope | Primary Metric | Status (`2026-12-29`) |
 | :--- | ---: | :--- | :--- |
-| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`360` trials: `180` DeepSeek + `180` GLM 5.4; clean tie `28/30`, Cook `1.95×` faster; see §3.3)** |
+| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`360` trials: `180` DeepSeek + `180` GLM 5.4; clean tie `28/30`, Cook `1.95×` faster; see §3.1 & §3.4)** |
 | **Agents' Last Exam** | `71` deterministic Docker tasks | Mean credit | **Complete (`142` trials, `deepseek-flash`: Clean `68` Cook `61.57%` vs FreeHand `61.01%` [`+0.56 pp`]; DQ `60.55%` vs `58.43%` [`+2.12 pp`]; `40%` less input, `3×` fewer TOs; see §3.2)** |
-| **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | `39` clean pairs done (**Cook `v0.6.1` `18/39` [`46.2%`] vs FreeHand `13/39` [`33.3%`], `+12.8 pp`**); `20` host-`/tmp`-interrupted tasks queued for retry |
-| **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | Paused on host `/tmp` cleanup (`17` FreeHand runs preserved; Cook switched to `v0.6.2`) |
-| **OSWorld 2.1** | `108` Ubuntu KVM tasks | Mean credit | KVM host ready; staged next |
+| **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | **Complete (`126` trials, `deepseek-flash`: Cook `v0.6.1` WINS `24/59` [`40.68%`] vs FreeHand `0.2.0` `21/59` [`35.59%`], `+5.08 pp`; `23/55` vs `21/55` excl. 4 FreeHand SSL crashes; `7.5%` less input; see §3.3)** |
+| **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | Active (`16/70` pairs complete; Cook leads `7–1` on partial verifier pass counts; upgrading to `v0.6.3`) |
+| **OSWorld 2.1** | `108` Ubuntu KVM tasks | Mean credit | KVM host ready; awaiting gated HF assets |
 
 ### 3.1 Completed `AutomationBench 1.5` (`30` Public Tasks · `360` Interleaved Trials)
 
@@ -140,7 +140,23 @@ Full machine-readable ledger: [`docs/data/ale71_deepseek_flash.json`](data/ale71
 | **Total Output Tokens** | **`4.09M`** | `5.20M` | **`−21.3%`** |
 | **Transcript Integrity Violations** | **`0 / 71`** | `3` verified cheats + `3` hunts (`6 / 71`) | **Clean** |
 
-### 3.3 Benchmark Integrity Audit (`AutomationBench 1.5` & `Agents' Last Exam`)
+### 3.3 Completed `Terminal-Bench 4` (`63` Core Docker Tasks · `126` Trials · `deepseek-flash`)
+
+Full machine-readable ledger: [`docs/data/tb4_core63_deepseek_flash.json`](data/tb4_core63_deepseek_flash.json). All `63` core tasks ran interleaved head-to-head on `deepseek/deepseek-flash` (`150` max turns; `4` tasks failed identically upstream on both arms: `freecad-impeller`, `freecad-platform-drawing`, and `freecad-spring-clip` hit a distutils `vtk 9.2.6` pip error during separate verifier image build, and `medical-claims-processing` requires MCP server support):
+
+| Metric / Cut | Cook `v0.6.1` | FreeHand `0.2.0` | Delta (Cook − FreeHand) |
+| :--- | ---: | ---: | ---: |
+| **All `59` runnable TB4-Core tasks** | **`24/59` (`40.68%`)** | `21/59` (`35.59%`) | **`+5.08 pp`** *(`11W–8L–13T1–27T0`, McNemar `p = 0.648`)* |
+| **`55` SSL-capable tasks** *(excl. 4 FreeHand SSL crashes)* | **`23/55` (`41.82%`)** | `21/55` (`38.18%`) | **`+3.64 pp`** *(`10W–8L–13T1–24T0`, McNemar `p = 0.815`)* |
+| **All `63` raw tasks** *(incl. 4 upstream-broken = `0`)* | **`24/63` (`38.10%`)** | `21/63` (`33.33%`) | **`+4.76 pp`** |
+| **Minimal-container SSL crashes** | **`0 / 59`** | `4 / 59` *(1–2 s crash)* | **Static `rustls` + `webpki-roots`** |
+| **Total Input Tokens (`52` both-usage-known pairs)** | **`649.0M`** | `701.6M` | **`−7.5%`** |
+| **Total Output Tokens (`52` both-usage-known pairs)** | `8.64M` | `8.64M` | `0.0%` |
+| **Transcript Integrity Violations** | **`0 / 63`** | **`0 / 63`** | **Both clean** |
+
+- **Why FreeHand crashed on 4 minimal containers (`bun-sourcemap-leak`, `ks-solver-cpp`, `nextjs-performance`, `react-lead-form`):** Those official TB4 containers omit system OpenSSL CA bundles, so FreeHand's Python stdlib `ssl` exits in `1–2 s` with `[SSL: CERTIFICATE_VERIFY_FAILED]`. Cook's `3.15 MiB` static musl binary bundles `rustls` + `webpki-roots` and executes cleanly with zero container dependencies. Cook leads on **both** the full runnable `59`-task cut (`+5.08 pp`) and the `55`-task SSL-capable cut (`+3.64 pp`).
+
+### 3.4 Benchmark Integrity Audit (`AutomationBench 1.5`, `Agents' Last Exam` & `TB4`)
 
 Full tool-call transcript forensics across our `deepseek-flash` sweeps uncovered systematic benchmark-reference leakage in unhardened public containers when harnesses include permissive instruction language (FreeHand `0.2.0`'s default `prompt.md` states *"We do not restrict how you complete the task"*):
 

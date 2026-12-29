@@ -92,17 +92,44 @@
       "freehand_verified_cheats": 3,
       "freehand_additional_hunts": 3
     },
+    "tb4_core63_deepseek_flash": {
+      "runnable_59_pct": {
+        "cook": 40.68,
+        "freehand": 35.59,
+        "cook_passed": 24,
+        "freehand_passed": 21,
+        "delta_pp": 5.08,
+        "mcnemar_p": 0.6476
+      },
+      "ssl_capable_55_pct": {
+        "cook": 41.82,
+        "freehand": 38.18,
+        "cook_passed": 23,
+        "freehand_passed": 21,
+        "delta_pp": 3.64
+      },
+      "all_63_raw_pct": {
+        "cook": 38.1,
+        "freehand": 33.33
+      },
+      "upstream_broken_tasks": 4,
+      "freehand_ssl_crash_tasks": 4,
+      "efficiency_52_pairs_input_delta_pct": -7.5,
+      "cook_benchmark_cheats": 0,
+      "freehand_benchmark_cheats": 0
+    },
     "freehand_5_suites_status": {
       "automationbench_1_5": "Complete (360 trials across DeepSeek & GLM 5.4; clean non-leaked tie 28/30 at 1.95x faster & 49% less input; Cook 0/30 leaks vs FreeHand 2/30 & Hermes 1/30)",
-      "agents_last_exam": "Complete (142 trials on 71 deterministic Docker tasks, deepseek-flash: Clean 68 Cook 61.57% vs FreeHand 61.01% [+0.56 pp]; DQ 60.55% vs 58.43% [+2.12 pp]; 40% less input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 verified cheats + 3 hunts)",
-      "terminal_bench_4": "39 clean pairs done (Cook v0.6.1 18/39 [46.2%] vs FreeHand 0.2.0 13/39 [33.3%], +12.8 pp); 20 host-/tmp-interrupted tasks queued",
-      "terminal_bench_science": "Paused for host /tmp cleanup (17 FreeHand runs preserved; Cook switched to v0.6.2)",
-      "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks)"
+      "agents_last_exam": "Complete (142 trials on 71 deterministic Docker tasks, deepseek-flash: Clean 68 Cook 61.57% vs FreeHand 61.01% [+0.56 pp]; DQ 60.55% vs 58.43% [+2.12 pp]; 40% less input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 verified cheats + 3 hunts; Cook v0.6.3 rerun live on bakkie)",
+      "terminal_bench_4": "Complete (126 trials on 63 core Docker tasks, deepseek-flash: Cook v0.6.1 WINS 24/59 [40.68%] vs FreeHand 0.2.0 21/59 [35.59%] [+5.08 pp]; 23/55 [41.82%] vs 21/55 [38.18%] [+3.64 pp] excl. 4 FreeHand minimal-container SSL crashes; 7.5% less input; 0 cheats on both arms; 4 upstream-broken tasks identical on both)",
+      "terminal_bench_science": "Active (16/70 pairs complete; Cook leads 7-1 on partial verifier pass counts; upgrading to Cook v0.6.3 at task boundary)",
+      "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks; awaiting gated HF assets)"
     },
     "source_files": [
       "docs/data/uniform_cube_198.json",
       "docs/data/automationbench_1_5_6agents.json",
-      "docs/data/ale71_deepseek_flash.json"
+      "docs/data/ale71_deepseek_flash.json",
+      "docs/data/tb4_core63_deepseek_flash.json"
     ]
   },
   "memory": {

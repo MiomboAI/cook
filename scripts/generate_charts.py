@@ -12,12 +12,33 @@ Outputs both Light and Dark PNGs (3200x1800) to:
 """
 from __future__ import annotations
 
+import glob
+import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-CHROME = "/root/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
+
+def _find_chrome() -> str:
+    env_bin = os.environ.get("CHROME", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    for pat in (
+        "/root/.cache/ms-playwright/chromium*/chrome-linux*/chrome",
+        "/root/.agent-browser/browsers/chrome-*/chrome",
+    ):
+        hits = sorted(glob.glob(pat))
+        if hits:
+            return hits[-1]
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise FileNotFoundError("No Chromium/Chrome binary found; set CHROME=/path/to/chrome")
+
+
+CHROME = _find_chrome()
 OUT_DIRS = [
     Path("/root/projects/agent/charts"),
     Path("/root/projects/miombo/website/charts"),
@@ -109,7 +130,7 @@ PLATES = [
             ("Terminal-Bench 2.0", "12 models × 6 agents · Cook #1 at 88.5% (+8.8 pp)"),
             ("CRUST-18 & Compile-15", "11 models × 6 agents · 198/198 cells verified"),
             ("Official 1st-Party CLIs", "Claude Code, Codex, Kimi & Antigravity · 3W–4T–0L"),
-            ("FreeHand 5-Suite Sweep", "DeepSeek Flash live across TB4, TB-Sci, ALE, OSWorld"),
+            ("FreeHand 5-Suite (DS Flash)", "Cook wins TB4 (40.7% vs 35.6%) &amp; ALE-71 (61.6% vs 61.0%)"),
         ],
     },
     {

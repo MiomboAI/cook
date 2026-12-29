@@ -17,7 +17,7 @@ class CookCliConfig:
     max_tool_steps: int = 250
     turn_timeout_secs: int = 3300
     binary_url: str = (
-        "https://github.com/MiomboAI/cook/releases/download/v0.6.1/"
-        "cook-v0.6.1-x86_64-unknown-linux-musl"
+        "https://github.com/MiomboAI/cook/releases/download/v0.6.3/"
+        "cook-v0.6.3-x86_64-unknown-linux-musl"
     )
     local_binary: str | None = None

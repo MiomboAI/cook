@@ -171,7 +171,7 @@
     },
     "freehand_5_suites_status": {
       "automationbench_1_5": "Complete (540 trials across deepseek-flash, deepseek-reasoner & GLM 5.4; on deepseek-flash Cook v0.6.3 ties #1 outright at 29/30 [96.7%] ahead of Pi/Hermes/OpenClaw [28/30], 1.80x faster & 20% cheaper than FreeHand [149.2s] and 2.12x faster / 45x faster setup than OpenCode [175.2s])",
-      "agents_last_exam": "Complete (142 trials on 71 deterministic Docker tasks, deepseek-flash: Clean 68 Cook 61.57% vs FreeHand 61.01% [+0.56 pp]; DQ 60.55% vs 58.43% [+2.12 pp]; 40% less input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 verified cheats + 3 hunts; Cook v0.6.3 rerun live on bakkie)",
+      "agents_last_exam": "Complete (142 interleaved trials on 71 deterministic Docker tasks, deepseek-flash: Clean 68 Cook 61.57% vs FreeHand 61.01% [+0.56 pp]; DQ 60.55% vs 58.43% [+2.12 pp]; 40% less input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 verified cheats + 3 hunts; standalone Cook v0.6.3 check cut timeouts to 0/71 with 1 stream abort across 3,383 calls)",
       "terminal_bench_4": "Complete (126 trials on 63 core Docker tasks, deepseek-flash: Cook v0.6.1 WINS 24/59 [40.68%] vs FreeHand 0.2.0 21/59 [35.59%] [+5.08 pp]; 23/55 [41.82%] vs 21/55 [38.18%] [+3.64 pp] excl. 4 FreeHand minimal-container SSL crashes; 7.5% less input; 0 cheats on both arms; 4 upstream-broken tasks identical on both)",
       "terminal_bench_science": "Active (16/70 pairs complete; Cook leads 7-1 on partial verifier pass counts; upgrading to Cook v0.6.3 at task boundary)",
       "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks; awaiting gated HF assets)"

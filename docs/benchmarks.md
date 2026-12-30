@@ -155,6 +155,8 @@ Full machine-readable ledger: [`docs/data/ale71_deepseek_flash.json`](data/ale71
 | **Total Output Tokens** | **`4.09M`** | `5.20M` | **`−21.3%`** |
 | **Transcript Integrity Violations** | **`0 / 71`** | `3` verified cheats + `3` hunts (`6 / 71`) | **Clean** |
 
+- **Standalone `Cook v0.6.3` reliability check (`71` tasks, Dec 29, same `deepseek-flash` model):** Cut timeouts to **`0 / 71`** (down from `2` in `v0.6.1` and `6` in FreeHand; e.g., `idp_ensemble_scoring` moved `0.650 [timeout] → 1.000 [completed]`), with `1` stream abort across `3,383` calls and `0/71` integrity violations; standalone score was `54.29%` clean `68` / `53.58%` raw `71` (single-seed sampling variance on strict all-or-nothing tasks where four `1.000 → 0.000` flips ran byte-identical prompts and code paths without triggering compaction, step warnings, or retries). The primary head-to-head table above uses the interleaved same-window `v0.6.1` vs `FreeHand 0.2.0` sweep.
+
 ### 3.3 Completed `Terminal-Bench 4` (`63` Core Docker Tasks · `126` Trials · `deepseek-flash`)
 
 Full machine-readable ledger: [`docs/data/tb4_core63_deepseek_flash.json`](data/tb4_core63_deepseek_flash.json). All `63` core tasks ran interleaved head-to-head on `deepseek/deepseek-flash` (`150` max turns; `4` tasks failed identically upstream on both arms: `freecad-impeller`, `freecad-platform-drawing`, and `freecad-spring-clip` hit a distutils `vtk 9.2.6` pip error during separate verifier image build, and `medical-claims-processing` requires MCP server support):

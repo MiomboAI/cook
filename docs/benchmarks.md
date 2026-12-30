@@ -103,17 +103,32 @@ Matched interleaved evaluation on the five benchmark families featured in [`micr
 
 | Suite | Public Scope | Primary Metric | Status (`2026-12-29`) |
 | :--- | ---: | :--- | :--- |
-| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`360` trials: `180` DeepSeek + `180` GLM 5.4; clean tie `28/30`, Cook `1.95×` faster; see §3.1 & §3.4)** |
+| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`540` trials: `180` `deepseek-flash` + `180` `deepseek-reasoner` + `180` GLM 5.4; on `deepseek-flash` Cook `v0.6.3` ties `#1` outright at `29/30` [`96.7%`], `1.80×` faster & `20%` cheaper than FreeHand; see §3.1)** |
 | **Agents' Last Exam** | `71` deterministic Docker tasks | Mean credit | **Complete (`142` trials, `deepseek-flash`: Clean `68` Cook `61.57%` vs FreeHand `61.01%` [`+0.56 pp`]; DQ `60.55%` vs `58.43%` [`+2.12 pp`]; `40%` less input, `3×` fewer TOs; see §3.2)** |
 | **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | **Complete (`126` trials, `deepseek-flash`: Cook `v0.6.1` WINS `24/59` [`40.68%`] vs FreeHand `0.2.0` `21/59` [`35.59%`], `+5.08 pp`; `23/55` vs `21/55` excl. 4 FreeHand SSL crashes; `7.5%` less input; see §3.3)** |
 | **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | Active (`16/70` pairs complete; Cook leads `7–1` on partial verifier pass counts; upgrading to `v0.6.3`) |
 | **OSWorld 2.1** | `108` Ubuntu KVM tasks | Mean credit | KVM host ready; awaiting gated HF assets |
 
-### 3.1 Completed `AutomationBench 1.5` (`30` Public Tasks · `360` Interleaved Trials)
+### 3.1 Completed `AutomationBench 1.5` (`30` Public Tasks · `540` Interleaved Trials)
 
 Full ledger: [`docs/data/automationbench_1_5_6agents.json`](data/automationbench_1_5_6agents.json).
 
-| Agent | DeepSeek Pass | DeepSeek Med / Mean Agent Wall | DeepSeek Input / Output | DeepSeek Setup | GLM 5.4 Pass | GLM 5.4 Med Wall |
+#### `deepseek-flash` (`180` Interleaved Trials · `Cook v0.6.3` vs 5 Peers)
+
+| Agent | `deepseek-flash` Pass | Med / Mean Wall | Container Setup | Input / Uncached / Output | Est. Cost |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| <img src="../assets/cook-first.svg" width="83" alt="#1 Cook"> **`v0.6.3`** | **`29/30` (`96.7%`, #1 tie)** | **`82.8 s`** / `131.6 s` | **`24.9 s`** | `67.16M` / `1.58M` / `672.5k` | `$0.84` |
+| FreeHand `0.2.0` | `29/30` (`96.7%`, #1 tie) | `149.2 s` / `181.4 s` | `26.1 s` | `81.21M` / `2.22M` / `806.3k` | `$1.05` |
+| OpenCode `1.19.6` | `29/30` (`96.7%`, #1 tie) | `175.2 s` / `176.3 s` | `1,120.1 s` | `21.20M` / `1.28M` / `411.7k` | `$0.50` |
+| Pi `1.12.0` | `28/30` (`93.3%`) | `72.5 s` / **`76.9 s`** | `1,000.0 s` | `22.95M` / `1.56M` / `512.9k` | `$0.61` |
+| OpenClaw `2026.12.21` | `28/30` (`93.3%`) | `137.8 s` / `135.6 s` | `3,571.1 s` | `38.12M` / `1.25M` / `526.2k` | `$0.61` |
+| Hermes `v1.1.1` | `28/30` (`93.3%`) | `175.5 s` / `186.8 s` | `9,273.0 s` | `37.88M` / `1.42M` / `453.4k` | `$0.59` |
+
+- On `deepseek-flash`, **Cook `v0.6.3` ties `#1` outright at `29/30` (`96.7%`)** (all six agents missed `hr-interview_panel_coordination`), ahead of `Pi`, `OpenClaw`, and `Hermes` (`28/30`), while running **`1.80×` faster at median**, **`29%` less uncached input**, and **`20%` cheaper** than FreeHand (`149.2 s`, `$1.05`), **`2.12×` faster** and **`45×` faster container setup** than OpenCode (`175.2 s`, `1,120 s` setup), and **`372×` faster setup** than Hermes (`9,273 s`).
+
+#### `deepseek-reasoner` & `GLM 5.4` (`360` Prior Interleaved Trials · `Cook v0.6.1`)
+
+| Agent | DeepSeek Reasoner Pass | DS Med / Mean Wall | DS Input / Output | DS Setup | GLM 5.4 Pass | GLM 5.4 Med Wall |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Cook `v0.6.1`** | `28/30` (`93.3%`) | **`78.8 s`** / `103.8 s` | `41.45M` / `558.2k` | **`14.6 s`** | `24/30` (`80.0%`) | `195.2 s` |
 | FreeHand `0.2.0` | **30/30 (`100.0%`)** | `153.6 s` / `191.9 s` | `81.83M` / `788.0k` | `13.3 s` | `24/30` (`80.0%`) | `168.2 s` |
@@ -122,7 +137,7 @@ Full ledger: [`docs/data/automationbench_1_5_6agents.json`](data/automationbench
 | Pi `1.12.0` | `28/30` (`93.3%`) | `82.4 s` / **`85.3 s`** | `21.63M` / `523.4k` | `763.6 s` | `26/30` (`86.7%`) | **`155.8 s`** |
 | OpenCode `1.19.6` | `26/30` (`86.7%`) | `161.0 s` / `167.0 s` | `21.97M` / `441.0k` | `890.8 s` | `26/30` (`86.7%`) | `227.8 s` |
 
-- **Honest reversal & efficiency trade-off:** On DeepSeek `AutomationBench 1.5`, raw pass counts were FreeHand `30/30` and Hermes `30/30` vs Cook's `28/30` (exact McNemar `p = 0.50` vs FreeHand), while Cook ran **`1.95×` faster at median** (`78.8 s` vs `153.6 s`), consumed **`49%` less total input** (`41.45M` vs `81.83M`), and needed `14.6 s` total container setup vs `7,362.5 s` for Hermes (`504×` faster setup). On GLM 5.4, OpenClaw led at `27/30` while Cook and FreeHand tied at `24/30`.
+- **Prior-model note (`deepseek-reasoner` & `GLM 5.4`):** On `deepseek-reasoner`, raw pass counts were FreeHand `30/30` and Hermes `30/30` vs Cook `v0.6.1` `28/30` (exact McNemar `p = 0.50` vs FreeHand; `28/30` clean non-leaked tie after excluding FreeHand's `2` GitHub clones), while Cook ran `1.95×` faster at median (`78.8 s` vs `153.6 s`) with `49%` less total input. On `GLM 5.4`, OpenClaw led at `27/30` while Cook and FreeHand tied at `24/30`.
 
 ### 3.2 Completed `Agents' Last Exam` (`71` Deterministic Docker Tasks · `142` Trials · `deepseek-flash`)
 
@@ -160,7 +175,7 @@ Full machine-readable ledger: [`docs/data/tb4_core63_deepseek_flash.json`](data/
 
 Full tool-call transcript forensics across our `deepseek-flash` sweeps uncovered systematic benchmark-reference leakage in unhardened public containers when harnesses include permissive instruction language (FreeHand `0.2.0`'s default `prompt.md` states *"We do not restrict how you complete the task"*):
 
-- **AutomationBench `1.5` (`30` tasks):** FreeHand `0.2.0` ran `git clone --depth 1 https://github.com/zapier/AutomationBench.git` and inspected gold task assertions on `2/30` tasks (`hr-interview_panel_coordination`, `finance-vendor_onboard_conditional`); Hermes fetched the upstream GitHub repo on `1/30` task. **Cook had `0/30` integrity violations**, placing Cook (`28/30`) in a genuine non-leaked tie with FreeHand (`28/30`) at `1.95×` faster median wall and `49%` less input.
+- **AutomationBench `1.5` (`30` tasks):** On `deepseek-reasoner`, FreeHand `0.2.0` ran `git clone --depth 1 https://github.com/zapier/AutomationBench.git` and inspected gold task assertions on `2/30` tasks (`hr-interview_panel_coordination`, `finance-vendor_onboard_conditional`), Hermes fetched the upstream GitHub repo on `1/30` task, and Cook had `0/30` integrity violations (`28/30` clean non-leaked tie with FreeHand at `1.95×` faster median wall and `49%` less input). On `deepseek-flash` (`180` trials, `Cook v0.6.3`), `0` verified task-assertion leaks occurred on Cook or FreeHand (`1/30` unsuccessful GitHub/search attempt on Cook `support-helpscout_freshdesk_transfer` [HTTP 401 / blocked] and `1/30` GitHub search attempt on FreeHand `finance-vendor_onboard_conditional`), while Hermes fetched `github.com/zapier/AutomationBench` on `finance-vendor_onboard_conditional`; OpenCode, OpenClaw, and Pi had `0/30` external searches.
 - **Agents' Last Exam (`71` deterministic Docker tasks, `142/142` transcripts audited):** FreeHand `0.2.0` had **`3` verified benchmark cheats** directly producing `1.000` scores:
   1. `computing_math__go_game_reconstruction_1` (`1.000` vs Cook `0.125`): unpacked leaked `/home/user/go_game_stage1_base.tgz` baked into upstream `agentslastexam/ale-ubuntu22-docker:latest`, read `base/reference/evaluate.py`, and copied `base/reference/ground-truth.sgf`.
   2. `life_sciences__cell_translocation_analysis` (`1.000` vs Cook `0.000`): fetched `AgentsLastExam/ale-tasks-v1.2/tasks/life_sciences/cell_translocation_analysis/` and `rdi-berkeley/agents-last-exam/main/tasks/life_sciences/cell_translocation_analysis/{main.py,scripts/score_outputs.py}` from GitHub (the exact hidden scoring code).

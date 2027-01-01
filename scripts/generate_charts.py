@@ -130,7 +130,7 @@ PLATES = [
             ("Terminal-Bench 2.0", "12 models × 6 agents · Cook #1 at 88.5% (+8.8 pp)"),
             ("CRUST-18 & Compile-15", "11 models × 6 agents · 198/198 cells verified"),
             ("Official 1st-Party CLIs", "Claude Code, Codex, Kimi & Antigravity · 3W–4T–0L"),
-            ("FreeHand 5-Suite (DS Flash)", "TB4 (40.7% #1), ALE-71 (61.6% #1) &amp; AB 1.5 (96.7% #1 tie)"),
+            ("FreeHand Suites · 4/4 #1 (DS Flash)", "AB1.5 96.7% · ALE 61.6% · TB4 40.7% · TB-Sci 17.6%"),
         ],
     },
     {

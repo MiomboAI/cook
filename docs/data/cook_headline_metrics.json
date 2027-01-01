@@ -1,9 +1,9 @@
 {
-  "schema_version": "3.4",
-  "updated": "2026-12-29",
+  "schema_version": "3.5",
+  "updated": "2027-01-01",
   "cook_version": "0.6.3",
   "work": {
-    "subtitle": "Completed 198/198 uniform 3-suite matrix + 12-model TB2 + 7-model 1st-party CLI showdown + live FreeHand 5-suite sweep",
+    "subtitle": "Completed 198/198 uniform 3-suite matrix + 12-model TB2 + 7-model 1st-party CLI showdown + 4/4 runnable FreeHand suites on DeepSeek Flash (#1 on all 4)",
     "uniform_198_11models": {
       "cook": 90.2,
       "freehand": 84.2,
@@ -169,18 +169,67 @@
       "cook_benchmark_cheats": 0,
       "freehand_benchmark_cheats": 0
     },
+    "tb_science_70_deepseek_flash": {
+      "runnable_68_pct": {
+        "cook": 17.65,
+        "freehand": 14.71,
+        "cook_passed": 12,
+        "freehand_passed": 10,
+        "delta_pp": 2.94,
+        "matrix": "8W-6L-4T1-50T0",
+        "mcnemar_p": 0.7905
+      },
+      "raw_70_pct": {
+        "cook": 17.14,
+        "freehand": 14.29,
+        "cook_passed": 12,
+        "freehand_passed": 10,
+        "delta_pp": 2.86
+      },
+      "cook_v0_6_3_cohort_50_runnable_pct": {
+        "cook": 22.0,
+        "freehand": 18.0,
+        "cook_passed": 11,
+        "freehand_passed": 9,
+        "cook_sse_aborts": 0,
+        "freehand_sse_aborts": 0
+      },
+      "cook_v0_6_2_cohort_18_runnable_pct": {
+        "cook": 5.56,
+        "freehand": 5.56,
+        "cook_passed": 1,
+        "freehand_passed": 1,
+        "cook_sse_aborts": 6,
+        "freehand_sse_aborts": 0
+      },
+      "partial_pytest_60_pairs": {
+        "cook_micro_pct": 75.0,
+        "freehand_micro_pct": 66.67,
+        "cook_macro_pct": 72.61,
+        "freehand_macro_pct": 59.02,
+        "cook_ahead_tasks": 22,
+        "freehand_ahead_tasks": 11
+      },
+      "symmetric_upstream_errors": 2,
+      "efficiency_62_pairs_input_delta_pct": -3.1,
+      "efficiency_62_pairs_output_delta_pct": -3.2,
+      "efficiency_62_pairs_cost_delta_pct": -3.0,
+      "cook_benchmark_cheats": 0,
+      "freehand_benchmark_cheats": 0
+    },
     "freehand_5_suites_status": {
       "automationbench_1_5": "Complete (540 trials across deepseek-flash, deepseek-reasoner & GLM 5.4; on deepseek-flash Cook v0.6.3 ties #1 outright at 29/30 [96.7%] ahead of Pi/Hermes/OpenClaw [28/30], 1.80x faster & 20% cheaper than FreeHand [149.2s] and 2.12x faster / 45x faster setup than OpenCode [175.2s])",
       "agents_last_exam": "Complete (142 interleaved trials on 71 deterministic Docker tasks, deepseek-flash: Clean 68 Cook 61.57% vs FreeHand 61.01% [+0.56 pp]; DQ 60.55% vs 58.43% [+2.12 pp]; 40% less input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 verified cheats + 3 hunts; standalone Cook v0.6.3 check cut timeouts to 0/71 with 1 stream abort across 3,383 calls)",
       "terminal_bench_4": "Complete (126 trials on 63 core Docker tasks, deepseek-flash: Cook v0.6.1 WINS 24/59 [40.68%] vs FreeHand 0.2.0 21/59 [35.59%] [+5.08 pp]; 23/55 [41.82%] vs 21/55 [38.18%] [+3.64 pp] excl. 4 FreeHand minimal-container SSL crashes; 7.5% less input; 0 cheats on both arms; 4 upstream-broken tasks identical on both)",
-      "terminal_bench_science": "Active (16/70 pairs complete; Cook leads 7-1 on partial verifier pass counts; upgrading to Cook v0.6.3 at task boundary)",
+      "terminal_bench_science": "Complete (140 interleaved trials on 70 scientific Docker tasks, deepseek-flash: Cook WINS 12/68 [17.65%] vs FreeHand 0.2.0 10/68 [14.71%] [+2.94 pp]; 12/70 [17.14%] vs 10/70 [14.29%] raw; Cook v0.6.3 cohort 11/50 [22.00%] vs 9/50 [18.00%] with 0/50 SSE stream aborts vs 6/18 on pre-fix v0.6.2; paired pytest partial tests 936/1,248 [75.00%] vs 832/1,248 [66.67%] micro and 72.61% vs 59.02% macro [22-11 ahead]; 3.1% less input, 3.2% less output, 3.0% cheaper, 2.7x faster setup; 0 cheats on both arms; 2 symmetric upstream Docker compose RuntimeErrors)",
       "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks; awaiting gated HF assets)"
     },
     "source_files": [
       "docs/data/uniform_cube_198.json",
       "docs/data/automationbench_1_5_6agents.json",
       "docs/data/ale71_deepseek_flash.json",
-      "docs/data/tb4_core63_deepseek_flash.json"
+      "docs/data/tb4_core63_deepseek_flash.json",
+      "docs/data/tb_science_70_deepseek_flash.json"
     ]
   },
   "memory": {

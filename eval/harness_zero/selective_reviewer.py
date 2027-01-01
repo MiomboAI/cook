@@ -39,6 +39,7 @@ from typing import Any, Callable, Protocol
 from eval.harness_bench.behavior_detectors import (
     SHELL_TOOL_NAMES,
     command_token_similarity,
+    is_benign_nonzero_exit,
     normalize_command,
     parse_exit_code,
 )
@@ -242,6 +243,14 @@ DEFAULT_REVIEW_METADATA_KEYS: tuple[str, ...] = (
     "triggered_middleware_guidance",
     "private_review_reason",
     "review_decision",
+    "trigger_evidence",
+    "reviewer_calls",
+    "replacements_used",
+    "masked_patterns",
+    "mask_reasoning_loss",
+    "prior_reviews",
+    "privacy_leaks",
+    "dropped_privacy",
 )
 
 DEFAULT_MIDDLEWARE_NAMES: tuple[str, ...] = (
@@ -287,6 +296,7 @@ class PrivacyScanResult:
 
 
 def _iter_text_fields(obj: Any, prefix: str = "text") -> list[tuple[str, str]]:
+    """Yield `(field_path, text)` for BOTH dict keys AND string values at every nesting depth."""
     if obj is None:
         return []
     if isinstance(obj, str):
@@ -294,7 +304,9 @@ def _iter_text_fields(obj: Any, prefix: str = "text") -> list[tuple[str, str]]:
     if isinstance(obj, dict):
         out: list[tuple[str, str]] = []
         for k, v in obj.items():
-            out.extend(_iter_text_fields(v, f"{prefix}.{k}"))
+            key_str = str(k)
+            out.append((f"{prefix}.<key:{key_str}>", key_str))
+            out.extend(_iter_text_fields(v, f"{prefix}.{key_str}"))
         return out
     if isinstance(obj, (list, tuple)):
         out = []
@@ -445,6 +457,9 @@ class SelectiveReviewerConfig:
 
     enabled: bool = False
     max_replacements: int = 3
+    max_reviewer_calls: int = 12
+    max_reviewer_tokens: int = 100_000
+    max_added_wall_s: float = 30.0
     finish_gate_enabled: bool = True
     error_loop_enabled: bool = True
     error_loop_threshold: int = 2
@@ -456,6 +471,12 @@ class SelectiveReviewerConfig:
     def __post_init__(self) -> None:
         if self.max_replacements < 0:
             raise ValueError("max_replacements must be >= 0")
+        if self.max_reviewer_calls < 0:
+            raise ValueError("max_reviewer_calls must be >= 0")
+        if self.max_reviewer_tokens < 0:
+            raise ValueError("max_reviewer_tokens must be >= 0")
+        if self.max_added_wall_s < 0.0:
+            raise ValueError("max_added_wall_s must be >= 0.0")
         if self.error_loop_threshold < 2:
             raise ValueError("error_loop_threshold must be >= 2")
         if self.max_review_retries < 1:
@@ -472,10 +493,22 @@ class ProposedResponse:
     finish_reason: str = "stop"
     model: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
+    stream_complete: bool = True
+    has_error: bool = False
 
     @property
     def is_finish(self) -> bool:
-        return len(self.tool_calls) == 0
+        """True ONLY for a complete, error-free terminal `stop` response with zero tool calls.
+
+        `finish_reason == "length"`, truncated/incomplete SSE streams, and provider errors
+        MUST return False so `src/api_engine/turn.rs` truncation/error recovery stays intact.
+        """
+        return (
+            len(self.tool_calls) == 0
+            and self.finish_reason == "stop"
+            and self.stream_complete
+            and not self.has_error
+        )
 
     @property
     def is_empty(self) -> bool:
@@ -549,7 +582,7 @@ def _extract_recent_shell_history(messages: list[dict[str, Any]]) -> list[tuple[
                 if name.lower() not in SHELL_TOOL_NAMES:
                     continue
                 idx = len(staged)
-                staged.append({"cmd": normalize_command(cmd), "is_error": False, "out": ""})
+                staged.append({"cmd": normalize_command(cmd), "raw_cmd": cmd, "is_error": False, "out": ""})
                 tc_id = tc.get("id")
                 if tc_id:
                     by_id[str(tc_id)] = idx
@@ -565,8 +598,10 @@ def _extract_recent_shell_history(messages: list[dict[str, Any]]) -> list[tuple[
             elif queue:
                 target = queue.pop(0)
             if target is not None:
-                _, is_err = parse_exit_code(out)
-                staged[target]["is_error"] = is_err
+                code, is_err = parse_exit_code(out)
+                raw_cmd = staged[target]["raw_cmd"]
+                genuine_err = (is_err is True) and not is_benign_nonzero_exit(raw_cmd, code, out)
+                staged[target]["is_error"] = genuine_err
                 staged[target]["out"] = out[-200:]
 
     return [(s["cmd"], bool(s["is_error"]), s["out"]) for s in staged if s["cmd"]]
@@ -577,7 +612,11 @@ def evaluate_triggers(
     proposed: ProposedResponse,
     config: SelectiveReviewerConfig,
 ) -> TriggerMatch | None:
-    """Evaluate selective event triggers; returns `None` on sound non-triggered turns."""
+    """Evaluate selective event triggers; returns `None` on sound or incomplete/errored turns."""
+    # Never interfere with truncated/incomplete streams or provider errors
+    if not proposed.stream_complete or proposed.has_error:
+        return None
+
     # 1. Optional Destructive Command Gate
     if config.destructive_gate_enabled and proposed.tool_calls:
         for tc in proposed.tool_calls:
@@ -591,11 +630,10 @@ def evaluate_triggers(
                         evidence={"rule": rule_name, "command": cmd[:200]},
                     )
 
-    # 2. Error-Loop Breaker (>= threshold consecutive identical/near-identical failing commands)
-    if config.error_loop_enabled:
+    # 2. Error-Loop Breaker (>= threshold consecutive failing commands AND proposed action continues loop)
+    if config.error_loop_enabled and proposed.tool_calls:
         history = _extract_recent_shell_history(visible_messages)
         if history:
-            # Count consecutive failing commands from the tail
             tail_fail_cmds: list[str] = []
             for cmd, is_err, _ in reversed(history):
                 if not is_err:
@@ -603,7 +641,6 @@ def evaluate_triggers(
                 tail_fail_cmds.append(cmd)
             tail_fail_cmds.reverse()
 
-            # Count consecutive identical/near-identical failing streak at tail
             identical_streak = 0
             if tail_fail_cmds:
                 anchor = tail_fail_cmds[-1]
@@ -613,32 +650,33 @@ def evaluate_triggers(
                     else:
                         break
 
-            # Also check if proposed command repeats an already-failing command in the tail streak
             proposed_cmds = [
                 normalize_command(_extract_command_from_tc(tc)[1])
                 for tc in proposed.tool_calls
                 if _extract_command_from_tc(tc)[0].lower() in SHELL_TOOL_NAMES
             ]
+            # Verify student's proposed action ACTUALLY continues the failing loop (allow legitimate recovery!)
             repeating_recent_failure = any(
                 pc and any(pc == fc or command_token_similarity(pc, fc) >= 0.85 for fc in tail_fail_cmds)
                 for pc in proposed_cmds
             )
 
-            if identical_streak >= config.error_loop_threshold or (
-                len(tail_fail_cmds) >= config.error_loop_threshold and repeating_recent_failure
+            if repeating_recent_failure and (
+                identical_streak >= config.error_loop_threshold
+                or len(tail_fail_cmds) >= config.error_loop_threshold
             ):
                 return TriggerMatch(
                     trigger="error_loop_breaker",
                     evidence={
                         "consecutive_failing_steps": len(tail_fail_cmds),
                         "consecutive_identical_failures": identical_streak,
-                        "repeating_recent_failure": repeating_recent_failure,
+                        "repeating_recent_failure": True,
                         "last_failing_cmd": tail_fail_cmds[-1][:200],
                         "proposed_cmds": [c[:200] for c in proposed_cmds],
                     },
                 )
 
-    # 3. Finish Gate (0 tool calls / stop or empty turn)
+    # 3. Finish Gate (strictly complete, valid terminal finish_reason=="stop" with 0 tool calls)
     if config.finish_gate_enabled and proposed.is_finish:
         return TriggerMatch(
             trigger="finish_gate",
@@ -682,6 +720,8 @@ class ReviewDecision:
     replacement: ProposedResponse | None = None
     components_used: tuple[str, ...] = ()
     reason: str = ""
+    reviewer_tokens: int | None = None
+    wall_s: float | None = None
 
 
 class ReviewerCallable(Protocol):
@@ -751,6 +791,9 @@ class ReviewOutcome:
     reasoning_mask: ReasoningMaskResult
     preference_pair: dict[str, Any] | None = None
     validation_errors: tuple[str, ...] = ()
+    preference_exported: bool = False
+    preference_privacy_scan: PrivacyScanResult | None = None
+    budget_exhausted_reason: str | None = None
 
 
 @dataclass
@@ -759,13 +802,42 @@ class _TrialState:
     turn_index: int = 0
     replacements_used: int = 0
     reviewer_calls: int = 0
+    reviewer_tokens_used: int = 0
+    added_wall_s: float = 0.0
+    finalized: bool = False
+    first_user_message: str | None = None
+    last_budget_exhausted_reason: str | None = None
     prior_reviews: list[dict[str, Any]] = field(default_factory=list)
     accepted_turns: list[dict[str, Any]] = field(default_factory=list)
+    audit_records: list[dict[str, Any]] = field(default_factory=list)
     last_context_messages: list[dict[str, Any]] = field(default_factory=list)
 
 
+def _first_user_fingerprint(messages: list[dict[str, Any]]) -> str | None:
+    for m in messages:
+        if isinstance(m, dict) and str(m.get("role") or "").lower() == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                return c.strip()
+            return json.dumps(c, sort_keys=True, ensure_ascii=False)
+    return None
+
+
+def _estimate_review_tokens(req: ReviewRequest, sub: ReviewDecision) -> int:
+    if sub.reviewer_tokens is not None:
+        return max(0, int(sub.reviewer_tokens))
+    chars = len(req.proposed.content) + len(req.proposed.reasoning_content) + len(sub.reason)
+    for m in req.visible_messages[-8:]:
+        chars += len(str(m.get("content") or ""))
+    if sub.replacement is not None:
+        chars += len(sub.replacement.content) + len(sub.replacement.reasoning_content)
+        for tc in sub.replacement.tool_calls:
+            chars += len(json.dumps(tc, ensure_ascii=False))
+    return max(1, chars // 4)
+
+
 class SelectiveReviewerEngine:
-    """Stateful per-trial selective Agent-as-Harness reviewer with JSONL SFT & DPO logging."""
+    """Stateful per-trial selective Agent-as-Harness reviewer with physically separated audit & training exports."""
 
     def __init__(
         self,
@@ -775,20 +847,28 @@ class SelectiveReviewerEngine:
         reviewer_fn: ReviewerCallable | None = None,
         sft_log_path: Path | str | None = None,
         preference_log_path: Path | str | None = None,
+        audit_log_path: Path | str | None = None,
     ) -> None:
         self.config = config or SelectiveReviewerConfig()
         self.reference_bank = reference_bank
         self.reviewer_fn = reviewer_fn
         self.sft_log_path = Path(sft_log_path) if sft_log_path else None
         self.preference_log_path = Path(preference_log_path) if preference_log_path else None
+        self.audit_log_path = Path(audit_log_path) if audit_log_path else None
         self._lock = threading.Lock()
         self._trials: dict[str, _TrialState] = {}
 
+    def _validate_trial_id(self, trial_id: str) -> str:
+        if not isinstance(trial_id, str) or not trial_id.strip():
+            raise ValueError("trial_id must be a non-empty unique identifier.")
+        return trial_id.strip()
+
     def _get_trial(self, trial_id: str) -> _TrialState:
-        st = self._trials.get(trial_id)
+        tid = self._validate_trial_id(trial_id)
+        st = self._trials.get(tid)
         if st is None:
-            st = _TrialState(trial_id=trial_id)
-            self._trials[trial_id] = st
+            st = _TrialState(trial_id=tid)
+            self._trials[tid] = st
         return st
 
     def _append_jsonl(self, path: Path | None, record: dict[str, Any]) -> None:
@@ -798,17 +878,45 @@ class SelectiveReviewerEngine:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    def _record_audit(self, st: _TrialState, record: dict[str, Any]) -> None:
+        st.audit_records.append(record)
+        self._append_jsonl(self.audit_log_path, record)
+
+    def _check_budget_exhausted(self, st: _TrialState) -> str | None:
+        if st.replacements_used >= self.config.max_replacements:
+            return "max_replacements"
+        if st.reviewer_calls >= self.config.max_reviewer_calls:
+            return "max_reviewer_calls"
+        if st.reviewer_tokens_used >= self.config.max_reviewer_tokens:
+            return "max_reviewer_tokens"
+        if st.added_wall_s >= self.config.max_added_wall_s:
+            return "max_added_wall_s"
+        return None
+
     def stats(self, trial_id: str) -> dict[str, Any]:
         with self._lock:
             st = self._trials.get(trial_id)
             if st is None:
-                return {"trial_id": trial_id, "turns": 0, "reviewer_calls": 0, "replacements_used": 0}
+                return {
+                    "trial_id": trial_id,
+                    "turns": 0,
+                    "reviewer_calls": 0,
+                    "replacements_used": 0,
+                    "reviewer_tokens_used": 0,
+                    "added_wall_s": 0.0,
+                    "finalized": False,
+                    "budget_exhausted_reason": None,
+                }
             return {
                 "trial_id": st.trial_id,
                 "turns": st.turn_index,
                 "reviewer_calls": st.reviewer_calls,
                 "replacements_used": st.replacements_used,
+                "reviewer_tokens_used": st.reviewer_tokens_used,
+                "added_wall_s": round(st.added_wall_s, 6),
                 "accepted_turns": len(st.accepted_turns),
+                "finalized": st.finalized,
+                "budget_exhausted_reason": st.last_budget_exhausted_reason,
             }
 
     def review_turn(
@@ -820,6 +928,22 @@ class SelectiveReviewerEngine:
         """Process one student candidate response `y_t` at the response boundary."""
         with self._lock:
             st = self._get_trial(trial_id)
+            if st.finalized:
+                raise ValueError(
+                    f"Duplicate/reused finalized trial_id {trial_id!r}; each trial must use a unique trial_id."
+                )
+            cur_user_fp = _first_user_fingerprint(visible_messages)
+            if st.turn_index == 0:
+                st.first_user_message = cur_user_fp
+            elif (
+                st.first_user_message is not None
+                and cur_user_fp is not None
+                and cur_user_fp != st.first_user_message
+            ):
+                raise ValueError(
+                    f"trial_id collision detected for {trial_id!r}: incoming conversation has a distinct initial user prompt."
+                )
+
             turn_idx = st.turn_index
             st.turn_index += 1
             st.last_context_messages = list(visible_messages)
@@ -843,7 +967,7 @@ class SelectiveReviewerEngine:
 
             trig = evaluate_triggers(visible_messages, proposed, self.config)
             if trig is None:
-                # Sound turn: 0 reviewer calls!
+                # Sound or incomplete/errored turn: 0 reviewer calls!
                 self._record_accepted_turn(st, turn_idx, proposed, "student_pass", clean_mask, trigger=None)
                 return ReviewOutcome(
                     accepted=proposed,
@@ -855,11 +979,28 @@ class SelectiveReviewerEngine:
                     reasoning_mask=clean_mask,
                 )
 
-            # Enforce configurable replacement budget (<= 3/trial by default)
-            remaining = self.config.max_replacements - st.replacements_used
-            if remaining <= 0:
+            # Enforce ALL 4 hard per-trial bounds before invoking reviewer
+            exhaust_reason = self._check_budget_exhausted(st)
+            if exhaust_reason is not None:
+                st.last_budget_exhausted_reason = exhaust_reason
                 self._record_accepted_turn(
                     st, turn_idx, proposed, "student_pass", clean_mask, trigger=trig.trigger
+                )
+                self._record_audit(
+                    st,
+                    {
+                        "event": "review_turn",
+                        "trial_id": st.trial_id,
+                        "turn_index": turn_idx,
+                        "trigger": trig.trigger,
+                        "trigger_evidence": trig.evidence,
+                        "decision": "BUDGET_EXHAUSTED",
+                        "budget_exhausted_reason": exhaust_reason,
+                        "reviewer_calls": st.reviewer_calls,
+                        "replacements_used": st.replacements_used,
+                        "reviewer_tokens_used": st.reviewer_tokens_used,
+                        "added_wall_s": round(st.added_wall_s, 6),
+                    },
                 )
                 return ReviewOutcome(
                     accepted=proposed,
@@ -869,8 +1010,10 @@ class SelectiveReviewerEngine:
                     replaced=False,
                     privacy_scan=clean_privacy,
                     reasoning_mask=clean_mask,
+                    budget_exhausted_reason=exhaust_reason,
                 )
 
+            remaining = self.config.max_replacements - st.replacements_used
             ctx_preview = " ".join(str(m.get("content") or "")[:300] for m in visible_messages[-4:])
             relevant = (
                 tuple(self.reference_bank.select_for_trigger(trig.trigger, ctx_preview))
@@ -881,10 +1024,17 @@ class SelectiveReviewerEngine:
             retry_feedback: str | None = None
             last_errors: list[str] = []
             last_privacy = clean_privacy
+            invoked_this_turn = False
 
             for _attempt in range(self.config.max_review_retries):
+                # Re-check hard bounds before each retry attempt too
+                mid_exhaust = self._check_budget_exhausted(st)
+                if mid_exhaust is not None:
+                    st.last_budget_exhausted_reason = mid_exhaust
+                    break
+
                 req = ReviewRequest(
-                    trial_id=trial_id,
+                    trial_id=st.trial_id,
                     turn_index=turn_idx,
                     trigger=trig.trigger,
                     trigger_evidence=trig.evidence,
@@ -897,7 +1047,13 @@ class SelectiveReviewerEngine:
                     retry_feedback=retry_feedback,
                 )
                 st.reviewer_calls += 1
+                invoked_this_turn = True
+                t0 = time.perf_counter()
                 sub = self.reviewer_fn(req)
+                elapsed_s = float(sub.wall_s) if sub.wall_s is not None else (time.perf_counter() - t0)
+                st.added_wall_s += max(0.0, elapsed_s)
+                st.reviewer_tokens_used += _estimate_review_tokens(req, sub)
+
                 ok, errs, priv = validate_review_decision(
                     sub,
                     allowed_tools=self.config.allowed_tools,
@@ -925,6 +1081,24 @@ class SelectiveReviewerEngine:
                     self._record_accepted_turn(
                         st, turn_idx, proposed, "student_pass", clean_mask, trigger=trig.trigger
                     )
+                    self._record_audit(
+                        st,
+                        {
+                            "event": "review_turn",
+                            "trial_id": st.trial_id,
+                            "turn_index": turn_idx,
+                            "trigger": trig.trigger,
+                            "trigger_evidence": trig.evidence,
+                            "decision": "PASS",
+                            "components_used": list(sub.components_used),
+                            "reason": sub.reason[:500],
+                            "privacy_clean": priv.clean,
+                            "reviewer_calls": st.reviewer_calls,
+                            "replacements_used": st.replacements_used,
+                            "reviewer_tokens_used": st.reviewer_tokens_used,
+                            "added_wall_s": round(st.added_wall_s, 6),
+                        },
+                    )
                     return ReviewOutcome(
                         accepted=proposed,
                         decision="PASS",
@@ -935,7 +1109,7 @@ class SelectiveReviewerEngine:
                         reasoning_mask=clean_mask,
                     )
 
-                # Validated, privacy-clean REPLACE!
+                # Validated, privacy-clean REPLACE for the student response `accepted_z`!
                 assert sub.replacement is not None
                 rep = sub.replacement
                 st.replacements_used += 1
@@ -944,24 +1118,56 @@ class SelectiveReviewerEngine:
                     st, turn_idx, rep, "reviewer_replace", mask, trigger=trig.trigger
                 )
 
-                pref_record = {
-                    "trial_id": trial_id,
+                # Build STRICTLY CLEAN student-visible preference projection (ZERO reviewer metadata!)
+                pref_projection = {
+                    "trial_id": st.trial_id,
                     "turn_index": turn_idx,
-                    "trigger": trig.trigger,
-                    "trigger_evidence": trig.evidence,
                     "context_messages": list(visible_messages),
                     "rejected_y": proposed.to_message_dict(),
-                    "preferred_z": rep.to_message_dict(),
-                    "decision": "REPLACE",
-                    "components_used": list(sub.components_used),
-                    "reason": sub.reason[:500],
-                    "mask_reasoning_loss": mask.should_mask_reasoning,
-                    "masked_patterns": list(mask.matched_patterns),
+                    "accepted_z": rep.to_message_dict(),
                     "train_reasoning": mask.train_reasoning,
                     "train_action": mask.train_action,
-                    "privacy_clean": priv.clean,
                 }
-                self._append_jsonl(self.preference_log_path, pref_record)
+                # Scan ALL fields of the final training projection (context, rejected_y, accepted_z,
+                # tool observations, AND dict keys + values) PLUS trigger preview before export!
+                pref_privacy = scan_privacy_leaks(
+                    {
+                        "projection": pref_projection,
+                        "trigger_preview": str(trig.evidence.get("content_preview") or ""),
+                    },
+                    extra_middleware_names=extra_mw,
+                    extra_private_tokens=self.config.extra_private_tokens,
+                )
+                pref_exported = pref_privacy.clean
+                if pref_exported:
+                    self._append_jsonl(self.preference_log_path, pref_projection)
+
+                # Protected audit record lives physically separate in `audit_log_path`!
+                self._record_audit(
+                    st,
+                    {
+                        "event": "review_turn",
+                        "trial_id": st.trial_id,
+                        "turn_index": turn_idx,
+                        "trigger": trig.trigger,
+                        "trigger_evidence": trig.evidence,
+                        "decision": "REPLACE",
+                        "components_used": list(sub.components_used),
+                        "reason": sub.reason[:500],
+                        "mask_reasoning_loss": mask.should_mask_reasoning,
+                        "masked_patterns": list(mask.matched_patterns),
+                        "train_reasoning": mask.train_reasoning,
+                        "train_action": mask.train_action,
+                        "replacement_privacy_clean": priv.clean,
+                        "preference_exported": pref_exported,
+                        "preference_privacy_clean": pref_privacy.clean,
+                        "preference_privacy_leaks": [asdict(lk) for lk in pref_privacy.leaks],
+                        "reviewer_calls": st.reviewer_calls,
+                        "replacements_used": st.replacements_used,
+                        "reviewer_tokens_used": st.reviewer_tokens_used,
+                        "added_wall_s": round(st.added_wall_s, 6),
+                    },
+                )
                 return ReviewOutcome(
                     accepted=rep,
                     decision="REPLACE",
@@ -970,22 +1176,43 @@ class SelectiveReviewerEngine:
                     replaced=True,
                     privacy_scan=priv,
                     reasoning_mask=mask,
-                    preference_pair=pref_record,
+                    preference_pair=pref_projection if pref_exported else None,
+                    preference_exported=pref_exported,
+                    preference_privacy_scan=pref_privacy,
                 )
 
-            # All retries failed validation/privacy -> safely fall back to PASS (never brick rollout!)
+            # All retries failed validation/privacy (or exhausted retry budget) -> safely fall back to PASS
             self._record_accepted_turn(
                 st, turn_idx, proposed, "student_pass", clean_mask, trigger=trig.trigger
+            )
+            self._record_audit(
+                st,
+                {
+                    "event": "review_turn",
+                    "trial_id": st.trial_id,
+                    "turn_index": turn_idx,
+                    "trigger": trig.trigger,
+                    "trigger_evidence": trig.evidence,
+                    "decision": "FALLBACK_PASS",
+                    "validation_errors": list(last_errors),
+                    "privacy_clean": last_privacy.clean,
+                    "budget_exhausted_reason": st.last_budget_exhausted_reason,
+                    "reviewer_calls": st.reviewer_calls,
+                    "replacements_used": st.replacements_used,
+                    "reviewer_tokens_used": st.reviewer_tokens_used,
+                    "added_wall_s": round(st.added_wall_s, 6),
+                },
             )
             return ReviewOutcome(
                 accepted=proposed,
                 decision="FALLBACK_PASS",
                 trigger=trig.trigger,
-                reviewer_invoked=True,
+                reviewer_invoked=invoked_this_turn,
                 replaced=False,
                 privacy_scan=last_privacy,
                 reasoning_mask=clean_mask,
                 validation_errors=tuple(last_errors),
+                budget_exhausted_reason=st.last_budget_exhausted_reason,
             )
 
     def _record_accepted_turn(
@@ -1017,10 +1244,11 @@ class SelectiveReviewerEngine:
         final_messages: list[dict[str, Any]] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Export one finalized trial trajectory to SFT JSONL after Appendix D privacy scanning.
+        """Export one finalized trial trajectory to SFT JSONL after full Appendix D privacy scanning.
 
-        Trajectories failing the privacy check are flagged (`dropped_privacy=True`) and NOT
-        written to `sft_log_path`.
+        Strictly separates protected audit data (`audit_log_path`) from student-visible training
+        data (`sft_log_path`): zero reviewer metadata or privileged component IDs enter SFT exports.
+        Trajectories failing the full-projection privacy scan are excluded from `sft_log_path`.
         """
         with self._lock:
             st = self._get_trial(trial_id)
@@ -1033,31 +1261,53 @@ class SelectiveReviewerEngine:
                 if st.accepted_turns:
                     messages.append(st.accepted_turns[-1]["message"])
 
-            # Scan strictly student-visible SFT training payloads (messages + accepted turn messages),
-            # never internal audit metadata such as `trigger`.
+            # Strictly clean student-visible SFT training projection (no reviewer metadata!)
+            sft_projection = {
+                "trial_id": st.trial_id,
+                "messages": messages,
+                "turn_loss_masks": [
+                    {
+                        "turn_index": t["turn_index"],
+                        "train_reasoning": t["train_reasoning"],
+                        "train_action": t["train_action"],
+                    }
+                    for t in st.accepted_turns
+                ],
+            }
+            # Scan the ENTIRE final SFT projection (every dict key & string value, all messages,
+            # tool observations, and accepted turns)
             privacy = scan_privacy_leaks(
                 {
-                    "messages": messages,
+                    "sft_projection": sft_projection,
                     "accepted_messages": [t["message"] for t in st.accepted_turns],
                 },
                 extra_middleware_names=extra_mw,
                 extra_private_tokens=self.config.extra_private_tokens,
             )
-            record = {
-                "trial_id": trial_id,
-                "messages": messages,
-                "accepted_turns": list(st.accepted_turns),
+            st.finalized = True
+
+            if privacy.clean:
+                self._append_jsonl(self.sft_log_path, sft_projection)
+
+            audit_summary = {
+                "event": "trial_finalize",
+                "trial_id": st.trial_id,
                 "reviewer_calls": st.reviewer_calls,
                 "replacements_used": st.replacements_used,
+                "reviewer_tokens_used": st.reviewer_tokens_used,
+                "added_wall_s": round(st.added_wall_s, 6),
                 "masked_reasoning_turns": sum(1 for t in st.accepted_turns if not t["train_reasoning"]),
                 "privacy_clean": privacy.clean,
                 "privacy_leaks": [asdict(lk) for lk in privacy.leaks],
                 "dropped_privacy": not privacy.clean,
+                "exported": privacy.clean,
                 "metadata": dict(metadata or {}),
             }
-            if privacy.clean:
-                self._append_jsonl(self.sft_log_path, record)
-            return record
+            self._record_audit(st, audit_summary)
+            return {
+                **audit_summary,
+                "export_record": sft_projection if privacy.clean else None,
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -1067,25 +1317,43 @@ class SelectiveReviewerEngine:
 
 def _parse_non_stream_response(raw_bytes: bytes) -> tuple[ProposedResponse, dict[str, Any]]:
     data = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(data, dict) or data.get("error") or not data.get("choices"):
+        return (
+            ProposedResponse(
+                content="",
+                finish_reason="",
+                model=str(data.get("model") or "") if isinstance(data, dict) else "",
+                stream_complete=False,
+                has_error=True,
+            ),
+            data if isinstance(data, dict) else {},
+        )
     ch0 = (data.get("choices") or [{}])[0]
     msg = ch0.get("message") or {}
     tcs = tuple(msg.get("tool_calls") or ())
+    raw_fr = ch0.get("finish_reason")
+    finish_reason = str(raw_fr) if raw_fr else ""
     proposed = ProposedResponse(
         content=str(msg.get("content") or ""),
         reasoning_content=str(msg.get("reasoning_content") or ""),
         tool_calls=tcs,
-        finish_reason=str(ch0.get("finish_reason") or ("tool_calls" if tcs else "stop")),
+        finish_reason=finish_reason,
         model=str(data.get("model") or ""),
         usage=dict(data.get("usage") or {}),
+        stream_complete=bool(finish_reason),
+        has_error=False,
     )
     return proposed, data
 
 
 def _parse_sse_stream_lines(raw_lines: list[bytes]) -> ProposedResponse:
+    """Parse SSE stream lines without fabricating `finish_reason="stop"` on truncated streams."""
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     tc_acc: dict[int, dict[str, Any]] = {}
-    finish_reason = "stop"
+    finish_reason = ""
+    saw_done = False
+    saw_error = False
     model = ""
     usage: dict[str, Any] = {}
 
@@ -1094,11 +1362,21 @@ def _parse_sse_stream_lines(raw_lines: list[bytes]) -> ProposedResponse:
         if not s.startswith("data:"):
             continue
         payload = s[5:].strip()
-        if not payload or payload == "[DONE]":
+        if not payload:
+            continue
+        if payload == "[DONE]":
+            saw_done = True
             continue
         try:
             ch = json.loads(payload)
         except Exception:
+            saw_error = True
+            continue
+        if not isinstance(ch, dict):
+            saw_error = True
+            continue
+        if ch.get("error"):
+            saw_error = True
             continue
         if ch.get("model") and not model:
             model = str(ch["model"])
@@ -1131,6 +1409,7 @@ def _parse_sse_stream_lines(raw_lines: list[bytes]) -> ProposedResponse:
                     slot["function"]["arguments"] += str(fn["arguments"])
 
     tool_calls = tuple(v for _, v in sorted(tc_acc.items()) if v["function"]["name"])
+    stream_complete = saw_done and bool(finish_reason) and not saw_error
     return ProposedResponse(
         content="".join(content_parts),
         reasoning_content="".join(reasoning_parts),
@@ -1138,6 +1417,8 @@ def _parse_sse_stream_lines(raw_lines: list[bytes]) -> ProposedResponse:
         finish_reason=finish_reason,
         model=model,
         usage=usage,
+        stream_complete=stream_complete,
+        has_error=saw_error,
     )
 
 
@@ -1223,7 +1504,7 @@ class SelectiveReviewerProxy:
         *,
         api_key: str = "",
         engine: SelectiveReviewerEngine | None = None,
-        default_trial_id: str = "default-trial",
+        default_trial_id: str | None = None,
         bind_host: str = "127.0.0.1",
         bind_port: int = 0,
     ) -> None:
@@ -1246,12 +1527,23 @@ class SelectiveReviewerProxy:
                 raw_req = self.rfile.read(length)
                 req_json = json.loads(raw_req.decode("utf-8"))
                 msgs = req_json.get("messages") or []
-                is_stream = bool(req_json.get("stream", False))
                 trial_id = (
                     self.headers.get("x-trial-id")
                     or self.headers.get("x-session-affinity")
                     or outer.default_trial_id
                 )
+                if outer.engine.config.enabled and (not trial_id or not str(trial_id).strip()):
+                    err_bytes = json.dumps(
+                        {"error": {"message": "Missing required unique x-trial-id header"}}
+                    ).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err_bytes)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(err_bytes)
+                    self.wfile.flush()
+                    return
 
                 path = self.path
                 if path.startswith("/v1/"):
@@ -1290,7 +1582,7 @@ class SelectiveReviewerProxy:
                         if sse_resp:
                             raw_lines = list(up)
                             proposed = _parse_sse_stream_lines(raw_lines)
-                            outcome = outer.engine.review_turn(trial_id, msgs, proposed)
+                            outcome = outer.engine.review_turn(str(trial_id), msgs, proposed)
                             with outer.lock:
                                 outer.outcomes.append(outcome)
                             out_bytes = (
@@ -1308,7 +1600,7 @@ class SelectiveReviewerProxy:
                         else:
                             body_bytes = up.read()
                             proposed, orig_json = _parse_non_stream_response(body_bytes)
-                            outcome = outer.engine.review_turn(trial_id, msgs, proposed)
+                            outcome = outer.engine.review_turn(str(trial_id), msgs, proposed)
                             with outer.lock:
                                 outer.outcomes.append(outcome)
                             if outcome.replaced:
@@ -1323,6 +1615,15 @@ class SelectiveReviewerProxy:
                             self.end_headers()
                             self.wfile.write(out_bytes)
                             self.wfile.flush()
+                except ValueError as exc:
+                    err_bytes = json.dumps({"error": {"message": str(exc)[:400]}}).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err_bytes)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(err_bytes)
+                    self.wfile.flush()
                 except urllib.error.HTTPError as exc:
                     err_bytes = exc.read()
                     self.send_response(exc.code)

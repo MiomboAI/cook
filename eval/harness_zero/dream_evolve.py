@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Iterative failed-only consolidation & dreaming loop (Harness-Zero Appendix A Skill 1).
+"""Iterative failed-only consolidation & dreaming loop (Harness-Zero Skill 1 + Brainmaxxing).
 
-Upgrades Cook's FrontierMemory consolidation with Harness-Zero's 3-round failed-only
-evolution discipline:
-  - Round 1: analyze baseline failed trajectories (excluding infra deaths), consolidate
-    generic shared clauses/recipes into a versioned bank (`manifest.json`, `memory.md`,
-    `components/<id>.md`), and evaluate ONLY on the failed-task set. Solved tasks leave!
-  - Rounds 2..N: inspect ONLY residual failed trajectories, execute the 5-point Attribution
-    Checklist (`loaded?`, `fired?`, `actionable?`, `mechanics?`, `real_failure?`) in order,
-    rewrite abstract principles into verbatim executable recipes instead of adding duplicates,
-    reject task-specific overfitting, and auto-evict any clause with zero positive attribution
-    across 2 consecutive rounds from the active manifest while keeping files on disk for
-    traceability.
+Upgrades Cook's FrontierMemory consolidation with:
+  - Failed-only multi-round search discovery (`Rounds 1..N`) with strict 5-point Attribution
+    Checklist (`loaded?`, `fired?`, `actionable?`, `mechanics?`, `real_failure?`) requiring
+    positive `loaded_bank_sha256` evidence (missing hash fails `loaded?`).
+  - Exposure-aware attribution & anti-bloat pruning: distinguishes `unexposed`, `exposed`,
+    `applied`, and `beneficial`. Never increments `consecutive_zero_benefit_rounds` when a
+    clause had 0 eligible exposure (including when solved tasks leave subsequent rounds OR
+    when a round contains only infrastructure errors).
+  - Fixed regression panel replay (including previously solved tasks) against the exact
+    frozen post-pruning bank before promotion, recording both `evaluated_bank_sha256` and
+    `resulting_bank_sha256` and separating cumulative search solves from frozen-bank results.
+  - Brainmaxxing learning discipline: tracks independent source trajectory IDs per candidate,
+    filters new candidates by independent recurrence (or verified authoritative override),
+    detects contradictions against active clauses, and renders 3 strictly separate artifacts
+    via atomic writes (`student/`, `reviewer/` loadable by `SelectiveReviewerEngine`, and
+    `evidence/ledger.json`).
 
 Completely decoupled from any LLM client via pluggable callables (`analyzer_fn`,
 `consolidator_fn`, `evaluator_fn`) so the entire evolution engine tests deterministically
@@ -28,9 +33,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from eval.harness_bench.behavior_detectors import TrialBehaviorReport
+from eval.harness_zero.bank_renderer import (
+    STUDENT_ELIGIBLE_KINDS,
+    atomic_write_text,
+    reconcile_bank_artifacts,
+    render_bank_artifacts,
+    render_student_memory_md,
+)
 
 # ---------------------------------------------------------------------------
-# Data structures
+# Data structures & clause discipline helpers
 # ---------------------------------------------------------------------------
 
 VALID_KINDS = frozenset({"memory_clause", "skill_rule", "action_recipe", "review_rule"})
@@ -55,6 +67,28 @@ _TASK_SPECIFIC_LEAK_RE = re.compile(
     re.IGNORECASE,
 )
 
+_POS_DIRECTIVE_RE = re.compile(
+    r"\b(?:always|must|require[sd]?|enable[sd]?|keep|prefer|round[_\s-]*half[_\s-]*up|enforce)\b",
+    re.IGNORECASE,
+)
+_NEG_DIRECTIVE_RE = re.compile(
+    r"\b(?:never|do\s+not|don't|avoid|disable[sd]?|skip|forbid(?:den)?|omit|discard|floor|truncat(?:e|ion))\b",
+    re.IGNORECASE,
+)
+_PARAM_VALUE_RE = re.compile(
+    r"\b(timeout|limit|max_retries|threshold|window|budget|port|ttl|retries|rounds)\s*(?:=|:|\bof\b|\bto\b|\s)\s*(\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "into", "when", "then",
+        "before", "after", "your", "only", "all", "any", "not", "use", "using", "run",
+        "always", "never", "must", "avoid", "skip", "enable", "disable", "keep", "do",
+        "does", "should", "will", "can", "are", "was", "were", "have", "has", "been",
+        "require", "required", "forbid", "forbidden", "dont", "prefer", "enforce",
+    }
+)
+
 
 def is_actionable_clause_text(text: str) -> bool:
     """Distinguish concrete executable recipes from abstract vague principles."""
@@ -67,13 +101,107 @@ def is_actionable_clause_text(text: str) -> bool:
         return True
     if is_vague:
         return False
-    # Concrete multi-clause conditional rule without concrete command still needs executable grounding
     return len(clean) >= 60 and any(tok in clean.lower() for tok in ("before ", "after ", "run ", "inspect ", "compare "))
 
 
 def looks_task_specific(text: str) -> bool:
     """Detect obvious single-task overfitting (Harness-Zero Skill 1 Discipline #1)."""
     return bool(_TASK_SPECIFIC_LEAK_RE.search(text))
+
+
+def _content_tokens(text: str) -> set[str]:
+    toks = set(re.findall(r"[a-z][a-z0-9_-]{2,}", text.lower()))
+    return toks - _STOPWORDS
+
+
+def _clause_polarity(text: str) -> str:
+    has_pos = bool(_POS_DIRECTIVE_RE.search(text))
+    has_neg = bool(_NEG_DIRECTIVE_RE.search(text))
+    if has_neg and not has_pos:
+        return "negative"
+    if has_pos and not has_neg:
+        return "positive"
+    if has_neg and has_pos:
+        # Check whether the leading directive is negative (e.g. "Never use X; always ...")
+        m_pos = _POS_DIRECTIVE_RE.search(text)
+        m_neg = _NEG_DIRECTIVE_RE.search(text)
+        if m_neg and m_pos:
+            return "negative" if m_neg.start() < m_pos.start() else "positive"
+    return "neutral"
+
+
+def _extract_param_values(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for m in _PARAM_VALUE_RE.finditer(text):
+        out[m.group(1).lower()] = m.group(2)
+    return out
+
+
+def detect_clause_contradictions(
+    proposal_text: str,
+    proposal_topic: str,
+    active_clauses: list[BankClause],
+    *,
+    ignore_clause_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Detect contradictions between a candidate clause and currently active clauses.
+
+    Flags:
+      1. Opposite polarity directives (`always`/`must`/`enable` vs `never`/`do not`/`disable`/`skip`/`floor`)
+         over overlapping domain terms (`>= 2` shared content tokens or Jaccard >= 0.25).
+      2. Conflicting numeric policy parameters (`timeout 30` vs `timeout 120`, etc.) on the same topic
+         or overlapping subject tokens.
+    """
+    prop_toks = _content_tokens(proposal_text)
+    prop_pol = _clause_polarity(proposal_text)
+    prop_params = _extract_param_values(proposal_text)
+    prop_topic_norm = (proposal_topic or "").strip().lower()
+
+    conflicts: list[dict[str, Any]] = []
+    for cl in active_clauses:
+        if ignore_clause_id and cl.id == ignore_clause_id:
+            continue
+        cl_toks = _content_tokens(cl.text)
+        shared = prop_toks & cl_toks
+        union = prop_toks | cl_toks
+        jacc = (len(shared) / len(union)) if union else 0.0
+        same_topic = bool(prop_topic_norm and prop_topic_norm == (cl.topic or "").strip().lower())
+
+        # Check 1: Opposing directive polarity on shared technical subject
+        cl_pol = _clause_polarity(cl.text)
+        if (
+            prop_pol in ("positive", "negative")
+            and cl_pol in ("positive", "negative")
+            and prop_pol != cl_pol
+            and (len(shared) >= 2 or (same_topic and len(shared) >= 1) or jacc >= 0.25)
+        ):
+            conflicts.append(
+                {
+                    "active_clause_id": cl.id,
+                    "reason": "opposing_directive_polarity",
+                    "proposal_polarity": prop_pol,
+                    "active_polarity": cl_pol,
+                    "shared_terms": sorted(shared)[:8],
+                }
+            )
+            continue
+
+        # Check 2: Conflicting numeric parameter values for the same key
+        cl_params = _extract_param_values(cl.text)
+        for key in sorted(set(prop_params) & set(cl_params)):
+            if prop_params[key] != cl_params[key] and (same_topic or len(shared) >= 1):
+                conflicts.append(
+                    {
+                        "active_clause_id": cl.id,
+                        "reason": "conflicting_parameter_value",
+                        "parameter": key,
+                        "proposal_value": prop_params[key],
+                        "active_value": cl_params[key],
+                    }
+                )
+                break
+
+    return conflicts
 
 
 @dataclass(frozen=True)
@@ -90,9 +218,12 @@ class TrialOutcome:
     loaded_bank_sha256: str | None = None
     skills_index_in_prompt: bool = True
     fired_clauses: tuple[str, ...] = ()
-    credited_clauses: tuple[str, ...] = ()
+    credited_clauses: tuple[str, ...] | None = None
+    exposed_clauses: tuple[str, ...] | None = None
     behavior_report: TrialBehaviorReport | None = None
     failure_summary: str = ""
+    topic: str | None = None
+    trajectory_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,8 +255,23 @@ class ClauseProposal:
     text: str
     rationale: str
     evidence_tasks: tuple[str, ...] = ()
+    source_trajectory_ids: tuple[str, ...] = ()
+    authoritative_override: bool = False
     specificity: str = "generic"  # "generic" | "task_specific"
     rewrite_target_id: str | None = None
+    triggers: tuple[str, ...] = ()
+
+    def independent_trajectory_ids(self) -> tuple[str, ...]:
+        """Return deduplicated independent source trajectory IDs (never double-counting repeats)."""
+        raw = self.source_trajectory_ids if self.source_trajectory_ids else self.evidence_tasks
+        uniq: list[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            clean = str(item).strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                uniq.append(clean)
+        return tuple(uniq)
 
 
 @dataclass
@@ -137,6 +283,7 @@ class BankClause:
     topic: str
     text: str
     manifest_enabled: bool = True
+    status: str = "active"  # "active" | "pruned" | "superseded"
     added_round: int = 1
     updated_round: int = 1
     rewrite_count: int = 0
@@ -144,10 +291,19 @@ class BankClause:
     positive_attribution_rounds: list[int] = field(default_factory=list)
     pruned_round: int | None = None
     evidence_tasks: list[str] = field(default_factory=list)
+    source_trajectory_ids: list[str] = field(default_factory=list)
+    authoritative_override: bool = False
+    contradicted_by: list[str] = field(default_factory=list)
+    supersedes: list[str] = field(default_factory=list)
+    triggers: list[str] = field(default_factory=list)
 
     @property
     def is_actionable(self) -> bool:
         return is_actionable_clause_text(self.text)
+
+    @property
+    def is_student_eligible(self) -> bool:
+        return self.kind in STUDENT_ELIGIBLE_KINDS
 
 
 @dataclass
@@ -156,9 +312,13 @@ class ConsolidationDiff:
 
     added: list[str] = field(default_factory=list)
     rewritten: list[str] = field(default_factory=list)
+    superseded: list[str] = field(default_factory=list)
     deduplicated: list[str] = field(default_factory=list)
     rejected_task_specific: list[str] = field(default_factory=list)
     rejected_no_evidence: list[str] = field(default_factory=list)
+    rejected_insufficient_recurrence: list[str] = field(default_factory=list)
+    rejected_contradiction: list[str] = field(default_factory=list)
+    contradictions_detected: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -177,23 +337,50 @@ class RoundSummary:
     positive_attributed_clauses: list[str]
     pruned_clauses: list[str]
     active_clause_ids: list[str]
-    bank_sha256: str
+    evaluated_bank_sha256: str
+    resulting_bank_sha256: str
+    bank_sha256: str  # alias for resulting_bank_sha256
+    attribution_states: dict[str, str] = field(default_factory=dict)
+    unexposed_clauses: list[str] = field(default_factory=list)
+    exposed_clauses: list[str] = field(default_factory=list)
+    applied_clauses: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RegressionReplaySummary:
+    """Fixed regression panel replay executed against the exact frozen post-pruning bank."""
+
+    frozen_bank_sha256: str
+    panel_tasks: list[str]
+    passed_tasks: list[str]
+    failed_tasks: list[str]
+    infra_error_tasks: list[str]
+    hash_verified_all: bool
+    hash_mismatch_tasks: list[str]
+    regressed_from_baseline: list[str]
+    regressed_from_search: list[str]
+    pass_rate: float | None
+    promotion_eligible: bool
 
 
 @dataclass
 class DreamEvolutionReport:
-    """Final report across all rounds of failed-only consolidation."""
+    """Final report across all rounds of failed-only consolidation + optional frozen regression replay."""
 
     rounds_completed: int
     ended_early: bool
     baseline_total_tasks: int
     baseline_passed_tasks: list[str]
     cumulative_passed_tasks: list[str]
+    cumulative_search_passed_tasks: list[str]
     abandoned_residual_failures: list[str]
     rounds: list[RoundSummary]
     final_active_clauses: list[str]
     final_pruned_clauses: list[str]
+    final_superseded_clauses: list[str]
     final_bank_sha256: str
+    regression_replay: RegressionReplaySummary | None = None
+    promotion_eligible: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -201,11 +388,15 @@ class DreamEvolutionReport:
             "ended_early": self.ended_early,
             "baseline_total_tasks": self.baseline_total_tasks,
             "baseline_passed_tasks": list(self.baseline_passed_tasks),
+            "cumulative_search_passed_tasks": list(self.cumulative_search_passed_tasks),
             "cumulative_passed_tasks": list(self.cumulative_passed_tasks),
             "abandoned_residual_failures": list(self.abandoned_residual_failures),
             "final_active_clauses": list(self.final_active_clauses),
             "final_pruned_clauses": list(self.final_pruned_clauses),
+            "final_superseded_clauses": list(self.final_superseded_clauses),
             "final_bank_sha256": self.final_bank_sha256,
+            "promotion_eligible": self.promotion_eligible,
+            "regression_replay": asdict(self.regression_replay) if self.regression_replay else None,
             "rounds": [
                 {
                     "round_num": r.round_num,
@@ -217,9 +408,15 @@ class DreamEvolutionReport:
                     "mean_reward_on_eval_set": r.mean_reward_on_eval_set,
                     "attribution_checks": [asdict(a) for a in r.attribution_checks],
                     "consolidation": asdict(r.consolidation),
+                    "attribution_states": dict(r.attribution_states),
+                    "unexposed_clauses": list(r.unexposed_clauses),
+                    "exposed_clauses": list(r.exposed_clauses),
+                    "applied_clauses": list(r.applied_clauses),
                     "positive_attributed_clauses": r.positive_attributed_clauses,
                     "pruned_clauses": r.pruned_clauses,
                     "active_clause_ids": r.active_clause_ids,
+                    "evaluated_bank_sha256": r.evaluated_bank_sha256,
+                    "resulting_bank_sha256": r.resulting_bank_sha256,
                     "bank_sha256": r.bank_sha256,
                 }
                 for r in self.rounds
@@ -228,16 +425,17 @@ class DreamEvolutionReport:
 
 
 # ---------------------------------------------------------------------------
-# Evolving shared bank with SHA-256 provenance, manifest & traceability
+# Evolving shared bank with SHA-256 provenance & 3-artifact rendering
 # ---------------------------------------------------------------------------
 
 
 class EvolvingHarnessBank:
-    """Shared domain bank persisted cleanly with manifest reconciliation and pruning traceability."""
+    """Shared domain bank persisted cleanly as 3 strictly separate deterministic artifacts."""
 
     def __init__(self, domain: str = "default", initial_clauses: list[BankClause] | None = None) -> None:
         self.domain = domain
         self._clauses: dict[str, BankClause] = {}
+        self.contradictions_log: list[dict[str, Any]] = []
         for cl in initial_clauses or []:
             self._clauses[cl.id] = cl
 
@@ -250,8 +448,22 @@ class EvolvingHarnessBank:
     def active_clauses(self) -> list[BankClause]:
         return [self._clauses[k] for k in sorted(self._clauses) if self._clauses[k].manifest_enabled]
 
+    def active_student_clauses(self) -> list[BankClause]:
+        return [cl for cl in self.active_clauses() if cl.is_student_eligible]
+
     def pruned_clauses(self) -> list[BankClause]:
-        return [self._clauses[k] for k in sorted(self._clauses) if not self._clauses[k].manifest_enabled]
+        return [
+            self._clauses[k]
+            for k in sorted(self._clauses)
+            if (not self._clauses[k].manifest_enabled) and self._clauses[k].status != "superseded"
+        ]
+
+    def superseded_clauses(self) -> list[BankClause]:
+        return [
+            self._clauses[k]
+            for k in sorted(self._clauses)
+            if self._clauses[k].status == "superseded"
+        ]
 
     def add_or_update(self, clause: BankClause) -> None:
         self._clauses[clause.id] = clause
@@ -270,83 +482,21 @@ class EvolvingHarnessBank:
         return h.hexdigest()
 
     def render_memory_md(self) -> str:
-        """Render active memory/skill clauses grouped by topic (English, no source attribution)."""
-        by_topic: dict[str, list[BankClause]] = {}
-        for cl in self.active_clauses():
-            by_topic.setdefault(cl.topic or "General", []).append(cl)
-        lines = [f"# Shared Domain Bank: {self.domain}", ""]
-        for topic in sorted(by_topic):
-            lines.append(f"## {topic}")
-            for cl in by_topic[topic]:
-                lines.append(f"- **{cl.id}** ({cl.kind}): {cl.text}")
-            lines.append("")
-        return "\n".join(lines).rstrip() + "\n"
+        """Render ONLY active student-eligible clauses (NEVER `review_rule` or pruned clauses)."""
+        return render_student_memory_md(self)
 
     def save_to_dir(self, bank_dir: Path | str) -> dict[str, Any]:
-        """Persist manifest.json, memory.md, and ALL component files (keeping pruned files on disk)."""
-        root = Path(bank_dir)
-        comp_dir = root / "components"
-        comp_dir.mkdir(parents=True, exist_ok=True)
-
-        # Write EVERY clause (active and pruned) so pruned files remain on disk for traceability!
-        for cl in self.all_clauses():
-            status = "enabled" if cl.manifest_enabled else f"pruned_round_{cl.pruned_round}"
-            body = (
-                f"---\n"
-                f"id: {cl.id}\n"
-                f"kind: {cl.kind}\n"
-                f"topic: {cl.topic}\n"
-                f"status: {status}\n"
-                f"added_round: {cl.added_round}\n"
-                f"updated_round: {cl.updated_round}\n"
-                f"positive_attribution_rounds: {cl.positive_attribution_rounds}\n"
-                f"consecutive_zero_benefit_rounds: {cl.consecutive_zero_benefit_rounds}\n"
-                f"---\n\n"
-                f"{cl.text}\n"
-            )
-            (comp_dir / f"{cl.id}.md").write_text(body, encoding="utf-8")
-
-        sha = self.compute_sha256()
-        manifest = {
-            "domain": self.domain,
-            "bank_sha256": sha,
-            "enabled": {
-                kind: [cl.id for cl in self.active_clauses() if cl.kind == kind]
-                for kind in sorted(VALID_KINDS)
-            },
-            "enabled_ids": [cl.id for cl in self.active_clauses()],
-            "pruned_ids": [cl.id for cl in self.pruned_clauses()],
-            "files": {cl.id: f"components/{cl.id}.md" for cl in self.all_clauses()},
-        }
-        (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        (root / "memory.md").write_text(self.render_memory_md(), encoding="utf-8")
-        return manifest
+        """Atomically render 3 strictly separate artifacts: `student/`, `reviewer/`, `evidence/`."""
+        return render_bank_artifacts(
+            self,
+            bank_dir,
+            contradictions_log=self.contradictions_log,
+        )
 
 
 def reconcile_manifest(bank_dir: Path | str) -> tuple[bool, list[str]]:
-    """Verify manifest.json has zero stale references and all referenced component files exist."""
-    root = Path(bank_dir)
-    manifest_path = root / "manifest.json"
-    if not manifest_path.is_file():
-        return False, ["manifest.json missing"]
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    errors: list[str] = []
-    files_map = manifest.get("files") or {}
-    enabled_ids = set(manifest.get("enabled_ids") or [])
-    pruned_ids = set(manifest.get("pruned_ids") or [])
-
-    overlap = enabled_ids & pruned_ids
-    if overlap:
-        errors.append(f"Clauses in both enabled_ids and pruned_ids: {sorted(overlap)}")
-
-    for cid in sorted(enabled_ids | pruned_ids):
-        rel = files_map.get(cid)
-        if not rel:
-            errors.append(f"Stale manifest reference without file entry: {cid}")
-            continue
-        if not (root / rel).is_file():
-            errors.append(f"Component file missing on disk for {cid}: {rel}")
-    return len(errors) == 0, errors
+    """Verify structural integrity & strict separation across all 3 rendered bank artifacts."""
+    return reconcile_bank_artifacts(bank_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -376,13 +526,13 @@ def run_attribution_checklist(
 ) -> AttributionCheck:
     """Execute Harness-Zero Skill 1's 5-point Attribution Checklist in exact order.
 
-    1. `loaded?`       — bank_sha256 matches expected bank & skills index present in prompt.
+    1. `loaded?`       — REQUIRES positive evidence: `loaded_bank_sha256` present and equal to
+                         `expected_sha256`, plus `skills_index_in_prompt=True`. Missing hash FAILS!
     2. `fired?`        — evolved clause/tool/middleware actually fired during the trial.
     3. `actionable?`   — fired clauses are concrete verbatim recipes, not vague principles.
-    4. `mechanics?`    — trajectory free of mechanics failures (repeated cmd loops, error loops).
+    4. `mechanics?`    — trajectory free of mechanics failures (repeated cmd loops, livelocks, error loops).
     5. `real_failure?` — classify infra (does not count) vs turn_wall vs verifier_failure.
     """
-    # Point 5 classification up front so infra deaths are tagged cleanly
     if outcome.infra_error:
         return AttributionCheck(
             task_id=outcome.task_id,
@@ -400,13 +550,13 @@ def run_attribution_checklist(
             recommended_action="ignore_infra",
         )
 
-    # Point 1: Did the harness/bank load?
+    # Point 1: Require positive proof that the expected bank loaded (missing hash MUST fail!)
     loaded = bool(
         outcome.skills_index_in_prompt
-        and (outcome.loaded_bank_sha256 is None or outcome.loaded_bank_sha256 == expected_sha256)
+        and expected_sha256
+        and outcome.loaded_bank_sha256 is not None
+        and outcome.loaded_bank_sha256 == expected_sha256
     )
-    if outcome.loaded_bank_sha256 is not None and outcome.loaded_bank_sha256 != expected_sha256:
-        loaded = False
 
     # Point 2: Did evolved clauses/tools/middleware fire?
     active_ids = {c.id for c in bank.active_clauses()}
@@ -421,12 +571,14 @@ def run_attribution_checklist(
             unactionable.append(cid)
     actionable = fired and len(unactionable) == 0
 
-    # Point 4: Mechanics check (leverage `behavior_detectors` if supplied!)
+    # Point 4: Mechanics check (leverage `behavior_detectors` if supplied)
     mechanics_issue: str | None = None
     if outcome.behavior_report is not None:
         dets = outcome.behavior_report.detectors
         if dets["repeated_cmd_loop_ge3"].triggered:
             mechanics_issue = "repeated_cmd_loop_ge3"
+        elif "repeated_successful_reads_livelock" in dets and dets["repeated_successful_reads_livelock"].triggered:
+            mechanics_issue = "repeated_successful_reads_livelock"
         elif dets["non_zero_exit_recovery"].applicable and not dets["non_zero_exit_recovery"].triggered:
             mechanics_issue = "unrecovered_non_zero_exit"
     elif "malformed" in outcome.failure_summary.lower() or "loop" in outcome.failure_summary.lower():
@@ -444,7 +596,6 @@ def run_attribution_checklist(
         else None
     )
 
-    # Route recommended remediation in strict checklist order (1 -> 2 -> 3 -> 4 -> 5)
     if not loaded:
         rec_action = "fix_loader_manifest"
     elif not fired:
@@ -474,7 +625,7 @@ def run_attribution_checklist(
 
 
 # ---------------------------------------------------------------------------
-# Consolidation & 2-round anti-bloat pruning
+# Consolidation (Harness-Zero Skill 1 + Brainmaxxing recurrence & contradiction audit)
 # ---------------------------------------------------------------------------
 
 
@@ -491,13 +642,19 @@ def default_consolidator(
     proposals: list[ClauseProposal],
     attributions: list[AttributionCheck],
     bank: EvolvingHarnessBank,
+    *,
+    min_independent_trajectories: int = 2,
 ) -> ConsolidationDiff:
-    """Deterministic consolidator enforcing Harness-Zero Skill 1 Evolution Discipline.
+    """Deterministic consolidator combining Skill 1 Evolution Discipline + Brainmaxxing checks.
 
     - Discipline #1: Reject task-specific proposals.
     - Discipline #2: Generalize/rewrite existing clauses in place before adding new ones.
     - Discipline #4: Deduplicate near-duplicate proposals (`Jaccard >= 0.75`).
-    - Discipline #5: Require trajectory evidence (`evidence_tasks` non-empty).
+    - Discipline #5: Require trajectory evidence (`evidence_tasks` or `source_trajectory_ids`).
+    - Brainmaxxing recurrence: new candidates must recur across `>= min_independent_trajectories`
+      distinct source trajectories OR carry `authoritative_override=True`.
+    - Brainmaxxing meditation: detect contradictions against active clauses; reject unverified
+      contradictions, or supersede contradicted active clauses on verified `authoritative_override`.
     """
     diff = ConsolidationDiff()
     unactionable_targets = {
@@ -509,8 +666,10 @@ def default_consolidator(
         if prop.specificity != "generic" or looks_task_specific(prop.text):
             diff.rejected_task_specific.append(prop.id)
             continue
+
+        indep_trajs = prop.independent_trajectory_ids()
         # Discipline #5: traces are evidence
-        if not prop.evidence_tasks:
+        if not indep_trajs:
             diff.rejected_no_evidence.append(prop.id)
             continue
 
@@ -519,25 +678,76 @@ def default_consolidator(
         if target_id is None and prop.id in {c.id for c in bank.all_clauses()}:
             target_id = prop.id
 
-        # Rewrite existing clause in place (e.g., vague -> verbatim recipe)
+        # Check contradictions against OTHER active clauses
+        conflicts = detect_clause_contradictions(
+            prop.text,
+            prop.topic,
+            bank.active_clauses(),
+            ignore_clause_id=target_id,
+        )
+        if conflicts:
+            for c_info in conflicts:
+                event = {
+                    "round_num": round_num,
+                    "proposal_id": prop.id,
+                    "authoritative_override": prop.authoritative_override,
+                    **c_info,
+                }
+                diff.contradictions_detected.append(event)
+                bank.contradictions_log.append(event)
+
+            if not prop.authoritative_override:
+                diff.rejected_contradiction.append(prop.id)
+                continue
+
+        # Rewrite existing clause in place (e.g. vague -> verbatim recipe)
         if target_id is not None:
             existing = bank.get(target_id)
             if existing is not None:
+                # Supersede any contradicted active clauses if authoritative_override
+                superseded_ids: list[str] = []
+                if conflicts and prop.authoritative_override:
+                    for c_info in conflicts:
+                        old_cl = bank.get(c_info["active_clause_id"])
+                        if old_cl is not None and old_cl.manifest_enabled:
+                            old_cl.manifest_enabled = False
+                            old_cl.status = "superseded"
+                            old_cl.pruned_round = round_num
+                            if existing.id not in old_cl.contradicted_by:
+                                old_cl.contradicted_by.append(existing.id)
+                            superseded_ids.append(old_cl.id)
+                            if old_cl.id not in diff.superseded:
+                                diff.superseded.append(old_cl.id)
+
                 existing.text = prop.text.strip()
                 existing.topic = prop.topic or existing.topic
                 existing.kind = kind
                 existing.updated_round = round_num
                 existing.rewrite_count += 1
                 existing.manifest_enabled = True
+                existing.status = "active"
                 existing.pruned_round = None
-                # Reset zero-benefit streak when a vague clause is actively rewritten into a verbatim recipe
+                existing.authoritative_override = existing.authoritative_override or prop.authoritative_override
+                if prop.triggers:
+                    existing.triggers = list(prop.triggers)
+                for sid in superseded_ids:
+                    if sid not in existing.supersedes:
+                        existing.supersedes.append(sid)
                 if target_id in unactionable_targets or is_actionable_clause_text(prop.text):
                     existing.consecutive_zero_benefit_rounds = 0
                 for tid in prop.evidence_tasks:
                     if tid not in existing.evidence_tasks:
                         existing.evidence_tasks.append(tid)
+                for tr_id in indep_trajs:
+                    if tr_id not in existing.source_trajectory_ids:
+                        existing.source_trajectory_ids.append(tr_id)
                 diff.rewritten.append(existing.id)
                 continue
+
+        # Brainmaxxing independent recurrence filter for NEW candidates
+        if (len(indep_trajs) < min_independent_trajectories) and (not prop.authoritative_override):
+            diff.rejected_insufficient_recurrence.append(prop.id)
+            continue
 
         # Discipline #4: near-duplicate suppression against existing active clauses
         dup_of: BankClause | None = None
@@ -546,8 +756,26 @@ def default_consolidator(
                 dup_of = active
                 break
         if dup_of is not None:
+            for tr_id in indep_trajs:
+                if tr_id not in dup_of.source_trajectory_ids:
+                    dup_of.source_trajectory_ids.append(tr_id)
             diff.deduplicated.append(prop.id)
             continue
+
+        # If verified authoritative override contradicted active clauses, supersede them cleanly
+        superseded_ids = []
+        if conflicts and prop.authoritative_override:
+            for c_info in conflicts:
+                old_cl = bank.get(c_info["active_clause_id"])
+                if old_cl is not None and old_cl.manifest_enabled:
+                    old_cl.manifest_enabled = False
+                    old_cl.status = "superseded"
+                    old_cl.pruned_round = round_num
+                    if prop.id not in old_cl.contradicted_by:
+                        old_cl.contradicted_by.append(prop.id)
+                    superseded_ids.append(old_cl.id)
+                    if old_cl.id not in diff.superseded:
+                        diff.superseded.append(old_cl.id)
 
         new_clause = BankClause(
             id=prop.id,
@@ -555,14 +783,53 @@ def default_consolidator(
             topic=prop.topic or "General",
             text=prop.text.strip(),
             manifest_enabled=True,
+            status="active",
             added_round=round_num,
             updated_round=round_num,
             evidence_tasks=list(prop.evidence_tasks),
+            source_trajectory_ids=list(indep_trajs),
+            authoritative_override=prop.authoritative_override,
+            supersedes=superseded_ids,
+            triggers=list(prop.triggers),
         )
         bank.add_or_update(new_clause)
         diff.added.append(new_clause.id)
 
     return diff
+
+
+# ---------------------------------------------------------------------------
+# Exposure-aware attribution & anti-bloat pruning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PruningOutcome:
+    """Detailed exposure-aware attribution & pruning result for one round."""
+
+    attribution_states: dict[str, str]  # clause_id -> beneficial | applied | exposed | unexposed
+    beneficial_clauses: list[str]
+    applied_clauses: list[str]
+    exposed_clauses: list[str]
+    unexposed_clauses: list[str]
+    pruned_clauses: list[str]
+
+
+def _clause_exposed_in_outcome(cl: BankClause, out: TrialOutcome) -> bool:
+    """Determine whether `cl` had an eligible evaluation opportunity on non-infra trial `out`."""
+    if cl.id in out.fired_clauses:
+        return True
+    if out.credited_clauses is not None and cl.id in out.credited_clauses:
+        return True
+    if out.exposed_clauses is not None:
+        return cl.id in out.exposed_clauses
+    # When explicit `exposed_clauses` is omitted, a clause was exposed if the task that
+    # originally motivated it (`evidence_tasks`) was evaluated or shares its explicit topic.
+    if out.task_id in cl.evidence_tasks:
+        return True
+    if out.topic and cl.topic and out.topic.strip().lower() == cl.topic.strip().lower():
+        return True
+    return False
 
 
 def apply_anti_bloat_pruning(
@@ -571,36 +838,150 @@ def apply_anti_bloat_pruning(
     round_num: int,
     eval_outcomes: list[TrialOutcome],
     prune_after_zero_rounds: int = 2,
-) -> tuple[list[str], list[str]]:
-    """Update positive attribution counters and evict clauses with >=2 zero-benefit rounds.
+) -> PruningOutcome:
+    """Exposure-aware attribution update and anti-bloat eviction.
 
-    Evicted clauses are removed from the active manifest (`manifest_enabled=False`,
-    `pruned_round=round_num`) while kept on disk for traceability (Skill 1 Discipline #4).
+    Distinguishes 4 states per active clause:
+      - `beneficial`: causally credited on at least one non-infra outcome -> resets zero-benefit counter.
+      - `applied`: fired on >=1 non-infra outcome without positive causal credit -> increments zero-benefit counter.
+      - `exposed`: eligible exposure on >=1 non-infra outcome without firing/benefit -> increments zero-benefit counter.
+      - `unexposed`: 0 eligible non-infra exposures (including solved tasks leaving or infra-only rounds!)
+                     -> NEVER increments `consecutive_zero_benefit_rounds` and NEVER pruned!
+
+    Evicted clauses are disabled (`manifest_enabled=False`, `status="pruned"`) while retained
+    in `evidence/archive/<id>.md` for full traceability.
     """
-    positive_ids: set[str] = set()
-    for out in eval_outcomes:
-        if out.infra_error:
-            continue
-        # Explicit positive attribution credit
-        positive_ids.update(out.credited_clauses)
-        # Newly passing trials also credit clauses that fired on them
-        if out.passed:
-            positive_ids.update(out.fired_clauses)
+    valid_outcomes = [out for out in eval_outcomes if not out.infra_error]
 
-    pruned_now: list[str] = []
+    beneficial_ids: set[str] = set()
+    applied_ids: set[str] = set()
+    exposed_ids: set[str] = set()
+
+    for out in valid_outcomes:
+        applied_ids.update(out.fired_clauses)
+        if out.credited_clauses is not None:
+            # Explicit causal credit list: NEVER over-credit incidental co-firing clauses!
+            beneficial_ids.update(out.credited_clauses)
+        elif out.passed:
+            # Fallback only when caller did not supply explicit `credited_clauses`
+            beneficial_ids.update(out.fired_clauses)
+
     for cl in bank.active_clauses():
-        if cl.id in positive_ids:
+        if any(_clause_exposed_in_outcome(cl, out) for out in valid_outcomes):
+            exposed_ids.add(cl.id)
+
+    attribution_states: dict[str, str] = {}
+    beneficial_list: list[str] = []
+    applied_only_list: list[str] = []
+    exposed_only_list: list[str] = []
+    unexposed_list: list[str] = []
+    pruned_now: list[str] = []
+
+    for cl in bank.active_clauses():
+        if cl.id in beneficial_ids:
+            attribution_states[cl.id] = "beneficial"
+            beneficial_list.append(cl.id)
             cl.consecutive_zero_benefit_rounds = 0
             if round_num not in cl.positive_attribution_rounds:
                 cl.positive_attribution_rounds.append(round_num)
-        else:
+        elif cl.id in applied_ids:
+            attribution_states[cl.id] = "applied"
+            applied_only_list.append(cl.id)
             cl.consecutive_zero_benefit_rounds += 1
             if cl.consecutive_zero_benefit_rounds >= prune_after_zero_rounds:
                 cl.manifest_enabled = False
+                cl.status = "pruned"
                 cl.pruned_round = round_num
                 pruned_now.append(cl.id)
+        elif cl.id in exposed_ids:
+            attribution_states[cl.id] = "exposed"
+            exposed_only_list.append(cl.id)
+            cl.consecutive_zero_benefit_rounds += 1
+            if cl.consecutive_zero_benefit_rounds >= prune_after_zero_rounds:
+                cl.manifest_enabled = False
+                cl.status = "pruned"
+                cl.pruned_round = round_num
+                pruned_now.append(cl.id)
+        else:
+            # Zero eligible exposure (e.g. solved tasks left or infra-only round):
+            # DO NOT increment consecutive_zero_benefit_rounds!
+            attribution_states[cl.id] = "unexposed"
+            unexposed_list.append(cl.id)
 
-    return sorted(positive_ids & {c.id for c in bank.all_clauses()}), sorted(pruned_now)
+    return PruningOutcome(
+        attribution_states=attribution_states,
+        beneficial_clauses=sorted(beneficial_list),
+        applied_clauses=sorted(applied_only_list),
+        exposed_clauses=sorted(exposed_only_list),
+        unexposed_clauses=sorted(unexposed_list),
+        pruned_clauses=sorted(pruned_now),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fixed regression panel replay before promotion
+# ---------------------------------------------------------------------------
+
+
+def run_frozen_regression_replay(
+    *,
+    bank: EvolvingHarnessBank,
+    panel_tasks: list[str],
+    evaluator_fn: EvaluatorFn,
+    baseline_passed_tasks: set[str],
+    search_solved_tasks: set[str],
+) -> RegressionReplaySummary:
+    """Replay a fixed panel (including previously solved tasks) against the exact frozen bank."""
+    frozen_sha = bank.compute_sha256()
+    panel_sorted = sorted(dict.fromkeys(panel_tasks))
+    outcomes = evaluator_fn(0, bank, list(panel_sorted))
+
+    passed_tasks: list[str] = []
+    failed_tasks: list[str] = []
+    infra_tasks: list[str] = []
+    hash_mismatch_tasks: list[str] = []
+
+    for out in outcomes:
+        if out.infra_error:
+            infra_tasks.append(out.task_id)
+            continue
+        if out.loaded_bank_sha256 != frozen_sha:
+            hash_mismatch_tasks.append(out.task_id)
+        if out.passed:
+            passed_tasks.append(out.task_id)
+        else:
+            failed_tasks.append(out.task_id)
+
+    passed_set = set(passed_tasks)
+    failed_set = set(failed_tasks)
+    evaluated_valid = len(passed_tasks) + len(failed_tasks)
+    pass_rate = round(len(passed_tasks) / evaluated_valid, 4) if evaluated_valid > 0 else None
+
+    regressed_from_baseline = sorted(t for t in baseline_passed_tasks if t in failed_set)
+    regressed_from_search = sorted(t for t in search_solved_tasks if t in failed_set)
+    hash_verified_all = (len(hash_mismatch_tasks) == 0) and (evaluated_valid > 0)
+
+    promotion_eligible = (
+        evaluated_valid > 0
+        and len(infra_tasks) == 0
+        and hash_verified_all
+        and len(regressed_from_baseline) == 0
+        and len(regressed_from_search) == 0
+    )
+
+    return RegressionReplaySummary(
+        frozen_bank_sha256=frozen_sha,
+        panel_tasks=panel_sorted,
+        passed_tasks=sorted(passed_set),
+        failed_tasks=sorted(failed_set),
+        infra_error_tasks=sorted(infra_tasks),
+        hash_verified_all=hash_verified_all,
+        hash_mismatch_tasks=sorted(hash_mismatch_tasks),
+        regressed_from_baseline=regressed_from_baseline,
+        regressed_from_search=regressed_from_search,
+        pass_rate=pass_rate,
+        promotion_eligible=promotion_eligible,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -632,20 +1013,41 @@ def run_dream_evolution(
     bank_dir: Path | str | None = None,
     max_rounds: int = 3,
     prune_after_zero_rounds: int = 2,
+    min_independent_trajectories: int = 2,
+    regression_panel_tasks: list[str] | None = None,
+    regression_evaluator_fn: EvaluatorFn | None = None,
+    run_final_regression_replay: bool = False,
 ) -> DreamEvolutionReport:
-    """Run Harness-Zero's iterative failed-only consolidation loop (default 3 rounds)."""
+    """Run iterative failed-only consolidation with exposure-aware pruning & optional frozen replay."""
     if max_rounds < 1:
         raise ValueError("max_rounds must be >= 1")
     if prune_after_zero_rounds < 1:
         raise ValueError("prune_after_zero_rounds must be >= 1")
+    if min_independent_trajectories < 1:
+        raise ValueError("min_independent_trajectories must be >= 1")
 
-    consolidate = consolidator_fn or default_consolidator
+    def _default_cons(
+        r: int,
+        props: list[ClauseProposal],
+        atts: list[AttributionCheck],
+        b: EvolvingHarnessBank,
+    ) -> ConsolidationDiff:
+        return default_consolidator(
+            r,
+            props,
+            atts,
+            b,
+            min_independent_trajectories=min_independent_trajectories,
+        )
+
+    consolidate = consolidator_fn or _default_cons
     shared_bank = bank or EvolvingHarnessBank(domain=domain)
 
     baseline_passed = sorted(o.task_id for o in baseline_outcomes if o.passed and not o.infra_error)
     cumulative_passed: set[str] = set(baseline_passed)
+    search_solved: set[str] = set()
     current_outcomes: list[TrialOutcome] = list(baseline_outcomes)
-    prev_bank_sha = shared_bank.compute_sha256()
+    prev_eval_bank_sha = shared_bank.compute_sha256()
 
     round_summaries: list[RoundSummary] = []
     ended_early = False
@@ -667,7 +1069,7 @@ def run_dream_evolution(
                     out,
                     shared_bank,
                     round_num=round_num,
-                    expected_sha256=prev_bank_sha,
+                    expected_sha256=prev_eval_bank_sha,
                 )
                 for out in failed_outcomes
             ]
@@ -684,30 +1086,31 @@ def run_dream_evolution(
             if not ok_rec:
                 raise RuntimeError(f"Manifest reconciliation failed in round {round_num}: {rec_errs}")
 
-        round_sha = shared_bank.compute_sha256()
+        evaluated_bank_sha = shared_bank.compute_sha256()
 
-        # Phase 3: Evaluate ONLY on this round's failed task IDs (solved tasks never re-run!)
+        # Phase 3: Evaluate ONLY on this round's failed task IDs (solved tasks leave search loop)
         eval_outcomes = evaluator_fn(round_num, shared_bank, list(failed_ids))
 
-        # Phase 4: Positive attribution & 2-round anti-bloat pruning
-        pos_ids, pruned_ids = apply_anti_bloat_pruning(
+        # Phase 4: Exposure-aware attribution & anti-bloat pruning
+        pruning = apply_anti_bloat_pruning(
             shared_bank,
             round_num=round_num,
             eval_outcomes=eval_outcomes,
             prune_after_zero_rounds=prune_after_zero_rounds,
         )
 
-        # Persist updated manifest after pruning (keeping pruned files on disk!)
+        # Persist updated 3-artifact bank after pruning (pruned files archived under evidence/archive!)
         if bank_dir is not None:
             shared_bank.save_to_dir(bank_dir)
             ok_rec, rec_errs = reconcile_manifest(bank_dir)
             if not ok_rec:
                 raise RuntimeError(f"Post-prune manifest reconciliation failed: {rec_errs}")
 
-        final_round_sha = shared_bank.compute_sha256()
+        resulting_bank_sha = shared_bank.compute_sha256()
 
         passed_now = sorted(o.task_id for o in eval_outcomes if o.passed and not o.infra_error)
         cumulative_passed.update(passed_now)
+        search_solved.update(passed_now)
         remaining_failed = sorted(o.task_id for o in eval_outcomes if (not o.passed) and (not o.infra_error))
         valid_rewards = [o.reward for o in eval_outcomes if not o.infra_error]
         mean_rew = round(sum(valid_rewards) / len(valid_rewards), 4) if valid_rewards else None
@@ -723,19 +1126,51 @@ def run_dream_evolution(
                 mean_reward_on_eval_set=mean_rew,
                 attribution_checks=attributions,
                 consolidation=cons_diff,
-                positive_attributed_clauses=pos_ids,
-                pruned_clauses=pruned_ids,
+                positive_attributed_clauses=pruning.beneficial_clauses,
+                pruned_clauses=pruning.pruned_clauses,
                 active_clause_ids=[c.id for c in shared_bank.active_clauses()],
-                bank_sha256=final_round_sha,
+                evaluated_bank_sha256=evaluated_bank_sha,
+                resulting_bank_sha256=resulting_bank_sha,
+                bank_sha256=resulting_bank_sha,
+                attribution_states=pruning.attribution_states,
+                unexposed_clauses=pruning.unexposed_clauses,
+                exposed_clauses=pruning.exposed_clauses,
+                applied_clauses=pruning.applied_clauses,
             )
         )
 
-        prev_bank_sha = round_sha
-        current_outcomes = eval_outcomes
+        # If an entire round was infra-only, preserve prior non-infra failed outcomes and their bank SHA
+        if eval_outcomes and all(o.infra_error for o in eval_outcomes):
+            current_outcomes = failed_outcomes
+        else:
+            prev_eval_bank_sha = evaluated_bank_sha
+            current_outcomes = eval_outcomes
 
-        if not remaining_failed:
+        if not remaining_failed and not all(o.infra_error for o in eval_outcomes):
             ended_early = round_num < max_rounds
             break
+
+    # Optional/required Fixed Regression Panel Replay on the exact frozen post-pruning bank
+    regression_summary: RegressionReplaySummary | None = None
+    should_replay = (
+        run_final_regression_replay
+        or regression_panel_tasks is not None
+        or regression_evaluator_fn is not None
+    )
+    if should_replay:
+        panel = (
+            list(regression_panel_tasks)
+            if regression_panel_tasks is not None
+            else sorted(o.task_id for o in baseline_outcomes if not o.infra_error)
+        )
+        reg_eval = regression_evaluator_fn or evaluator_fn
+        regression_summary = run_frozen_regression_replay(
+            bank=shared_bank,
+            panel_tasks=panel,
+            evaluator_fn=reg_eval,
+            baseline_passed_tasks=set(baseline_passed),
+            search_solved_tasks=search_solved,
+        )
 
     abandoned = sorted(
         o.task_id
@@ -748,15 +1183,19 @@ def run_dream_evolution(
         baseline_total_tasks=len(baseline_outcomes),
         baseline_passed_tasks=baseline_passed,
         cumulative_passed_tasks=sorted(cumulative_passed),
+        cumulative_search_passed_tasks=sorted(cumulative_passed),
         abandoned_residual_failures=abandoned,
         rounds=round_summaries,
         final_active_clauses=[c.id for c in shared_bank.active_clauses()],
         final_pruned_clauses=[c.id for c in shared_bank.pruned_clauses()],
+        final_superseded_clauses=[c.id for c in shared_bank.superseded_clauses()],
         final_bank_sha256=shared_bank.compute_sha256(),
+        regression_replay=regression_summary,
+        promotion_eligible=bool(regression_summary and regression_summary.promotion_eligible),
     )
     if bank_dir is not None:
-        (Path(bank_dir) / "evolution_report.json").write_text(
+        atomic_write_text(
+            Path(bank_dir) / "evidence" / "evolution_report.json",
             json.dumps(report.to_dict(), indent=2) + "\n",
-            encoding="utf-8",
         )
     return report

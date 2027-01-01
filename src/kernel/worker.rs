@@ -2,8 +2,9 @@
 
 use super::prompt::{resolve_turn_workdir, PromptCache, SessionSurgerySupport};
 use super::reply::{
-    failure_notice_signature, is_failover_eligible, is_provider_error_reply, is_reset_command,
-    is_silence_reply, is_transient_rate_limit, is_unresumable_session_error, strip_think_blocks,
+    failure_notice_signature, is_explicit_silence_sentinel, is_failover_eligible,
+    is_provider_error_reply, is_reset_command, is_silence_reply, is_transient_rate_limit,
+    is_unresumable_session_error, strip_think_blocks,
 };
 use super::usage::merge_thread_usage;
 use crate::engine::{
@@ -3521,7 +3522,7 @@ fn is_silent_for_event(event: &Event, visible_trimmed: &str) -> bool {
     if event.kind == EventKind::Signal || event.ambient {
         is_silence_reply(visible_trimmed)
     } else {
-        visible_trimmed.is_empty()
+        is_explicit_silence_sentinel(visible_trimmed)
     }
 }
 

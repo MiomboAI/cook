@@ -165,23 +165,38 @@ fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
     None
 }
 
-/// Return true if visible reply text represents intentional silence (`SILENCE` / `SILENT` /
-/// `NO_UPDATE` / `NO_REPLY` / `HEARTBEAT_OK` / empty), tolerating common LLM wrappers.
-pub(super) fn is_silence_reply(visible_trimmed: &str) -> bool {
-    if visible_trimmed.is_empty() {
-        return true;
-    }
-    let cleaned = visible_trimmed.trim_matches(|c: char| {
+fn trim_sentinel_wrappers(visible_trimmed: &str) -> &str {
+    visible_trimmed.trim_matches(|c: char| {
         matches!(
             c,
             '`' | '*' | '_' | '"' | '\'' | '.' | '!' | '[' | ']' | '(' | ')' | ' ' | '\n' | '\r'
         )
-    });
+    })
+}
+
+/// Return true if visible reply text is an explicit no-post control sentinel (`SILENCE`,
+/// `NO_REPLY`, or empty), honoring the kernel prompt contract ("reply `SILENCE` to post
+/// nothing") on every turn—including non-ambient participated threads and direct messages—while
+/// still allowing literal direct answers such as `NO_UPDATE` or `[]`.
+pub(super) fn is_explicit_silence_sentinel(visible_trimmed: &str) -> bool {
+    if visible_trimmed.is_empty() {
+        return true;
+    }
+    let cleaned = trim_sentinel_wrappers(visible_trimmed);
     !cleaned.is_empty()
-        && (cleaned.eq_ignore_ascii_case("SILENCE")
-            || cleaned.eq_ignore_ascii_case("SILENT")
+        && (cleaned.eq_ignore_ascii_case("SILENCE") || cleaned.eq_ignore_ascii_case("NO_REPLY"))
+}
+
+/// Return true if visible reply text represents intentional silence (`SILENCE` / `SILENT` /
+/// `NO_UPDATE` / `NO_REPLY` / `HEARTBEAT_OK` / empty), tolerating common LLM wrappers.
+pub(super) fn is_silence_reply(visible_trimmed: &str) -> bool {
+    if is_explicit_silence_sentinel(visible_trimmed) {
+        return true;
+    }
+    let cleaned = trim_sentinel_wrappers(visible_trimmed);
+    !cleaned.is_empty()
+        && (cleaned.eq_ignore_ascii_case("SILENT")
             || cleaned.eq_ignore_ascii_case("NO_UPDATE")
-            || cleaned.eq_ignore_ascii_case("NO_REPLY")
             || cleaned.eq_ignore_ascii_case("HEARTBEAT_OK"))
 }
 
@@ -275,6 +290,38 @@ mod tests {
         assert!(!is_silence_reply("Done."));
         assert!(!is_silence_reply("[]"));
         assert!(!is_silence_reply("()"));
+
+        for explicit in [
+            "",
+            "   ",
+            "SILENCE",
+            "`SILENCE`",
+            "**SILENCE**",
+            "[SILENCE]",
+            "silence.",
+            "NO_REPLY",
+            "<think>addressed to Shay</think>\nSILENCE",
+        ] {
+            let visible = strip_think_blocks(explicit);
+            assert!(
+                is_explicit_silence_sentinel(visible.trim()),
+                "expected explicit silence sentinel for {explicit:?}"
+            );
+        }
+        for literal in [
+            "NO_UPDATE",
+            "HEARTBEAT_OK",
+            "SILENT",
+            "[]",
+            "()",
+            "SILENCE is golden",
+            "Done.",
+        ] {
+            assert!(
+                !is_explicit_silence_sentinel(literal),
+                "unexpected explicit silence sentinel for {literal:?}"
+            );
+        }
         assert!(is_provider_error_reply(
             "I have reached the usage limit on the service that powers me — until the limit resets."
         ));

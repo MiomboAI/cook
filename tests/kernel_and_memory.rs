@@ -5717,3 +5717,91 @@ fn r10_upgrade_migration_startup_ledger_recovery_and_unexpired_capacity() {
         let _ = fs::remove_dir_all(layout.root());
     }
 }
+
+#[test]
+fn non_ambient_thread_silence_sentinel_suppressed_while_literal_no_update_passes() {
+    let layout = temp_layout("non-ambient-silence-sentinel");
+    let engine: Arc<dyn Engine> = Arc::new(MockEngine::from_fn(|req: &TurnRequest<'_>| {
+        let response = if req.prompt.contains("CASE_BARE_SILENCE") {
+            "SILENCE"
+        } else if req.prompt.contains("CASE_WRAPPED_SILENCE") {
+            "<think>addressed to Shay, stay quiet</think>\n`SILENCE`"
+        } else if req.prompt.contains("CASE_NO_REPLY") {
+            "NO_REPLY"
+        } else if req.prompt.contains("CASE_LITERAL_NO_UPDATE") {
+            "NO_UPDATE"
+        } else if req.prompt.contains("CASE_LITERAL_EMPTY_JSON") {
+            "[]"
+        } else {
+            "SILENCE is golden"
+        };
+        Ok(TurnResult {
+            response: response.to_string(),
+            session_id: Some("sess-silence-reg".into()),
+            served_model: Some("test-model".into()),
+            usage: None,
+            ..TurnResult::default()
+        })
+    }));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let k = {
+        let layout = layout.clone();
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || run_kernel(layout, engine, stop))
+    };
+    wait_ready(&layout);
+
+    let inbox = InboxSpool::new(layout.inbox_dir());
+    let ts = now_ms();
+    let thread_addr = Address::try_new("sim:channel:C0AUTH:1798400122.822659").expect("addr");
+    for (i, payload) in [
+        "CASE_BARE_SILENCE",
+        "CASE_WRAPPED_SILENCE",
+        "CASE_NO_REPLY",
+        "CASE_LITERAL_NO_UPDATE",
+        "CASE_LITERAL_EMPTY_JSON",
+        "CASE_PROSE_SILENCE",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        inbox
+            .push(&Event {
+                id: format!("ev-sil-{i}"),
+                addr: thread_addr.clone(),
+                kind: EventKind::Message,
+                sender: "Big Dog".into(),
+                sender_id: None,
+                trust: Some(TrustTier::Owner),
+                text: payload.into(),
+                ts_ms: ts + i as u64,
+                from_bot: false,
+                ambient: false,
+                addressed_to_other: false,
+            })
+            .expect("push inbound message");
+    }
+
+    let replies = wait_outbox(&layout, "sim", 3, Duration::from_secs(10));
+    let settle = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < settle && inbox.count() > 0 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(150));
+    stop.store(true, Ordering::Relaxed);
+    let _ = k.join();
+
+    let delivered: Vec<String> = replies.into_iter().map(|m| m.text).collect();
+    assert_eq!(
+        delivered,
+        vec![
+            "NO_UPDATE".to_string(),
+            "[]".to_string(),
+            "SILENCE is golden".to_string(),
+        ],
+        "bare SILENCE/NO_REPLY must be suppressed even on non-ambient turns while literal NO_UPDATE/[]/prose deliver"
+    );
+
+    let _ = fs::remove_dir_all(layout.root());
+}

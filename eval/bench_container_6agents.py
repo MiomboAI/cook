@@ -439,12 +439,16 @@ def run_once(cmd, env, stdin_data, target_steps: int, cwd: str, timeout_s: int =
 
     expected_calls = target_steps + 1
     verified_steps = len(state.verified_tokens)
+    out_text = out.decode("utf-8", errors="replace")
+    expected_final = "PONG" if target_steps == 0 else f"DONE_{target_steps}"
+    final_observed = expected_final in out_text
     ok = (
         (not timed_out)
         and (proc.returncode == 0)
         and (state.tool_calls >= expected_calls or (target_steps == 0 and state.calls >= 1))
         and (verified_steps == target_steps)
         and state.final_sent
+        and final_observed
     )
     return {
         "ok": ok,
@@ -505,7 +509,7 @@ def main():
             prss = [r["proc_rss_mib"] for r in ok_runs]
             trss = [r["tree_rss_mib"] for r in ok_runs]
             out[mode] = {
-                "ok": True,
+                "ok": len(ok_runs) == trials,
                 "n": len(ok_runs),
                 "n_attempted": len(runs),
                 "verified_steps_all": all(r["verified_steps"] == steps for r in ok_runs),

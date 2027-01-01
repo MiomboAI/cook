@@ -10,7 +10,7 @@ For everyday interactive use, `cook` connects to Slack, the local web board, or 
 
 ## Using other evaluation frameworks (standalone headless `cook turn`)
 
-Cook's direct engine (`cook turn`) ships as a single **3.16 MiB** static `x86_64` musl binary with embedded `webpki-roots` TLS certificates—it runs identically on Ubuntu, Debian, Alpine, and minimal `scratch`/distroless containers.
+Cook's direct engine (`cook turn`) ships as a single **3.15 MiB** (`3,306,600` bytes logical; `v0.6.3`) static `x86_64` musl binary with embedded `webpki-roots` TLS certificates—it runs with zero Python, Node, or `glibc` dependencies on Ubuntu, Debian, Alpine, and minimal containers (note that `bash` tool execution itself still requires a shell and whatever task utilities the benchmark needs inside the container).
 
 | Path / Env Var | Purpose |
 | :--- | :--- |
@@ -37,12 +37,11 @@ export COOK_API_KEY="proxy-key"
 export COOK_MODEL="deepseek-flash"
 export COOK_MAX_TOOL_STEPS=100
 
-./target/x86_64-unknown-linux-musl/release/cook turn openai \
-  --workdir "$trial/work" \
-  --prompt "Create hello.txt containing hello in the working directory." \
-  > "$trial/result.md"
+printf '%s\n' 'Create hello.txt containing hello in the working directory.' | \
+  ./target/x86_64-unknown-linux-musl/release/cook turn openai \
+  > "$trial/result.json"
 
-cat "$trial/result.md"
+cat "$trial/result.json"
 ```
 
 ### Configure and collect each trial
@@ -59,7 +58,7 @@ cat "$trial/result.md"
 
 ## Using Harbor
 
-Cook includes a symmetric Harbor adapter at [`eval/harness_bench/harbor_adapter.py`](../eval/harness_bench/harbor_adapter.py) (`harness_bench.harbor_adapter:CookHarborAgent`). It uploads the static musl `cook` binary into `/tmp/.cook/bin/cook` inside the task container, runs `cook turn` with the container's working directory and prompt, reports token usage to Harbor's `AgentContext`, and downloads `cook_session.json` and logs into the trial directory.
+Cook includes a Harbor adapter at [`eval/harness_bench/harbor_adapter.py`](../eval/harness_bench/harbor_adapter.py) (`harness_bench.harbor_adapter:CookHarborAgent`). It copies the static musl `cook` binary into an isolated trial root inside the container, invokes `cook turn` over stdin (`task.md` → `result.json`), reports token usage to Harbor's `AgentContext`, and downloads the `sessions/` directory and stderr logs into the trial directory.
 
 Harbor is not a dependency of Cook. Install it in an isolated host venv (Python 3.12+):
 
@@ -83,14 +82,13 @@ Key adapter flags (`--ak`):
 | `protocol` | `openai` | `openai`, `openai-responses`, or `anthropic` |
 | `max_turns` | `250` | Maps to `COOK_MAX_TOOL_STEPS` |
 | `max_output_tokens` | uncapped (`None`) | Left uncapped by default (artificial 32K caps truncated reasoning CoT on DeepSeek V4.1 & GPT-6 Luna in A/B tests) |
-| `reasoning_effort` | unset | Passed through for OpenAI Responses / reasoning models (`low`, `medium`, `high`) |
 | `cook_bin` | musl release binary | Override path to static `cook` binary |
 
 ---
 
 ## Built-in `$0` Verification, Integrity & Diagnostic Suites
 
-Cook ships four local, zero-API-cost verification suites so every evaluation claim, grader rule, runtime measurement, and context-compaction property can be verified directly from this repository:
+Cook ships four local, zero-API-cost verification suites covering internal grader hygiene, accounting invariants, deterministic livelock mechanics, and container runtime overhead (external public benchmarks such as TB2/TB4/ALE/TB-Science/Memory require their respective Harbor/memory datasets and API keys):
 
 ### 1. Eval Grader Self-Check (`61` Tasks · `$0`)
 
@@ -127,7 +125,7 @@ python3 eval/bench_container_6agents.py --trials 10 --out /tmp/bench_6agents_ver
 
 ### 5. Manifested Head-to-Head Runs (`eval/harness_bench/run.py`)
 
-When running live head-to-head evaluations with `--out`, Cook writes a secret-free `schema_version: 2.0` experiment manifest (expected task grid, expected rounds, full arm-order permutation counterbalancing, `cook` SHA-256, git revision, and upstream routes). Passing two run files to `--compare` enforces the planned grid denominator so dropped or crashed trials cannot silently inflate pass rates:
+When running live head-to-head evaluations with `--out`, Cook persists a secret-free `schema_version: 2.0` experiment manifest **before** launching tasks (expected task grid, expected rounds, arm-order rotation, `cook` SHA-256, git revision, and upstream routes), then updates it on completion. Passing two run files to `--compare` enforces the planned grid denominator so dropped or crashed trials cannot silently inflate pass rates (note: `--models deepseek-direct` maps to `deepseek-reasoner` in `eval/harness_bench/run.py`; pass `--freehand-src` if FreeHand is installed outside `/root/projects/freehand/src`):
 
 ```sh
 python3 -m eval.harness_bench.run --arms cook,freehand,openclaw --models deepseek-direct --rounds 3 --out /tmp/run.json

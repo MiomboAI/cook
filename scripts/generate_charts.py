@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Generate clean, high-readability, Miombo-branded Cook benchmark plates (3200x1800, 16:9).
+"""Generate clean, high-readability, proportion-honest Miombo-branded Cook benchmark plates (3200x1800, 16:9).
 
-Follows FreeHand's ultra-clean 3-panel bar-chart density while honoring Miombo's
-Brand Bible (Daylight Rag Paper #FAF8F4, Nocturnal Canopy #0E1C1D, Cook Green
-#007549 / #2FD192 highlight, quiet mineral peer bars, readable Hanken Grotesk
-+ Newsreader typography, explicit axis baselines, zero fine-print clutter).
+Reads directly from docs/data/cook_headline_metrics.json so charts cannot drift
+from committed ledgers. Uses honest 0% baselines on all accuracy bar charts and
+a labeled log10 scale on runtime overhead (zero manual bar-height overrides).
 
 Outputs both Light and Dark PNGs (3200x1800) to:
   - /root/projects/agent/charts/cook-{work,memory,runtime}-{light,dark}.png
@@ -12,7 +11,10 @@ Outputs both Light and Dark PNGs (3200x1800) to:
 """
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
 import glob
+import json
+import math
 import os
 import shutil
 import subprocess
@@ -39,8 +41,10 @@ def _find_chrome() -> str:
 
 
 CHROME = _find_chrome()
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HEADLINE_JSON = REPO_ROOT / "docs" / "data" / "cook_headline_metrics.json"
 OUT_DIRS = [
-    Path("/root/projects/agent/charts"),
+    REPO_ROOT / "charts",
     Path("/root/projects/miombo/website/charts"),
 ]
 
@@ -77,178 +81,193 @@ THEMES = {
     },
 }
 
-PLATES = [
-    {
-        "slug": "cook-work",
-        "top_right": "<strong>Six persistent agents</strong> across 11–12 fixed models &amp; official vendor CLIs.",
-        "panels": [
+
+def build_plates(hm: dict) -> list[dict]:
+    u = hm["work"]["uniform_198_11models"]
+    t12 = hm["work"]["tb2_12models_1152runs"]
+    cli = hm["work"]["first_party_clis_7models"]
+
+    beam = hm["memory"]["beam_10m_deepseek_flash"]
+    mab = hm["memory"]["mab_core_361_deepseek_flash"]
+    fm = hm["memory"]["frontiermemory_v1_2_clean_3gen"]
+
+    rt_rows = {r["id"]: r for r in hm["runtime"]["rows"]}
+
+    def sorted_bars(mapping: dict[str, float], labels: dict[str, str]) -> list[dict]:
+        items = sorted(mapping.items(), key=lambda kv: (-kv[1], kv[0] != "cook"))
+        return [
             {
-                "title": "Best overall",
-                "sub": "3-suite macro, % solved (11 models)",
-                "y_min": 50.0,
-                "y_max": 98.0,
-                "axis_label": "50%",
-                "bars": [
-                    {"name": "Cook", "val": 90.2, "disp": "90.2%", "cook": True},
-                    {"name": "FreeHand", "val": 84.2, "disp": "84.2%"},
-                    {"name": "Hermes", "val": 83.8, "disp": "83.8%"},
-                    {"name": "OpenCode", "val": 83.7, "disp": "83.7%"},
-                    {"name": "OpenClaw", "val": 80.7, "disp": "80.7%"},
-                    {"name": "Pi", "val": 77.0, "disp": "77.0%"},
-                ],
-            },
-            {
-                "title": "Terminal-Bench 2.0",
-                "sub": "12-model average, % solved (1,152 runs)",
-                "y_min": 50.0,
-                "y_max": 98.0,
-                "axis_label": "50%",
-                "bars": [
-                    {"name": "Cook", "val": 88.5, "disp": "88.5%", "cook": True},
-                    {"name": "Hermes", "val": 79.7, "disp": "79.7%"},
-                    {"name": "OpenClaw", "val": 78.6, "disp": "78.6%"},
-                    {"name": "Pi", "val": 78.1, "disp": "78.1%"},
-                    {"name": "OpenCode", "val": 77.1, "disp": "77.1%"},
-                    {"name": "FreeHand", "val": 68.8, "disp": "68.8%"},
-                ],
-            },
-            {
-                "title": "vs Official CLIs",
-                "sub": "7 paired models &amp; full 89-task TB2",
-                "y_min": 50.0,
-                "y_max": 98.0,
-                "axis_label": "50%",
-                "bars": [
-                    {"name": "Cook", "sub": "7 models", "val": 86.6, "disp": "86.6%", "cook": True},
-                    {"name": "1st-Party", "sub": "Vendor CLIs", "val": 77.7, "disp": "77.7%"},
-                    {"name": "Cook", "sub": "Full TB2-89", "val": 82.0, "disp": "82.0%", "cook": True},
-                    {"name": "FreeHand", "sub": "Full TB2-89", "val": 68.5, "disp": "68.5%"},
-                ],
-            },
-        ],
-        "footer": [
-            ("Terminal-Bench 2.0", "12 models × 6 agents · Cook #1 at 88.5% (+8.8 pp)"),
-            ("CRUST-18 & Compile-15", "11 models × 6 agents · 198/198 cells verified"),
-            ("Official 1st-Party CLIs", "Claude Code, Codex, Kimi & Antigravity · 3W–4T–0L"),
-            ("FreeHand Suites · 4/4 #1 (DS Flash)", "AB1.5 96.7% · ALE 61.6% · TB4 40.7% · TB-Sci 17.6%"),
-        ],
-    },
-    {
-        "slug": "cook-memory",
-        "top_right": "<strong>Blinded memory &amp; dreaming</strong> on DeepSeek Flash · Cook v0.6.2 · $0 ingest tokens.",
-        "panels": [
-            {
-                "title": "BEAM 10M score",
-                "sub": "10M-token archive, rubric % (higher wins)",
-                "y_min": 35.0,
-                "y_max": 78.0,
-                "axis_label": "35%",
-                "bars": [
-                    {"name": "Cook", "val": 70.0, "disp": "70.0%", "cook": True},
-                    {"name": "Pi", "val": 67.1, "disp": "67.1%"},
-                    {"name": "Hermes", "val": 64.8, "disp": "64.8%"},
-                    {"name": "OpenClaw", "val": 60.5, "disp": "60.5%"},
-                    {"name": "OpenCode", "val": 59.1, "disp": "59.1%"},
-                    {"name": "FreeHand", "val": 52.2, "disp": "52.2%"},
-                ],
-            },
-            {
-                "title": "MemoryAgentBench",
-                "sub": "361 Qs, blinded 6-agent accuracy % (higher wins)",
-                "y_min": 80.0,
-                "y_max": 96.0,
-                "axis_label": "80%",
-                "bars": [
-                    {"name": "Cook", "val": 93.4, "disp": "93.4%", "cook": True},
-                    {"name": "Hermes", "val": 90.3, "disp": "90.3%"},
-                    {"name": "OpenClaw", "val": 88.9, "disp": "88.9%"},
-                    {"name": "Pi", "val": 88.1, "disp": "88.1%"},
-                    {"name": "FreeHand", "val": 87.0, "disp": "87.0%"},
-                    {"name": "OpenCode", "val": 85.6, "disp": "85.6%"},
-                ],
-            },
-            {
-                "title": "Dreaming 5.2×",
-                "sub": "FrontierMemory v1.2, strict pass % (3-gen avg)",
-                "y_min": 0.0,
-                "y_max": 80.0,
-                "axis_label": "0%",
-                "bars": [
-                    {"name": "Cook Dream", "sub": "DeepSeek Flash", "val": 68.9, "disp": "68.9%", "cook": True},
-                    {"name": "No Memory", "sub": "DeepSeek Flash", "val": 13.3, "disp": "13.3%"},
-                    {"name": "Cook Dream", "sub": "Kimi K3.1", "val": 24.4, "disp": "24.4%", "cook": True},
-                    {"name": "No Memory", "sub": "Kimi K3.1", "val": 6.7, "disp": "6.7%"},
-                ],
-            },
-        ],
-        "footer": [
-            ("BEAM 10M Tokens", "Cook #1 at 70.0% (+17.8 pp vs FreeHand) &amp; fastest (19.6s)"),
-            ("MemoryAgentBench 361", "6/6 blinded · Cook #1 at 93.4% (+6.4 pp) &amp; fastest (4.3s)"),
-            ("LongMemEval Sub100", "6/6 blinded · Cook #1 at 96.0% · 4-suite mean 85.7% (#1)"),
-            ("FrontierMemory v1.2", "800 trajectories → markdown dream · 5.2× control (68.9%)"),
-        ],
-    },
-    {
-        "slug": "cook-runtime",
-        "top_right": "<strong>Direct CLI container overhead</strong> · 10 nonce-verified trials · Lower is better.",
-        "panels": [
-            {
-                "title": "Lowest memory",
-                "sub": "Peak process-tree RAM, MiB (lower wins)",
-                "y_min": 0.0,
-                "y_max": 1760.0,
-                "axis_label": "0",
-                "min_bar_pct": 1.3,
-                "bars": [
-                    {"name": "Cook", "val": 3.83, "disp": "3.8", "cook": True, "pct_override": 1.3},
-                    {"name": "FreeHand", "val": 36.7, "disp": "36.7", "pct_override": 2.9},
-                    {"name": "Pi", "val": 131.0, "disp": "131"},
-                    {"name": "Hermes", "val": 316.0, "disp": "316"},
-                    {"name": "OpenCode", "val": 657.0, "disp": "657"},
-                    {"name": "OpenClaw", "val": 1526.0, "disp": "1,526"},
-                ],
-            },
-            {
-                "title": "Fastest 5-step loop",
-                "sub": "5 verified shell steps, seconds (lower wins)",
-                "y_min": 0.0,
-                "y_max": 19.0,
-                "axis_label": "0s",
-                "min_bar_pct": 1.3,
-                "bars": [
-                    {"name": "Cook", "val": 0.06, "disp": "0.06s", "cook": True, "pct_override": 1.3},
-                    {"name": "FreeHand", "val": 0.346, "disp": "0.35s", "pct_override": 2.8},
-                    {"name": "Pi", "val": 0.705, "disp": "0.71s", "pct_override": 4.4},
-                    {"name": "OpenCode", "val": 4.36, "disp": "4.36s"},
-                    {"name": "Hermes", "val": 8.17, "disp": "8.17s"},
-                    {"name": "OpenClaw", "val": 16.52, "disp": "16.5s"},
-                ],
-            },
-            {
-                "title": "Fastest cold start",
-                "sub": "1-turn ping latency, seconds (lower wins)",
-                "y_min": 0.0,
-                "y_max": 18.6,
-                "axis_label": "0s",
-                "min_bar_pct": 1.3,
-                "bars": [
-                    {"name": "Cook", "val": 0.024, "disp": "0.02s", "cook": True, "pct_override": 1.3},
-                    {"name": "FreeHand", "val": 0.196, "disp": "0.20s", "pct_override": 2.7},
-                    {"name": "Pi", "val": 0.516, "disp": "0.52s", "pct_override": 4.1},
-                    {"name": "OpenCode", "val": 3.20, "disp": "3.20s"},
-                    {"name": "Hermes", "val": 7.03, "disp": "7.03s"},
-                    {"name": "OpenClaw", "val": 16.19, "disp": "16.2s"},
-                ],
-            },
-        ],
-        "footer": [
-            ("3.16 MiB Rust Binary", "Static musl · zero Node/Python runtime in core"),
-            ("3.83 MiB Tree RAM", "9.6× lighter than FreeHand · 398× vs OpenClaw"),
-            ("60 ms 5-Step Loop", "5.8× faster than FreeHand · 275× vs OpenClaw"),
-            ("Ubuntu 22.04 Container", "0 ms local SSE mock · 10/10 nonce-verified trials"),
-        ],
-    },
-]
+                "name": labels[k],
+                "val": float(v),
+                "disp": f"{Decimal(str(v)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%",
+                "cook": k == "cook",
+            }
+            for k, v in items
+        ]
+
+    agent_names = {
+        "cook": "Cook",
+        "freehand": "FreeHand",
+        "hermes": "Hermes",
+        "opencode": "OpenCode",
+        "openclaw": "OpenClaw",
+        "pi": "Pi",
+    }
+
+    beam_map = {k: float(v["score_pct"]) for k, v in beam.items()}
+
+    # Runtime sorted ascending (lower is better)
+    rt_order_ram = sorted(rt_rows.values(), key=lambda r: r["tree_rss_mib"])
+    rt_order_loop = sorted(rt_rows.values(), key=lambda r: r["loop5_ms"])
+    rt_order_ping = sorted(rt_rows.values(), key=lambda r: r["ping_ms"])
+
+    return [
+        {
+            "slug": "cook-work",
+            "top_right": "<strong>Six persistent agents</strong> · historical 11–12 model panels &amp; TB2-16 vs vendor CLIs (0% baseline).",
+            "panels": [
+                {
+                    "title": "3-suite macro",
+                    "sub": "11 fixed models, % solved (historical matrix)",
+                    "y_min": 0.0,
+                    "y_max": 100.0,
+                    "axis_label": "0%",
+                    "bars": sorted_bars(u, agent_names),
+                },
+                {
+                    "title": "Terminal-Bench 2.0",
+                    "sub": "12-model average, % solved (1,152 runs)",
+                    "y_min": 0.0,
+                    "y_max": 100.0,
+                    "axis_label": "0%",
+                    "bars": sorted_bars(t12, agent_names),
+                },
+                {
+                    "title": "TB2 vs Official CLIs",
+                    "sub": "7 paired models (TB2-16) &amp; full TB2-89",
+                    "y_min": 0.0,
+                    "y_max": 100.0,
+                    "axis_label": "0%",
+                    "bars": [
+                        {"name": "Cook", "sub": "7 models", "val": float(cli["cook"]), "disp": f"{cli['cook']:.1f}%", "cook": True},
+                        {"name": "1st-Party", "sub": "Vendor CLIs", "val": float(cli["vendor_clis"]), "disp": f"{cli['vendor_clis']:.1f}%"},
+                        {"name": "Cook", "sub": "Full TB2-89", "val": 82.0, "disp": "82.0%", "cook": True},
+                        {"name": "FreeHand", "sub": "0.1.3 TB2-89", "val": 68.5, "disp": "68.5%"},
+                    ],
+                },
+            ],
+            "footer": [
+                ("Terminal-Bench 2.0 (12m)", "Cook 88.5% (+8.9 pp vs Hermes, p=.012)"),
+                ("Historical 198-Cell Matrix", "4,052 distinct runs · CRUST rebuild underway"),
+                ("TB2-16 vs Vendor CLIs", "Claude Code, Codex, Kimi, Antigravity · p=.016"),
+                ("4 DS Flash Suites (p≥.59)", "AB 96.7% tie · TB4 40.7% · TB-Sci 17.6% · ALE 61.6%"),
+            ],
+        },
+        {
+            "slug": "cook-memory",
+            "top_right": "<strong>Blinded memory &amp; dreaming</strong> on DeepSeek Flash · Cook v0.6.2 · 0% baseline.",
+            "panels": [
+                {
+                    "title": "BEAM 10M score",
+                    "sub": "10M-token archive, rubric % (higher wins)",
+                    "y_min": 0.0,
+                    "y_max": 100.0,
+                    "axis_label": "0%",
+                    "bars": sorted_bars(beam_map, agent_names),
+                },
+                {
+                    "title": "MemoryAgentBench",
+                    "sub": "361 Qs, deterministic accuracy % (higher wins)",
+                    "y_min": 0.0,
+                    "y_max": 100.0,
+                    "axis_label": "0%",
+                    "bars": sorted_bars(mab, agent_names),
+                },
+                {
+                    "title": "Dreaming 5.2×",
+                    "sub": "FrontierMemory v1.2, 15 tasks × 3 gens",
+                    "y_min": 0.0,
+                    "y_max": 100.0,
+                    "axis_label": "0%",
+                    "bars": [
+                        {"name": "Cook Dream", "sub": "Flash clean-v2", "val": float(fm["deepseek_flash_dream_3gen_mean_pct"]), "disp": f"{fm['deepseek_flash_dream_3gen_mean_pct']:.1f}%", "cook": True},
+                        {"name": "No Memory", "sub": "Flash control", "val": float(fm["deepseek_flash_nomem_pct"]), "disp": f"{fm['deepseek_flash_nomem_pct']:.1f}%"},
+                        {"name": "Cook Dream", "sub": "Kimi clean-v1", "val": float(fm["kimi_k3_1_pro_dream_3gen_mean_pct"]), "disp": f"{fm['kimi_k3_1_pro_dream_3gen_mean_pct']:.1f}%", "cook": True},
+                        {"name": "No Memory", "sub": "Kimi control", "val": float(fm["kimi_k3_1_pro_nomem_pct"]), "disp": f"{fm['kimi_k3_1_pro_nomem_pct']:.1f}%"},
+                    ],
+                },
+            ],
+            "footer": [
+                ("BEAM 10M (5 Corpora)", "Cook 70.0% (+17.8 pp vs FH, p=.063) · 19.6 s"),
+                ("MemoryAgentBench 361", "Cook 93.4% (+6.4 pp vs FH, p=.005) · 4.3 s"),
+                ("LongMemEval-S 500", "FH 94.0% vs Cook 92.8% (p=.345, −26% cost)"),
+                ("FrontierMemory v1.2", "Flash 68.9% vs 13.3% (p≤.008) · ~$2.48 dream"),
+            ],
+        },
+        {
+            "slug": "cook-runtime",
+            "top_right": "<strong>Direct CLI container overhead</strong> · 10 verified trials · Log₁₀ scale (lower is better).",
+            "panels": [
+                {
+                    "title": "Lowest memory",
+                    "sub": "Peak tree RAM, MiB (log₁₀ scale, lower wins)",
+                    "scale": "log10",
+                    "log_min": 1.0,
+                    "log_max": 3000.0,
+                    "axis_label": "1M",
+                    "bars": [
+                        {
+                            "name": r["name"],
+                            "val": float(r["tree_rss_mib"]),
+                            "disp": f"{r['tree_rss_mib']:.1f}" if r["tree_rss_mib"] < 100 else f"{int(round(r['tree_rss_mib'])):,}",
+                            "cook": r["id"] == "cook",
+                        }
+                        for r in rt_order_ram
+                    ],
+                },
+                {
+                    "title": "Fastest 5-step loop",
+                    "sub": "5 verified shell steps, sec (log₁₀, lower wins)",
+                    "scale": "log10",
+                    "log_min": 0.01,
+                    "log_max": 30.0,
+                    "axis_label": "10ms",
+                    "bars": [
+                        {
+                            "name": r["name"],
+                            "val": float(r["loop5_ms"]) / 1000.0,
+                            "disp": f"{r['loop5_ms']/1000.0:.2f}s" if r["loop5_ms"] < 10000 else f"{r['loop5_ms']/1000.0:.1f}s",
+                            "cook": r["id"] == "cook",
+                        }
+                        for r in rt_order_loop
+                    ],
+                },
+                {
+                    "title": "Fastest cold start",
+                    "sub": "1-turn ping latency, sec (log₁₀, lower wins)",
+                    "scale": "log10",
+                    "log_min": 0.01,
+                    "log_max": 30.0,
+                    "axis_label": "10ms",
+                    "bars": [
+                        {
+                            "name": r["name"],
+                            "val": float(r["ping_ms"]) / 1000.0,
+                            "disp": f"{r['ping_ms']/1000.0:.2f}s" if r["ping_ms"] < 10000 else f"{r['ping_ms']/1000.0:.1f}s",
+                            "cook": r["id"] == "cook",
+                        }
+                        for r in rt_order_ping
+                    ],
+                },
+            ],
+            "footer": [
+                ("3.15 MiB Binary (v0.6.3)", "Static musl Rust · zero Node/Python in core"),
+                ("3.83 MiB Tree RAM", "9.6× lighter than FreeHand · 398× vs OpenClaw"),
+                ("60 ms 5-Step Loop", "5.8× faster than FreeHand · 275× vs OpenClaw"),
+                ("Ubuntu 22.04 Container", "0 ms local SSE mock · 10/10 trials (v0.6.1)"),
+            ],
+        },
+    ]
 
 
 def cook_emblem_svg(gold_a: str, gold_b: str) -> str:
@@ -278,20 +297,27 @@ def cook_emblem_svg(gold_a: str, gold_b: str) -> str:
 </svg>"""
 
 
+def bar_height_pct(pan: dict, val: float) -> float:
+    if pan.get("scale") == "log10":
+        lo = math.log10(pan["log_min"])
+        hi = math.log10(pan["log_max"])
+        v = math.log10(max(val, pan["log_min"]))
+        pct = ((v - lo) / (hi - lo)) * 92.0
+        return max(3.0, min(92.0, pct))
+    y_min = pan["y_min"]
+    y_max = pan["y_max"]
+    pct = ((val - y_min) / (y_max - y_min)) * 92.0
+    return max(2.0, min(92.0, pct))
+
+
 def render_html(plate: dict, theme_name: str) -> str:
     th = THEMES[theme_name]
     panels_html = []
     for pan in plate["panels"]:
-        y_min = pan["y_min"]
-        y_max = pan["y_max"]
-        min_bar_pct = pan.get("min_bar_pct", 6.0)
         bars_html = []
         n_bars = len(pan["bars"])
         for b in pan["bars"]:
-            pct = b.get("pct_override")
-            if pct is None:
-                pct = ((b["val"] - y_min) / (y_max - y_min)) * 100.0
-                pct = max(min_bar_pct, min(92.0, pct))
+            pct = bar_height_pct(pan, b["val"])
             cls = "bar-col is-cook" if b.get("cook") else "bar-col"
             sub_lbl = f'<span class="bar-sub">{b["sub"]}</span>' if b.get("sub") else ""
             bars_html.append(f"""
@@ -370,7 +396,7 @@ def render_html(plate: dict, theme_name: str) -> str:
     line-height: 1;
   }}
   .top-summary {{
-    font-size: 33px;
+    font-size: 31px;
     font-weight: 400;
     color: {th["muted"]};
     letter-spacing: -0.01em;
@@ -395,7 +421,7 @@ def render_html(plate: dict, theme_name: str) -> str:
   }}
   .panel-title {{
     font-family: "Hanken Grotesk", sans-serif;
-    font-size: 74px;
+    font-size: 70px;
     font-weight: 700;
     letter-spacing: -0.032em;
     line-height: 1.04;
@@ -403,7 +429,7 @@ def render_html(plate: dict, theme_name: str) -> str:
   }}
   .panel-sub {{
     margin-top: 18px;
-    font-size: 30px;
+    font-size: 29px;
     font-weight: 400;
     color: {th["muted"]};
     line-height: 1.3;
@@ -421,13 +447,13 @@ def render_html(plate: dict, theme_name: str) -> str:
   .chart-stage.cols-3 {{ grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; padding-inline: 36px; }}
   .axis-floor {{
     position: absolute;
-    left: -68px;
+    left: -74px;
     bottom: 84px;
     font-family: "IBM Plex Mono", monospace;
-    font-size: 24px;
+    font-size: 23px;
     color: {th["baseline_ink"]};
     text-align: right;
-    width: 56px;
+    width: 62px;
   }}
   .bar-col {{
     display: flex;
@@ -501,14 +527,14 @@ def render_html(plate: dict, theme_name: str) -> str:
     gap: 54px;
   }}
   .foot-title {{
-    font-size: 31px;
+    font-size: 30px;
     font-weight: 700;
     color: {th["ink"]};
     letter-spacing: -0.015em;
   }}
   .foot-sub {{
     margin-top: 8px;
-    font-size: 24px;
+    font-size: 23px;
     font-weight: 400;
     color: {th["muted"]};
     line-height: 1.35;
@@ -536,11 +562,13 @@ def render_html(plate: dict, theme_name: str) -> str:
 
 
 def main() -> None:
+    hm = json.loads(HEADLINE_JSON.read_text(encoding="utf-8"))
+    plates = build_plates(hm)
     for d in OUT_DIRS:
         d.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cook-charts-") as td:
         tdir = Path(td)
-        for plate in PLATES:
+        for plate in plates:
             for theme in ("light", "dark"):
                 html_path = tdir / f'{plate["slug"]}-{theme}.html'
                 png_path = tdir / f'{plate["slug"]}-{theme}.png'

@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "generated_at_utc": "2026-12-28T01:56:15Z",
-  "description": "Complete 198/198 verified cells (11 fixed models x 6 harnesses x 3 suites = 3,234 isolated Docker container trials), plus 12-model TB2-16 (1,152 runs), 7-model 1st-party CLI showdown (112 pairs), 6-model Apex-12 (432 runs), and full 89-task TB2 on GPT-6.3 Astra.",
+  "description": "Historical 198-cell fixed-model comparison matrix (11 models x 6 harnesses x TB2-16, CRUST-18, Compile-15), 12-model TB2-16 (1,152 runs), 7-model 1st-party CLI TB2-16 showdown (112 paired comparisons), 6-model Apex-12 v3 (432 runs), and full TB2-89 (178 runs). Total distinct container assignments = 4,052. See provenance_caveats for CRUST-18 verifier/timeout heterogeneity and mixed Cook/FreeHand builds.",
   "complete_3suite_models": [
     "gpt-6-luna",
     "kimi-k3p2-flash",
@@ -91,17 +91,17 @@
         "pct": 78.98
       },
       "crust_18": {
-        "passed": 170,
+        "passed": 169,
         "total": 198,
-        "pct": 85.86
+        "pct": 85.35
       },
       "compile_15": {
         "passed": 143,
         "total": 165,
         "pct": 86.67
       },
-      "macro_3suite_pct": 83.84,
-      "total_passed": 452,
+      "macro_3suite_pct": 83.67,
+      "total_passed": 451,
       "total_tasks": 539
     },
     "openclaw": {
@@ -294,9 +294,9 @@
           "errors": "0 err"
         },
         "hermes": {
-          "passed": "15/18",
-          "score": 83.3,
-          "errors": "2 err"
+          "passed": "14/18",
+          "score": 77.8,
+          "errors": "3 err"
         },
         "openclaw": {
           "passed": "16/18",
@@ -744,7 +744,7 @@
         "freehand": {
           "passed": "12/16",
           "score": 75.0,
-          "errors": "1 TO, 2 SSL"
+          "errors": "2 SSL"
         },
         "pi": {
           "passed": "14/16",
@@ -754,17 +754,17 @@
         "hermes": {
           "passed": "14/16",
           "score": 87.5,
-          "errors": "3 TO"
+          "errors": "1 TO"
         },
         "openclaw": {
           "passed": "13/16",
           "score": 81.3,
-          "errors": "1 TO"
+          "errors": "0 err"
         },
         "opencode": {
           "passed": "11/16",
           "score": 68.8,
-          "errors": "4 TO, EPIPE"
+          "errors": "2 TO, EPIPE"
         }
       },
       "crust_18": {
@@ -776,17 +776,17 @@
         "freehand": {
           "passed": "15/18",
           "score": 83.3,
-          "errors": "0 err"
+          "errors": "1 TO"
         },
         "pi": {
           "passed": "15/18",
           "score": 83.3,
-          "errors": "1 TO"
+          "errors": "0 err"
         },
         "hermes": {
           "passed": "15/18",
           "score": 83.3,
-          "errors": "3 TO"
+          "errors": "2 TO"
         },
         "openclaw": {
           "passed": "14/18",
@@ -796,7 +796,7 @@
         "opencode": {
           "passed": "14/18",
           "score": 77.8,
-          "errors": "4 TO, EPIPE"
+          "errors": "2 TO"
         }
       },
       "compile_15": {
@@ -1389,23 +1389,43 @@
         "passed": 58,
         "total": 70,
         "pct": 82.9,
-        "total_input_tokens": 6690000,
-        "uncached_input_tokens": 982000,
-        "output_tokens": 218000,
+        "total_input_tokens": 6689608,
+        "uncached_input_tokens": 982329,
+        "output_tokens": 217667,
         "api_calls": 544
       },
       "freehand_0_1_3": {
         "passed": 60,
         "total": 70,
         "pct": 85.7,
-        "total_input_tokens": 10790000,
-        "uncached_input_tokens": 1300000,
-        "output_tokens": 279000,
+        "total_input_tokens": 10794072,
+        "uncached_input_tokens": 1297436,
+        "output_tokens": 278944,
         "api_calls": 825
       },
       "exact_mcnemar_p": 0.625,
       "cook_input_delta_pct": -38.0,
       "cook_uncached_delta_pct": -24.3
     }
+  },
+  "provenance_caveats": {
+    "distinct_assignments_total": 4052,
+    "crust_verifier_heterogeneity": "CRUST-18 cells span two task configurations: historical frozen offline grading (360s timeout, 162 assignments, including GPT-6.3 Astra Cook/FreeHand/Pi) vs stock Harbor grading (1,800s timeout, 1,025 assignments, including GPT-6.3 Astra Hermes/OpenClaw/OpenCode). Rebuild on a single frozen CRUST verifier is scheduled.",
+    "missing_reward_itt": "51/3,234 cube assignments had no recorded reward and are scored 0 under intention-to-treat; 2 linked Harbor result files are missing.",
+    "version_mixing": "Cook spans v0.5.2 (180), v0.6.0 (107), v0.6.1 (201) + 51 historical assignments; all 539 FreeHand cube cells are FreeHand 0.1.3.",
+    "tb2_11model_task_clustered": {
+      "all_16_clusters_p": 0.0156,
+      "excl_2_ca_clusters_p": 0.0625,
+      "cook_vs_fh_all": "156/176 vs 121/176",
+      "cook_vs_fh_excl_ca": "135/154 vs 121/154"
+    },
+    "tb2_12model_task_clustered": {
+      "all_16_clusters_p": 0.0156,
+      "excl_2_ca_clusters_p": 0.0625,
+      "cook_vs_fh_all": "170/192 vs 132/192",
+      "cook_vs_fh_excl_ca": "147/168 vs 132/168",
+      "cook_vs_hermes_p": 0.0117
+    },
+    "apex12_source_sensitivity": "Substituting archived cook_v061_final runs on deepseek-v4p1 and gpt-6-luna shifts Apex-12 from 52/72 vs FreeHand 50/72 (p=0.75) to 47/72 vs 50/72."
   }
 }

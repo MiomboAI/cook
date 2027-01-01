@@ -501,9 +501,24 @@
       "consistent_3_of_3_tasks": 9,
       "clean_v1_prior": {
         "generations": [
-          {"gen": 1, "passed": 9, "total": 15, "pct": 60.0},
-          {"gen": 2, "passed": 8, "total": 15, "pct": 53.3},
-          {"gen": 3, "passed": 8, "total": 15, "pct": 53.3}
+          {
+            "gen": 1,
+            "passed": 9,
+            "total": 15,
+            "pct": 60.0
+          },
+          {
+            "gen": 2,
+            "passed": 8,
+            "total": 15,
+            "pct": 53.3
+          },
+          {
+            "gen": 3,
+            "passed": 8,
+            "total": 15,
+            "pct": 53.3
+          }
         ],
         "mean_passed": 25,
         "mean_total": 45,
@@ -543,5 +558,27 @@
       "mean_pct": 24.4,
       "lift_multiple": 3.7
     }
+  },
+  "audit_caveats": {
+    "hermes_telemetry_quarantine": "759/760 Hermes memory rows report cached_tokens > input_tokens (disjoint vs inclusive provider accounting), causing arms.py to clamp uncached tokens to 0 and understate Hermes dollar spend (e.g. BEAM $0.54 vs ~$1.29 under disjoint interpretation). All Hermes memory token/cost figures are quarantined pending provider-level reconciliation.",
+    "longmemeval_500_p_values": {
+      "cook_v0_6_2_vs_freehand_464_vs_470": {
+        "discordant": "11:17",
+        "exact_mcnemar_p": 0.3449,
+        "approx_95ci_pp": [
+          -3.27,
+          0.87
+        ]
+      },
+      "cook_v0_6_1_sym_vs_freehand_465_vs_470": {
+        "discordant": "9:14",
+        "exact_mcnemar_p": 0.4049
+      },
+      "sym_vs_filesonly_note": "12:12 discordance compares two different tool configurations (with vs without FTS CLI), not a true A/A repeat."
+    },
+    "mab_judge_composition": "MAB Core (361q) uses 200 substring exact-match, 90 ICL, and 71 detective deterministic checks rather than a single LLM judge.",
+    "beam_dev_selection_note": "Cook v0.6.2 BEAM 10M ran development sweeps r3..r8 (63.3%..70.0%), with r7 (69.98%) published; prespecified held-out conversation check scheduled.",
+    "locomo_scope_note": "6-agent blinded LoCoMo uses a single conversation (conv-26, 199q).",
+    "frontiermemory_note": "clean-v2 consolidation cost ~$2.48 across 54 logs (2,576 Flash calls); $0 ingest applies only to verbatim recall. Kimi transfer used clean-v1 (p=0.625/0.50/0.125) and had 4 HTTP 401 trials (2 controls)."
   }
 }

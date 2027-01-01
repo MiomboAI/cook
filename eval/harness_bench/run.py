@@ -305,7 +305,10 @@ def aggregate_arm(
         if key in seen_keys:
             raise ValueError(f"Duplicate attempt record for task={task_id!r} round={rnd}")
         seen_keys.add(key)
-        by_task.setdefault(task_id, {})[rnd] = bool(r["passed"])
+        raw_passed = r["passed"]
+        if not isinstance(raw_passed, bool):
+            raise ValueError(f"'passed' must be a strict bool, got {raw_passed!r} for task={task_id!r}")
+        by_task.setdefault(task_id, {})[rnd] = raw_passed
 
     task_ids = list(dict.fromkeys(expected_tasks)) if expected_tasks else list(by_task.keys())
     max_obs_k = max((len(m) for m in by_task.values()), default=0)
@@ -314,7 +317,7 @@ def aggregate_arm(
     observed_n = len(records)
     missing_n = max(0, expected_n - observed_n)
 
-    passed = sum(1 for r in records if r["passed"])
+    passed = sum(1 for r in records if r["passed"] is True)
     rubric = 100.0 * sum(r["rubric_score"] for r in records) / expected_n if expected_n else 0.0
     wall_vals = [float(r["wall_ms"]) / 1000.0 for r in records]
     wall = sum(wall_vals) / observed_n if observed_n else 0.0
@@ -458,9 +461,11 @@ def print_scorecard(
     *,
     expected_tasks: list[str] | None = None,
     expected_rounds: int | None = None,
+    expected_arms: list[str] | None = None,
+    expected_models: list[str] | None = None,
 ) -> None:
-    models = list(dict.fromkeys(r["model"] for r in records))
-    arms = list(dict.fromkeys(r["arm"] for r in records))
+    models = list(dict.fromkeys((expected_models or []) + [r["model"] for r in records]))
+    arms = list(dict.fromkeys((expected_arms or []) + [r["arm"] for r in records]))
     categories = list(dict.fromkeys(r["category"] for r in records))
     task_ids = list(dict.fromkeys(expected_tasks or [r["task"] for r in records]))
 
@@ -474,6 +479,7 @@ def print_scorecard(
             rows = [r for r in records if r["model"] == m and r["arm"] == arm]
             a = aggregate_arm(rows, expected_tasks=task_ids, expected_rounds=expected_rounds)
             if not a:
+                print(f"{arm:14s}  0/{len(task_ids) * (expected_rounds or 1):<2d} (  0%)  [MISSING ALL ATTEMPTS]")
                 continue
             pt_s = f"{a['prompt_tokens']:7d}" if a["prompt_tokens"] is not None else f"{'n/a':>7s}"
             un_s = f"{a['uncached_tokens']:7d}" if a["uncached_tokens"] is not None else f"{'n/a':>7s}"
@@ -721,6 +727,23 @@ def main() -> int:
             for task in selected:
                 jobs.append((rnd, m_alias, model_id, task, arm_order))
 
+    manifest = None
+    if args.out:
+        manifest = build_run_manifest(
+            expected_tasks=expected_task_ids,
+            expected_rounds=args.rounds,
+            arms=arms,
+            models=models,
+            model_specs=model_specs,
+            cook_bin=cook_bin,
+            plugins_dir=plugins_dir,
+        )
+        # Persist planned grid BEFORE execution so mid-run crashes never lose denominators.
+        Path(args.out).write_text(
+            json.dumps({"schema_version": "2.0", "status": "running", "manifest": manifest, "records": []}, indent=2),
+            encoding="utf-8",
+        )
+
     records: list[dict[str, Any]] = []
     if args.concurrency <= 1:
         for rnd, m_alias, model_id, task, arm_order in jobs:
@@ -756,18 +779,15 @@ def main() -> int:
             if chunk:
                 records.extend(chunk)
 
-    print_scorecard(records, expected_tasks=expected_task_ids, expected_rounds=args.rounds)
-    if args.out:
-        manifest = build_run_manifest(
-            expected_tasks=expected_task_ids,
-            expected_rounds=args.rounds,
-            arms=arms,
-            models=models,
-            model_specs=model_specs,
-            cook_bin=cook_bin,
-            plugins_dir=plugins_dir,
-        )
-        payload = {"schema_version": "2.0", "manifest": manifest, "records": records}
+    print_scorecard(
+        records,
+        expected_tasks=expected_task_ids,
+        expected_rounds=args.rounds,
+        expected_arms=arms,
+        expected_models=models,
+    )
+    if args.out and manifest is not None:
+        payload = {"schema_version": "2.0", "status": "completed", "manifest": manifest, "records": records}
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
         print(f"\nSaved manifested results to {args.out}")
     return 0

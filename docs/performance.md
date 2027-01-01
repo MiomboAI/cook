@@ -2,7 +2,7 @@
 
 # Performance & Footprint
 
-**TL;DR:** Built in synchronous Rust (`5` direct crates, zero Tokio, zero interpreter), Cook `v0.6.1`'s direct CLI engine ships as a **3.16 MiB** static `musl` binary, peaks at **2.94 MiB single-process / 3.83 MiB tree RAM** (`11.4×` / `9.6×` lighter than FreeHand `0.2.0`, `457×` / `398×` lighter than OpenClaw `2026.12.21`), finishes a 5-step nonce-verified container tool loop in **60.0 ms** (`5.8×` faster than FreeHand `0.2.0`, `136×` faster than Hermes `v1.1.1`), sends **1.4 KB** on turn one (`12.3 KB` cumulative across 6 requests), and keeps `1` persistent TCP socket open.
+**TL;DR:** Built in synchronous Rust (`5` direct crates, zero Tokio, zero interpreter), Cook's direct CLI engine ships as a **3.15 MiB** logical static `musl` binary in `v0.6.3` (`3,306,600` bytes, `dd2a3474ebe7`; `3.16 MiB` measured on `v0.6.1` below). In our 10-trial container probe (`Cook v0.6.1`), Cook peaks at **2.94 MiB single-process / 3.83 MiB tree RAM** (`11.4×` / `9.6×` lighter than FreeHand `0.2.0`, `457×` / `398×` lighter than OpenClaw `2026.12.21`), finishes a 5-step container tool loop in **60.0 ms** (`5.8×` faster than FreeHand `0.2.0`, `136×` faster than Hermes `v1.1.1`), sends **1.4 KB** on turn one (`12.3 KB` cumulative across 6 requests), and keeps `1` persistent TCP socket open.
 
 <p align="center">
   <picture>
@@ -15,12 +15,12 @@
 
 All six current releases were installed inside isolated `ubuntu:22.04` Docker containers and timed against an identical `0 ms` localhost HTTP/1.1 streaming SSE mock using [`eval/bench_container_6agents.py`](../eval/bench_container_6agents.py) (`1` warm-up + `10` measured runs per workload, `$0` API spend).
 
-**Verification contract (all 6/6 agents passed `10/10` trials on both `ping` and `loop5`):**
-- Every `loop5` step executes a fresh shell command echoing a unique per-run random nonce (`step_{k}_{nonce}`), and the mock verifies that exact nonce appeared inside the subsequent HTTP request body before issuing the next step.
-- Wall-clock timing ends immediately when the agent process exits (`rc == 0` and final `DONE_5` / `PONG` observed), *before* joining the `10 ms` `/proc` RSS sampler thread.
-- **Proc RSS (`VmHWM`)** = peak resident memory of the largest single process in the subtree during the 5-step loop.
-- **Tree RSS** = peak simultaneous sum of resident memory across all live processes in the subtree sampled every `10 ms` (captures helper daemons such as OpenCode workers, Hermes's gateway/pm worker, and OpenClaw subprocesses).
-- **Direct-engine scope:** This measures the headless CLI engine (`cook turn`) under the same single-shot interface as the other five agents. It excludes remote LLM network latency (which dominates live end-to-end wall time when model calls take seconds) and excludes optional long-lived Python daemons (Slack Socket Mode, web board, heartbeat) or external coding CLI workers (`agy`, `claude`, `codex`), which carry their own separate process RSS outside the `~3 MiB` Rust kernel.
+**Verification contract & measurement caveats (all 6/6 agents passed `10/10` trials on both `ping` and `loop5`):**
+- Every `loop5` step executes a shell command printing a unique per-run random nonce (`step_{k}_{nonce}`), and the mock verifies all 5 nonces appeared in request bodies before sending the final response (`DONE_5`). *(Note: `eval/bench_container_6agents.py` was hardened after the Dec 27 run to also assert `PONG` / `DONE_5` on agent stdout and require all `N` trials to pass for `ok: true`.)*
+- Wall-clock timing ends immediately when the agent process exits (`rc == 0`), *before* joining the `10 ms` `/proc` RSS sampler thread.
+- **Proc RSS (`VmHWM`)** = peak resident memory of the largest single process in the subtree during the 5-step loop (kernel-tracked `VmHWM` is exact even for short processes).
+- **Tree RSS** = peak simultaneous sum of resident memory across all live processes in the subtree sampled every `10 ms` (captures helper daemons such as OpenCode workers, Hermes's gateway/pm worker, and OpenClaw subprocesses; note that summing per-process RSS double-counts shared pages across forked workers, and `10 ms` polling can undersample sub-60 ms lifespans).
+- **Direct-engine & dependency scope:** This measures the headless CLI engine (`cook turn`) against a `0 ms` local mock under the same single-shot interface as the other five agents. It excludes remote LLM network latency (which dominates live end-to-end wall time) and optional Python daemons (Slack Socket Mode, web board, heartbeat) or external coding CLI workers (`agy`, `claude`, `codex`). Disk footprints count each agent's install directory (excluding container-base Python/Node runtimes where noted).
 
 | Agent (Current Release) | Disk | 1-Turn Ping (IQR) | 5-Step Loop (IQR) | Single RAM (IQR) | Tree RAM (IQR) | Wire 1 / Total (`Tools`) | Sockets (`Calls`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |

@@ -401,6 +401,11 @@ def summarize_calls(calls: list[dict[str, Any]], wall_ms: float) -> dict[str, An
     else:
         pt = sum(int(c["prompt_tokens"]) for c in known_calls if c.get("prompt_tokens") is not None)
         cached = sum(int(c.get("cached_tokens") or 0) for c in known_calls)
+        cached_gt_prompt_calls = sum(
+            1
+            for c in known_calls
+            if c.get("prompt_tokens") is not None and int(c.get("cached_tokens") or 0) > int(c["prompt_tokens"])
+        )
         uncached = max(0, pt - cached)
         ct = sum(int(c["completion_tokens"]) for c in known_calls if c.get("completion_tokens") is not None)
         rt = sum(int(c.get("reasoning_tokens") or 0) for c in known_calls)
@@ -423,6 +428,8 @@ def summarize_calls(calls: list[dict[str, Any]], wall_ms: float) -> dict[str, An
         "usage_known_calls": len(known_calls),
         "usage_censored_calls": censored_calls,
         "usage_censored": censored_calls > 0,
+        "cached_exceeds_prompt_calls": 0 if all_censored else cached_gt_prompt_calls,
+        "usage_anomaly": (not all_censored) and cached_gt_prompt_calls > 0,
         "tool_calls": tc,
         "wall_ms": round(wall_ms, 1),
         "api_ms": round(api_ms, 1),

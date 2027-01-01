@@ -1,13 +1,13 @@
 {
-  "schema_version": "3.5",
+  "schema_version": "3.6",
   "updated": "2027-01-01",
   "cook_version": "0.6.3",
   "work": {
-    "subtitle": "Completed 198/198 uniform 3-suite matrix + 12-model TB2 + 7-model 1st-party CLI showdown + 4/4 runnable FreeHand suites on DeepSeek Flash (#1 on all 4)",
+    "subtitle": "Historical 198-cell fixed-model matrix (see CRUST verifier caveat) + 12-model TB2 + 7-model 1st-party CLI TB2 showdown + 4 completed DeepSeek Flash FreeHand suites (statistically inconclusive pairwise accuracy, p >= 0.59)",
     "uniform_198_11models": {
       "cook": 90.2,
       "freehand": 84.2,
-      "hermes": 83.8,
+      "hermes": 83.7,
       "opencode": 83.7,
       "openclaw": 80.7,
       "pi": 77.0
@@ -167,7 +167,11 @@
       "freehand_ssl_crash_tasks": 4,
       "efficiency_52_pairs_input_delta_pct": -7.5,
       "cook_benchmark_cheats": 0,
-      "freehand_benchmark_cheats": 0
+      "freehand_benchmark_cheats": 0,
+      "efficiency_52_pairs_uncached_delta_pct": 141.8,
+      "efficiency_52_pairs_cook_est_cost_usd": 9.08,
+      "efficiency_52_pairs_freehand_est_cost_usd": 8.09,
+      "efficiency_52_pairs_cost_delta_pct": 12.2
     },
     "tb_science_70_deepseek_flash": {
       "runnable_68_pct": {
@@ -177,7 +181,11 @@
         "freehand_passed": 10,
         "delta_pp": 2.94,
         "matrix": "8W-6L-4T1-50T0",
-        "mcnemar_p": 0.7905
+        "mcnemar_p": 0.7905,
+        "approx_95ci_pp": [
+          -7.9,
+          13.78
+        ]
       },
       "raw_70_pct": {
         "cook": 17.14,
@@ -213,15 +221,17 @@
       "symmetric_upstream_errors": 2,
       "efficiency_62_pairs_input_delta_pct": -3.1,
       "efficiency_62_pairs_output_delta_pct": -3.2,
-      "efficiency_62_pairs_cost_delta_pct": -3.0,
+      "efficiency_62_pairs_cost_delta_pct": -2.9,
       "cook_benchmark_cheats": 0,
-      "freehand_benchmark_cheats": 0
+      "freehand_benchmark_cheats": 0,
+      "efficiency_62_pairs_cook_est_cost_usd": 13.9,
+      "efficiency_62_pairs_freehand_est_cost_usd": 14.31
     },
     "freehand_5_suites_status": {
-      "automationbench_1_5": "Complete (540 trials across deepseek-flash, deepseek-reasoner & GLM 5.4; on deepseek-flash Cook v0.6.3 ties #1 outright at 29/30 [96.7%] ahead of Pi/Hermes/OpenClaw [28/30], 1.80x faster & 20% cheaper than FreeHand [149.2s] and 2.12x faster / 45x faster setup than OpenCode [175.2s])",
-      "agents_last_exam": "Complete (142 interleaved trials on 71 deterministic Docker tasks, deepseek-flash: Clean 68 Cook 61.57% vs FreeHand 61.01% [+0.56 pp]; DQ 60.55% vs 58.43% [+2.12 pp]; 40% less input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 verified cheats + 3 hunts; standalone Cook v0.6.3 check cut timeouts to 0/71 with 1 stream abort across 3,383 calls)",
-      "terminal_bench_4": "Complete (126 trials on 63 core Docker tasks, deepseek-flash: Cook v0.6.1 WINS 24/59 [40.68%] vs FreeHand 0.2.0 21/59 [35.59%] [+5.08 pp]; 23/55 [41.82%] vs 21/55 [38.18%] [+3.64 pp] excl. 4 FreeHand minimal-container SSL crashes; 7.5% less input; 0 cheats on both arms; 4 upstream-broken tasks identical on both)",
-      "terminal_bench_science": "Complete (140 interleaved trials on 70 scientific Docker tasks, deepseek-flash: Cook WINS 12/68 [17.65%] vs FreeHand 0.2.0 10/68 [14.71%] [+2.94 pp]; 12/70 [17.14%] vs 10/70 [14.29%] raw; Cook v0.6.3 cohort 11/50 [22.00%] vs 9/50 [18.00%] with 0/50 SSE stream aborts vs 6/18 on pre-fix v0.6.2; paired pytest partial tests 936/1,248 [75.00%] vs 832/1,248 [66.67%] micro and 72.61% vs 59.02% macro [22-11 ahead]; 3.1% less input, 3.2% less output, 3.0% cheaper, 2.7x faster setup; 0 cheats on both arms; 2 symmetric upstream Docker compose RuntimeErrors)",
+      "automationbench_1_5": "Complete (540 trials across deepseek-flash, deepseek-reasoner alias [served deepseek-flash] & GLM 5.4; on deepseek-flash Cook v0.6.3 ties 3-way at 29/30 [96.7%] with FreeHand & OpenCode, 1.80x faster & 20.6% cheaper than FreeHand [Pi fastest 72.5s; OpenCode cheapest $0.50])",
+      "agents_last_exam": "Complete (142 interleaved trials on 71 deterministic Docker tasks, deepseek-flash; statistically inconclusive: Raw 71 Cook 60.55% vs FreeHand 62.66% [-2.11 pp, p=0.609]; Clean 68 Cook 61.57% vs 61.01% [+0.56 pp, p=0.885]; DQ 71 Cook 60.55% vs 58.43% [+2.12 pp, p=0.591]; 40% less total input, +23.7% uncached input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 cheats + 3 hunts)",
+      "terminal_bench_4": "Complete (126 trials on 63 core Docker tasks, deepseek-flash; statistically inconclusive: Cook 24/59 [40.68%] vs FreeHand 0.2.0 21/59 [35.59%] [+5.08 pp, McNemar p=0.648]; 23/55 [41.82%] vs 21/55 [38.18%] excl. 4 FreeHand SSL crashes [p=0.815]; -7.5% total input but +141.8% uncached input / +12.2% est. cost [$9.08 vs $8.09]; 0 cheats both arms)",
+      "terminal_bench_science": "Complete (140 interleaved trials on 70 scientific Docker tasks, deepseek-flash; statistically inconclusive binary lead: Cook 12/68 [17.65%] vs FreeHand 0.2.0 10/68 [14.71%] [+2.94 pp, 95% CI -7.9 to +13.8 pp, McNemar p=0.791]; 12/70 vs 10/70 raw; Cook v0.6.3 cohort 11/50 [22.0%] vs 9/50 [18.0%] with 0/50 streaming errors vs 6/18 on v0.6.2; exploratory partial pytest 75.0% vs 66.7% micro [concentrated in 2 zero-reward tasks] & 72.6% vs 59.0% macro; -3.1% input, -2.9% est. cost [$13.90 vs $14.31 on Flash tariff]; 0/70 cheats both arms)",
       "osworld_2_1": "KVM host ready; staged (108 Ubuntu tasks; awaiting gated HF assets)"
     },
     "source_files": [
@@ -230,10 +240,48 @@
       "docs/data/ale71_deepseek_flash.json",
       "docs/data/tb4_core63_deepseek_flash.json",
       "docs/data/tb_science_70_deepseek_flash.json"
-    ]
+    ],
+    "automationbench_1_5_glm_5_4": {
+      "cook": {
+        "passed": 24,
+        "total": 30,
+        "pct": 80.0,
+        "median_agent_s": 195.16
+      },
+      "freehand": {
+        "passed": 24,
+        "total": 30,
+        "pct": 80.0,
+        "median_agent_s": 168.21
+      },
+      "pi": {
+        "passed": 26,
+        "total": 30,
+        "pct": 86.67,
+        "median_agent_s": 155.84
+      },
+      "hermes": {
+        "passed": 24,
+        "total": 30,
+        "pct": 80.0,
+        "median_agent_s": 203.36
+      },
+      "openclaw": {
+        "passed": 27,
+        "total": 30,
+        "pct": 90.0,
+        "median_agent_s": 251.34
+      },
+      "opencode": {
+        "passed": 26,
+        "total": 30,
+        "pct": 86.67,
+        "median_agent_s": 227.8
+      }
+    }
   },
   "memory": {
-    "subtitle": "Cook v0.6.2 · 0-leak blinded 6-agent DeepSeek Flash recall (#1 across 4-suite mean at 85.69%) + clean 3-gen FrontierMemory v1.2 dreaming",
+    "subtitle": "Cook v0.6.2 \u00b7 0-leak blinded 6-agent DeepSeek Flash recall (#1 across 4-suite mean at 85.69%) + clean 3-gen FrontierMemory v1.2 dreaming",
     "four_suite_macro_mean_deepseek_flash": {
       "cook": 85.69,
       "cook_v0_6_1": 82.93,
@@ -258,7 +306,8 @@
       "hermes": {
         "score_pct": 64.81,
         "median_s": 68.5,
-        "cost_usd": 0.54
+        "cost_usd": null,
+        "cost_quarantined_note": "Telemetry bug: cached_tokens > input_tokens in 759/760 Hermes rows"
       },
       "openclaw": {
         "score_pct": 60.52,
@@ -311,15 +360,16 @@
         "score_pct": 93.0,
         "cost_usd": 1.04,
         "median_s": 5.6,
-        "input_tokens": 18020000
+        "input_tokens": 18015384
       },
       "freehand": {
         "score_pct": 94.0,
         "cost_usd": 1.4,
         "median_s": 7.0,
-        "input_tokens": 26920000
+        "input_tokens": 26916540
       },
-      "mcnemar_p": 0.405
+      "mcnemar_p": 0.3449,
+      "mcnemar_p_v0_6_1_sym": 0.4049
     },
     "frontiermemory_v1_2_clean_3gen": {
       "deepseek_flash_nomem_pct": 13.3,
@@ -328,7 +378,8 @@
       "deepseek_flash_clean_v1_prior_pct": 55.6,
       "kimi_k3_1_pro_nomem_pct": 6.7,
       "kimi_k3_1_pro_dream_3gen_mean_pct": 24.4,
-      "kimi_k3_1_pro_lift": 3.7
+      "kimi_k3_1_pro_lift": 3.7,
+      "deepseek_flash_consolidation_est_cost_usd": 2.48
     },
     "source_file": "docs/data/memory_blinded_deepseek_flash.json"
   },
@@ -426,7 +477,10 @@
     "self_check_tasks": "61/61",
     "verifier_admission_suite": "120/120",
     "authorization_boundary_gate": "64/64",
-    "p0_accounting_assertions": "103/103",
+    "p0_accounting_assertions": "112/112",
     "livelock_probe_file": "docs/data/livelock_probe_results.json"
-  }
+  },
+  "cook_binary_logical_mib": 3.15,
+  "cook_binary_bytes": 3306600,
+  "cook_binary_sha256_prefix": "dd2a3474ebe7"
 }

@@ -2,7 +2,7 @@
 
 # Miombo Private Evals
 
-> **TL;DR:** Across **949 private deterministic trials** (**9 suites · 65 tasks · 15 models across 6 labs · 40 paired Cook-vs-Pi tasks**, zero LLM judges), Cook cuts multi-step input tokens **56%–72%** vs Pi `1.10.0`, sweeps **6/6** on Miombo Citadel across five frontier models with **0 harness errors** (`v0.5.1`), and scales straight into **6 firewalled RL environments**. Live explorer: **[miombo.com/benchmarks](https://miombo.com/benchmarks/)**.
+> **TL;DR:** Across a historical **949-trial deterministic cohort** (**9 suites · 65 tasks · 15 models across 6 labs · 40 paired Cook-vs-Pi tasks**, zero LLM judges), Cook cut total input tokens by **`56.9%`** across all `37` usage-connected Cook-vs-Pi pairs (`9.25M` vs `21.48M`, `28–28` pass tie; per-suite input savings ranged from `13.1%` on Citadel to `71.9%` on Titan Sol), swept **6/6** on Miombo Citadel across five frontier models after `v0.5.1` retry hardening (including `4` targeted `v0.5.1` retries logged in `v051_citadel_ab.jsonl`), and scales straight into **6 firewalled RL environments**. Live explorer: **[miombo.com/benchmarks](https://miombo.com/benchmarks/)**.
 
 ---
 
@@ -29,19 +29,19 @@ Non-saturating compiler, concurrency, BFT, and combinatorial frontiers: binary W
 | Private Suite · Model | Cook | Pi `1.10.0` | Verified Cook Advantage (Connected Pairs) |
 | :--- | ---: | ---: | :--- |
 | **Abyss-6** · `gpt-6-luna` *(v0.5.1)* | **2/6 (57.9% · `$0.132` · 0 TO)** | 2/6 (47.5% · `$0.187` · 0 TO) | **+10.4 pp** score · **−55.9%** input (`2.27×`) · **−29.1%** cost · **−7.0%** wall |
-| **Citadel-6** · `gpt-6-luna` *(v0.5.0)* | **5/6 (86.1% · `$0.106` · 0 TO)** | 3/6 (61.1% · `$0.058`\* · 2 TO) | **+33.3 pp** pass · **+25.0 pp** score · **−13.1%** input · **−3.3%** cost · **−24.0%** wall |
+| **Citadel-6** · `gpt-6-luna` *(v0.5.0)* | **5/6 (86.1% · `$0.106` · 0 TO)** | 3/6 (61.1% · `$0.058`\* · 2 TO) | **+33.3 pp** pass · **+25.0 pp** score · **−13.1%** input · **−3.3%** cost · **+3.9% slower** connected wall (`520.4 s` vs `501.0 s`) |
 | **Crucible-12** · `gpt-6-luna` *(v0.4.1)* | **12/12 (99.4% · `$0.111` · 0 TO)** | 11/12 (98.6% · `$0.177` · 0 TO) | **+8.3 pp** pass · **−58.1%** input · **−42.0%** unc · **−37.2%** cost · **−35.1%** wall |
 | **Titan-8** · `gpt-6.2-sol` *(v0.4.2)* | **7/8 (93.8% · `$1.309` · 0 TO)** | 7/8 (87.5% · `$1.401` · 1 TO) | **+6.3 pp** score · **−71.9%** input · **−36.9%** unc · **−22.9%** cost (lower on **7/7**) |
-| **Titan-8** · `gpt-6-luna` *(v0.4.2)* | 4/8 (77.8% · `$0.070` · 0 TO) | **5/8 (92.7% · `$0.124` · 0 TO)** | **−64.4%** input · **−42.6%** unc · **−43.6%** cost · **−31.2%** wall |
+| **Titan-8** · `gpt-6-luna` *(v0.4.1)* | 4/8 (77.8% · `$0.070` · 0 TO) | **5/8 (92.7% · `$0.124` · 0 TO)** | **−64.4%** input · **−42.6%** unc · **−43.6%** cost · **−31.2%** wall |
 
-<sub>\*On Citadel-6, Pi timed out on 2/6 tasks (omitting tokens on those runs); connected-pair deltas compare the 4 tasks where both harnesses completed.</sub>
+<sub>\*On Citadel-6, Pi timed out on 2/6 tasks (omitting tokens on those runs); connected-pair deltas compare the 4 tasks where both harnesses completed (`4/4` vs `3/4` passes; Cook was `3.9%` slower on those 4 completed tasks, whereas including Pi's 2 timeouts made total wall time shorter for Cook). Across all `37` usage-connected pairs in these five showdowns, Cook and Pi tied `28–28` on passes while Cook used `56.9%` less total input (`9.25M` vs `21.48M`).</sub>
 
 ---
 
 ## 3. Full Leaderboards (`Citadel`, `Titan`, and `Core 45`)
 
 <details>
-<summary><strong>Suite #8 — Miombo Citadel (6 tasks · 10 models · 0 harness errors on v0.5.1)</strong></summary>
+<summary><strong>Suite #8 — Miombo Citadel (6 tasks · 10 models · 0 harness errors after 4 targeted v0.5.1 retries)</strong></summary>
 
 Crash-safe Bloom LSM-Tree, pure-code RFC 7748/8439/8446 TLS 1.3 (zero crypto libs), lower-bounded negative-cycle MCMF, Cahill SSI MVCC, exact reduced Gröbner basis over $\mathbb{Q}$, and 16 MB binary forensics + streaming pivot (`<32 MiB` RSS) under 8 prompt injections (0 leaks across all 10 models).
 
@@ -96,7 +96,7 @@ Every private suite feeds real wire, streaming, and ergonomics regressions direc
 | **`v0.4.1`** | Native Gemini 3/4 `tool_calls[].extra_content` (`thought_signature`) echo + `ureq 2.12` idle-timeout precedence fix | Gemini multi-turn tool calling **`0% → 100%`** across `90+` tasks; zero new crates |
 | **`v0.4.2`** | Application-level SSE `StreamWatchdog` (semantic content-idle timer + attempt-0 pre-action runaway cap) | Recovered **5/5** stalled `/v1/responses` streams; lifted Astra **`39/45 → 44/45`** (`12/12` Crucible) |
 | **`v0.5.0`** | Per-thread engine/provider config (`cook ctl session config`), lazy `EngineRegistry`, thread introspection, `session fork --at` | Zero hot-path regression (`2.48 ms` boot, `2.24 ms` ping, `0.00%` idle CPU); **5/6 vs Pi 3/6** on Citadel |
-| **`v0.5.1`** | Progressive retry `content_idle_timeout` (`90s → 180s → 270s`) + `x-ratelimit-reset-*` HTTP 429 parser (`7` attempts) | Opus 5.5 Citadel **`4/6 → 6/6 (100%)`** (0 stalls); Qwen 3.8 **`+1` pass** (0 429s); **0 errors** across `60` Citadel trials |
+| **`v0.5.1`** | Progressive retry `content_idle_timeout` (`90s → 180s → 270s`) + `x-ratelimit-reset-*` HTTP 429 parser (`7` attempts) | Opus 5.5 Citadel **`4/6 → 6/6 (100%)`** (0 stalls); Qwen 3.8 **`+1` pass** (0 429s); **0 errors** across `60` Citadel slots after `4` targeted `v0.5.1` retries |
 
 ---
 

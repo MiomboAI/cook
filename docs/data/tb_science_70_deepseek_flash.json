@@ -4,9 +4,9 @@
   "updated": "2027-01-01",
   "model": "deepseek/deepseek-flash",
   "provider": "deepseek-direct",
-  "protocol": "Interleaved paired execution across identical Harbor Docker containers (head 54 + disjoint tail 16 + 2 pre-warmed Docker cold-start retries). Zero cherry-picking; both arms paired on every task.",
+  "protocol": "Interleaved paired Harbor Docker execution (head 54 + disjoint tail 16 + 2 pre-warmed cold-start Docker retries). Provenance disclosures: (1) 16 early Cook v0.6.1 tasks were replaced by v0.6.2/v0.6.3 reruns while retaining the original FreeHand arm (one prior Cook win, energy-routing, was lost in replacement); (2) 6 early Cook v0.6.2 trials experienced streaming failures (3 completed with missing usage, 2 budget-stopped, 1 exit 1; all scored 0), whereas 0/50 runnable Cook v0.6.3 trials had streaming errors; (3) primary binary difference (+2.94 pp, 95% CI -7.90 to +13.78 pp, McNemar p=0.7905) is statistically inconclusive.",
   "arms": {
-    "cook": "Cook v0.6.2 (first 18 pairs) -> Cook v0.6.3 (remaining 52 pairs; 0/52 SSE stream aborts vs 6/18 on v0.6.2)",
+    "cook": "Cook v0.6.2 (first 18 runnable pairs; 6 streaming-affected) -> Cook v0.6.3 (remaining 50 runnable / 52 total pairs; 0/50 streaming failures)",
     "freehand": "FreeHand 0.2.0 (--max-output-tokens 32768)"
   },
   "summary": {
@@ -28,7 +28,11 @@
         "both_pass": 4,
         "both_fail_runnable": 50
       },
-      "mcnemar_exact_two_sided_p": 0.7905
+      "mcnemar_exact_two_sided_p": 0.7905,
+      "approx_95ci_pp": [
+        -7.9,
+        13.78
+      ]
     },
     "raw_70": {
       "cook_passed": 12,
@@ -72,17 +76,25 @@
       "output_delta_pct": -3.2,
       "cook_api_calls": 7793,
       "freehand_api_calls": 7602,
-      "cook_est_cost_usd": 45.07,
-      "freehand_est_cost_usd": 46.46,
-      "cost_delta_pct": -3.0,
+      "cook_est_cost_usd": 13.9,
+      "freehand_est_cost_usd": 14.31,
+      "cost_delta_pct": -2.9,
       "cook_median_wall_s": 4099.2,
       "freehand_median_wall_s": 2730.7,
       "cook_mean_wall_s": 6269.5,
       "freehand_mean_wall_s": 3283.7,
       "cook_total_setup_s": 49.6,
       "freehand_total_setup_s": 135.7,
-      "freehand_transcript_edits_total": 151,
-      "freehand_transcript_edits_tasks": 13
+      "cost_tariff_usd_per_1m": {
+        "uncached_input": 0.15,
+        "cached_input": 0.003,
+        "output": 0.6,
+        "source": "local DeepSeek Flash tariff matching AutomationBench 1.5 and cook-mem-bench"
+      },
+      "freehand_transcript_edits_62_pairs": 146,
+      "freehand_transcript_edits_62_pairs_tasks": 12,
+      "freehand_transcript_edits_all_70_total": 151,
+      "freehand_transcript_edits_all_70_tasks": 13
     },
     "partial_verifier_tests": {
       "paired_pytest_tasks": 60,
@@ -95,7 +107,8 @@
       "cook_macro_ratio_pct": 72.61,
       "freehand_macro_ratio_pct": 59.02,
       "cook_ahead_tasks": 22,
-      "freehand_ahead_tasks": 11
+      "freehand_ahead_tasks": 11,
+      "sensitivity_note": "Exploratory secondary metric: +104 micro test delta is concentrated in 2 zero-reward tasks (energy-routing +59, cmb-cross-inference +48; remaining 58 paired tasks = -3 micro). Macro partial pass ratio (72.61% vs 59.02%) has exploratory paired permutation p~0.0072; task sign test 22:11 gives p=0.0801."
     },
     "cook_only_wins": [
       "ambient-rna-correction",

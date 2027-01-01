@@ -2,13 +2,13 @@
 
 # Benchmarks & Evaluation Data
 
-**TL;DR:** Holding the underlying LLM fixed isolates what the agent harness adds—or breaks. Across **3,234 container trials in our completed `198/198` uniform 11-model × 6-harness × 3-suite matrix**, **1,152 runs on 12-model Terminal-Bench 2.0**, **112 paired 1st-party vendor CLI trials (`3W–4T–0L`)**, **432 offline Apex-12 trials**, **360 AutomationBench 1.5 trials**, **blinded 6-agent Memory sweeps**, and **180 deterministic offline Livelock runs**, Cook delivers frontier reliability and lower cost per verified solve inside a **3.16 MiB** static Rust binary.
+**TL;DR:** Holding the underlying LLM fixed isolates what the agent harness adds—or breaks. Across **4,052 distinct container assignments in our historical fixed-model comparison panels** (11-model 3-suite matrix, 12-model Terminal-Bench 2.0, 7-model 1st-party CLI TB2-16 showdown, 6-model Apex-12, full TB2-89), **948 DeepSeek Flash/Reasoner/GLM trials across four FreeHand README suites**, **blinded 6-agent Memory sweeps**, and **180 deterministic offline Livelock runs**, Cook ships in a **3.15 MiB** static Rust binary (`v0.6.3`) with strong runtime overhead, connected-pair TB2-89 token efficiency, and exploratory dreaming gains—alongside explicitly disclosed reversals, version/verifier caveats, and statistically inconclusive pairwise diffs below.
 
 - **Reproduce any suite:** [Running Benchmarks](running-benchmarks.md) (standalone `cook turn`, Harbor adapter, `$0` self-check, verifier admission, Livelock probe, container runtime benchmark)
 - **Dedicated deep dives:** [Memory: Dreaming & Verbatim Recall](memory.md) · [Performance & Footprint](performance.md) · [Miombo Private Evals](private-evals.md) · [Interactive Explorer](https://miombo.com/cook/benchmarks/)
 - **Machine-readable ledgers (`docs/data/`):**
-  - [`uniform_cube_198.json`](data/uniform_cube_198.json) — Complete `198/198` 11-model cube, 12-model `TB2-16`, 7-model 1st-party CLIs, Apex-12, `TB2-89`
-  - [`automationbench_1_5_6agents.json`](data/automationbench_1_5_6agents.json) — `360` interleaved 6-agent `AutomationBench 1.5` trials (`deepseek-reasoner` & `glm-5.4`)
+  - [`uniform_cube_198.json`](data/uniform_cube_198.json) — Historical `198`-cell fixed-model matrix (`4,052` distinct assignments across cube, 12-model `TB2-16`, 7-model 1st-party CLI `TB2-16`, Apex-12, `TB2-89`; see `provenance_caveats`)
+  - [`automationbench_1_5_6agents.json`](data/automationbench_1_5_6agents.json) — `540` interleaved 6-agent `AutomationBench 1.5` trials (`deepseek-flash`, `deepseek-reasoner` alias, & `glm-5.4`)
   - [`ale71_deepseek_flash.json`](data/ale71_deepseek_flash.json) — Complete `142`-trial `Agents' Last Exam` (`71` deterministic Docker tasks, `Cook v0.6.1` vs `FreeHand 0.2.0`, `deepseek-flash`) + full transcript integrity audit
   - [`tb4_core63_deepseek_flash.json`](data/tb4_core63_deepseek_flash.json) — Complete `126`-trial `Terminal-Bench 4` (`63` core Docker tasks, `Cook v0.6.1` vs `FreeHand 0.2.0`, `deepseek-flash`)
   - [`tb_science_70_deepseek_flash.json`](data/tb_science_70_deepseek_flash.json) — Complete `140`-trial `Terminal-Bench Science` (`70` scientific Docker tasks, `Cook v0.6.2→v0.6.3` vs `FreeHand 0.2.0`, `deepseek-flash`) + partial verifier & SSE resilience audit
@@ -20,35 +20,41 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../charts/cook-work-dark.png">
-    <img src="../charts/cook-work-light.png" width="880" alt="Cook work benchmarks: #1 overall at 90.2% across 11 models, #1 on Terminal-Bench 2.0 at 88.5% across 12 models, 86.6% vs 77.7% against official first-party vendor CLIs, and 4/4 #1 across all runnable FreeHand suites on DeepSeek Flash (AB 1.5 96.7%, ALE 61.6%, TB4 40.7%, TB-Science 17.6%).">
+    <img src="../charts/cook-work-light.png" width="880" alt="Cook work benchmarks: historical 11-model 3-suite macro (90.2%), 12-model Terminal-Bench 2.0 (88.5%), 7-model 1st-party CLI TB2-16 comparison (86.6% vs 77.7%), and four completed DeepSeek Flash FreeHand suites.">
   </picture>
 </p>
 
 ---
 
-## 1. Completed `198/198` Uniform Matrix (`11` Fixed Models × `6` Agents × `3` Suites · `3,234` Trials)
+## 1. Historical `198`-Cell Fixed-Model Matrix (`11` Models × `6` Agents × `3` Suites · `3,234` Assignments)
 
-Every cell in this `11 × 6 × 3` cube is verified complete (`0` imputed cells, equal weight per suite across `GPT-6.3 Astra`, `Claude Opus 5.6`, `Muse Wonder`, `GPT-6.2 Sol`, `DeepSeek V4.1`, `Kimi K3.1 Pro`, `Qwen 4 Max`, `GLM 5.4`, `Mistral Large 4`, `Kimi K3.2 Flash`, and `GPT-6 Luna`):
+> **Experimental Comparability Disclosure (2027-01-01 Audit):** While all `198` cells are populated (`51/3,234` missing-reward assignments scored `0` under intention-to-treat; `2` linked Harbor result files missing), **this matrix is historical and not strictly uniform**:
+> 1. **`CRUST-18` verifier & timeout split:** `162` slots ran historical frozen offline CRUST (`360 s` agent timeout, `grade.py`) while `1,025` slots ran stock Harbor CRUST (`1,800 s` timeout, `test.sh`)—**including within `GPT-6.3 Astra`** (Cook/FreeHand/Pi on historical vs Hermes/OpenClaw/OpenCode on stock). A clean single-verifier CRUST rebuild is in progress.
+> 2. **Mixed harness builds:** Cook spans `v0.5.2` (`180`), `v0.6.0` (`107`), `v0.6.1` (`201`), plus `51` historical slots; all `539` FreeHand slots are `FreeHand 0.1.3`.
+
+Equal-suite macro averages across `GPT-6.3 Astra`, `Claude Opus 5.6`, `Muse Wonder`, `GPT-6.2 Sol`, `DeepSeek V4.1`, `Kimi K3.1 Pro`, `Qwen 4 Max`, `GLM 5.4`, `Mistral Large 4`, `Kimi K3.2 Flash`, and `GPT-6 Luna` (micro-average for Cook: `483/539 = 89.61%`):
 
 | Agent | TB2-16 (`176`) | CRUST-18 (`198`) | Compile-15 (`165`) | Total Solved (`539`) | 3-Suite Macro Avg |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | <img src="../assets/cook-first.svg" width="83" alt="#1 Cook"> | **88.6%** (`156/176`) | 81.8% (`162/198`) | **100.0%** (`165/165`) | **483/539** | **90.2%** |
 | FreeHand (`0.1.3`) | 68.8% (`121/176`) | 83.8% (`166/198`) | **100.0%** (`165/165`) | 452/539 | 84.2% |
-| Hermes | 79.0% (`139/176`) | **85.9%** (`170/198`) | 86.7% (`143/165`) | 452/539 | 83.8% |
 | OpenCode | 77.3% (`136/176`) | 75.8% (`150/198`) | 98.2% (`162/165`) | 448/539 | 83.7% |
+| Hermes | 79.0% (`139/176`) | **85.4%** (`169/198`)\* | 86.7% (`143/165`) | 451/539 | 83.7% |
 | OpenClaw | 77.3% (`136/176`) | 78.8% (`156/198`) | 86.1% (`142/165`) | 434/539 | 80.7% |
 | Pi | 78.4% (`138/176`) | 67.2% (`133/198`) | 85.5% (`141/165`) | 412/539 | 77.0% |
+
+<sub>\*Corrected 2027-01-01 from `170/198` (`83.84%` macro) after reconciling Hermes `Kimi K3.2 Flash` CRUST against the final raw run file (`14/18`, `3` errors; earlier backup was `15/18`).</sub>
 
 ### Reversals, Connected-Pair Sensitivity & Task-Clustered Inference
 
 Following the task-clustered paired methodology in [FreeHand Appendix G](https://arxiv.org/abs/2612.02442) (clustering on unique tasks rather than treating repeated models as independent tasks):
 
-- **Where peers lead:** Hermes led `CRUST-18` (`85.9%` vs FreeHand `83.8%` vs Cook `81.8%`). Cook and FreeHand tied at `100.0%` (`165/165`) on `Compile-15`. All of Cook's `+6.0 pp` macro lead over FreeHand comes from `TB2-16` (`+19.8 pp`).
-- **Environment-failure sensitivity bound:** On `TB2-16`, FreeHand `0.1.3` failed immediately on two minimal Docker images lacking OS CA roots (`polyglot-rust-c`, `write-compressor`), whereas Cook embeds `webpki-roots` statically (`0` TLS errors). Even granting FreeHand `22/22` passes on those two images across all 11 models, Cook retains a **`+1.9 pp`** 3-suite macro lead (`90.2%` vs `88.3%`).
-- **Task-clustered TB2-16 paired inference (`10`-model interleaved cohort):**
-  - All `16` task clusters (`160` slots): Cook − FreeHand `0.1.3` = `+20.0 pp` (`142/160` vs `110/160`), exact task-level permutation `p = 0.0156`.
-  - Connected `14` task clusters (`140` slots, excluding both missing-CA containers from both arms): Cook − FreeHand `0.1.3` = `+8.57 pp` (`17` Cook-only wins vs `5` FreeHand-only wins), exact task-level permutation `p = 0.0625`.
-- **Full 89-task TB2 (`GPT-6.3 Astra`) reversal disclosure:** Across all `89` assignments, Cook `0.4.0` beat FreeHand `0.1.3` `73/89` vs `61/89` (McNemar `p = 0.0118`, with `16` FreeHand SSL failures). On the `70` connected pairs where both arms reported input tokens, **FreeHand edged Cook `60/70` (`85.7%`) vs `58/70` (`82.9%`)** (`p = 0.625`), while Cook used **`38.0%` less total input** (`p = 2.2e-9`), **`24.3%` less uncached input** (`p = 4.1e-10`), and **`34.1%` fewer API calls** (`p = 2.8e-9`).
+- **Where peers lead:** Hermes led `CRUST-18` (`85.4%` vs FreeHand `83.8%` vs Cook `81.8%`). Cook and FreeHand tied at `100.0%` (`165/165`) on `Compile-15`. All of Cook's `+5.96 pp` macro lead over FreeHand `0.1.3` comes from `TB2-16` (`+19.9 pp` exact).
+- **Environment-failure sensitivity bound:** On `TB2-16`, FreeHand `0.1.3` failed immediately on two minimal Docker images lacking OS CA roots (`polyglot-rust-c`, `write-compressor`), whereas Cook embeds `webpki-roots` statically (`0` TLS errors). Granting FreeHand `22/22` passes on those two images across all 11 models leaves FreeHand at `88.4%` macro (Cook `+1.8 pp`). Under task-clustered sign permutations across the 11-model cube, Cook vs FreeHand is `+5.96 pp` (`p = 0.0475`) overall, narrowing to **`+2.36 pp` (`p = 0.166`)** when excluding both missing-CA task clusters.
+- **Task-clustered TB2-16 paired inference (`11`-model and `12`-model panels):**
+  - **11-model cube (`176` slots):** All `16` task clusters: Cook `156/176` vs FreeHand `121/176`, exact task-clustered permutation `p = 0.0156`. Excluding both missing-CA images (`14` task clusters, `154` slots): Cook `135/154` vs FreeHand `121/154`, exact `p = 0.0625`.
+  - **12-model panel (`192` slots):** All `16` task clusters: Cook `170/192` vs FreeHand `132/192` (`p = 0.0156`); excluding both missing-CA clusters (`168` slots): Cook `147/168` vs FreeHand `132/168` (`p = 0.0625`). Against `#2` Hermes (`153/192`), Cook leads `22` vs `5` discordant solves (`p = 0.0117`).
+- **Full 89-task TB2 (`GPT-6.3 Astra`) reversal disclosure:** Across all `89` assignments, Cook `0.4.0` beat FreeHand `0.1.3` `73/89` vs `61/89` (McNemar `p = 0.0118`, with `16` FreeHand SSL failures). On the `70` connected pairs where both arms reported input tokens, **FreeHand edged Cook `60/70` (`85.7%`) vs `58/70` (`82.9%`)** (`p = 0.625`), while Cook used **`38.0%` less total input** (`6,689,608` vs `10,794,072`), **`24.3%` less uncached input** (`982,329` vs `1,297,436`), and **`34.1%` fewer API calls** (`544` vs `825`).
 
 ### Per-Model Breakdown Across All `11` Complete Models (+ `Gemini 4 Neon` TB2)
 
@@ -76,15 +82,15 @@ Following the task-clustered paired methodology in [FreeHand Appendix G](https:/
 | Harness | Aggregate Solved | Pass Rate | Margin vs Cook | Tree RAM (Container) |
 | :--- | :---: | ---: | ---: | ---: |
 | <img src="../assets/cook-first.svg" width="83" alt="#1 Cook"> | **170/192** | **88.5%** | — | **3.83 MiB** |
-| Hermes | 153/192 | 79.7% | −8.8 pp (−17) | 316 MiB |
+| Hermes | 153/192 | 79.7% | −8.9 pp (−17) | 316 MiB |
 | OpenClaw | 151/192 | 78.6% | −9.9 pp (−19) | 1,526 MiB |
 | Pi | 150/192 | 78.1% | −10.4 pp (−20) | 131 MiB |
-| OpenCode | 148/192 | 77.1% | −11.4 pp (−22) | 657 MiB |
-| FreeHand | 132/192 | 68.8% | −19.7 pp (−38) | 36.7 MiB |
+| OpenCode | 148/192 | 77.1% | −11.5 pp (−22) | 657 MiB |
+| FreeHand (`0.1.3`) | 132/192 | 68.8% | −19.8 pp (−38) | 36.7 MiB |
 
-### 2.2 Cook vs Official 1st-Party Vendor CLIs (`7` Models · `3W–4T–0L`)
+### 2.2 Cook vs Official 1st-Party Vendor CLIs (`7` Models on `TB2-16` · `3W–4T–0L`)
 
-Head-to-head on identical Terminal-Bench 2.0 containers against each lab's own official CLI running its own flagship model:
+Head-to-head on identical `Terminal-Bench 2.0` (`TB2-16`) containers against each lab's official CLI (`13` Cook-only vs `3` vendor-only passes; task-block permutation `p = 0.0156`). **Scope caveats:** applies specifically to `TB2-16` (vendor CLIs beat Cook on other suites such as Claude Code on CRUST/Apex and Antigravity on Apex); vendor CLI `served_model` fields were not emitted by the CLIs, and Cook slots span `v0.5.2` (`28`), `v0.6.0` (`16`), and `v0.6.1` (`68`):
 
 | Model | Official 1st-Party CLI | Cook v0.6.1 | Vendor CLI | Delta |
 | :--- | :--- | :---: | :---: | :---: |
@@ -99,107 +105,110 @@ Head-to-head on identical Terminal-Bench 2.0 containers against each lab's own o
 
 ---
 
-## 3. Five FreeHand README Suites (4/4 Runnable Suites Complete on `deepseek-flash` · Cook `#1` on All Four)
+## 3. Five FreeHand README Suites (`deepseek-flash` · `4` Suites Complete, All Pairwise Accuracy Diffs Statistically Inconclusive)
 
-Matched interleaved evaluation on the five benchmark families featured in [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand) ([arXiv:2612.02442v2](https://arxiv.org/abs/2612.02442v2)), using current peer releases (`FreeHand 0.2.0`, `Pi 1.12.0`, `Hermes v1.1.1`, `OpenCode 1.19.6`, `OpenClaw 2026.12.21`). Historical FreeHand paper numbers are never merged into new runs.
+Interleaved evaluation on the five benchmark families featured in [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand) ([arXiv:2612.02442v2](https://arxiv.org/abs/2612.02442v2)). Historical FreeHand paper numbers are never merged into new runs. **Statistical summary (`deepseek-flash`):** Across the four completed suites, Cook tied `AutomationBench 1.5` (3-way tie with FreeHand & OpenCode), led numerically on `TB4` (`+5.08 pp`, `p = 0.648`) and `TB-Science` (`+2.94 pp`, `p = 0.791`), and trailed on raw `ALE-71` (`−2.11 pp`, `p = 0.609`) while leading narrowly after integrity exclusions (`+0.56 pp`, `p = 0.885`; DQ `+2.12 pp`, `p = 0.591`). **None of the four pairwise accuracy comparisons reaches statistical significance (`p ≥ 0.59`)**, and only `AutomationBench` tested all 6 agents (`ALE`, `TB4`, and `TB-Science` are 2-agent Cook vs FreeHand comparisons).
 
-| Suite | Public Scope | Primary Metric | Status (`2027-01-01`) |
-| :--- | ---: | :--- | :--- |
-| **AutomationBench `1.5.0.1`** | `30` public tasks (`5`/domain) | Pass rate | **Complete (`540` trials: `180` `deepseek-flash` + `180` `deepseek-reasoner` + `180` GLM 5.4; on `deepseek-flash` Cook `v0.6.3` ties `#1` outright at `29/30` [`96.7%`], `1.80×` faster & `20%` cheaper than FreeHand; see §3.1)** |
-| **Agents' Last Exam** | `71` deterministic Docker tasks | Mean credit | **Complete (`142` trials, `deepseek-flash`: Clean `68` Cook `61.57%` vs FreeHand `61.01%` [`+0.56 pp`]; DQ `60.55%` vs `58.43%` [`+2.12 pp`]; `40%` less input, `3×` fewer TOs; see §3.2)** |
-| **Terminal-Bench 4** | `63` core Docker tasks | Pass rate | **Complete (`126` trials, `deepseek-flash`: Cook `v0.6.1` WINS `24/59` [`40.68%`] vs FreeHand `0.2.0` `21/59` [`35.59%`], `+5.08 pp`; `23/55` vs `21/55` excl. 4 FreeHand SSL crashes; `7.5%` less input; see §3.3)** |
-| **Terminal-Bench Science** | `70` scientific Docker tasks | Pass rate | **Complete (`140` trials, `deepseek-flash`: Cook WINS `12/68` [`17.65%`] vs FreeHand `0.2.0` `10/68` [`14.71%`], `+2.94 pp`; `12/70` vs `10/70` raw; `v0.6.3` cohort `11/50` [`22.0%`] vs `9/50` [`18.0%`] with `0/50` SSE aborts; partial pytest `75.0%` vs `66.7%`; `3.1%` less input & `3.0%` cheaper; see §3.4)** |
-| **OSWorld 2.1** | `108` Ubuntu KVM tasks | Mean credit | KVM host ready; awaiting gated HF assets (`xlangai/osworld_v2_assets_gated`) |
+| Suite | Scope (`deepseek-flash`) | Cook | FreeHand `0.2.0` | Paired Delta (`p` / 95% CI) |
+| :--- | :--- | ---: | ---: | :--- |
+| **AutomationBench `1.5.0.1`** | `30` tasks · `6` agents (`180` trials; `540` incl. prior runs) | `29/30` (`96.7%`) | `29/30` (`96.7%`) | `0.0 pp` (3-way tie w/ OpenCode, `p = 1.000`; `1.80×` faster & `20.6%` cheaper vs FH; see §3.1) |
+| **Agents' Last Exam (`ALE-71`)** | `71` Docker tasks · `2` agents (`142` trials) | `60.55%` raw / `61.57%` clean | **`62.66%` raw** / `61.01%` clean | Raw `−2.11 pp` (`p = 0.609`, CI `[−10.1, +5.8]`); clean-68 `+0.56 pp` (`p = 0.885`); DQ `+2.12 pp` (`p = 0.591`; see §3.2) |
+| **Terminal-Bench 4 (`Core 63`)** | `59` runnable / `63` raw · `2` agents (`126` trials) | `24/59` (`40.68%`) | `21/59` (`35.59%`) | `+5.08 pp` (`p = 0.648`, CI `[−9.5, +19.6]`; SSL-55 `+3.64 pp`, `p = 0.815`; see §3.3) |
+| **Terminal-Bench Science** | `68` runnable / `70` raw · `2` agents (`140` trials) | `12/68` (`17.65%`) | `10/68` (`14.71%`) | `+2.94 pp` (`p = 0.791`, CI `[−7.9, +13.8]`; raw `12/70` vs `10/70`; Flash tariff `$13.90` vs `$14.31`; see §3.4) |
+| **OSWorld 2.1** | `108` Ubuntu KVM tasks | Staged | Staged | KVM host ready; awaiting gated HF assets (`xlangai/osworld_v2_assets_gated`) |
 
 ### 3.1 Completed `AutomationBench 1.5` (`30` Public Tasks · `540` Interleaved Trials)
 
-Full ledger: [`docs/data/automationbench_1_5_6agents.json`](data/automationbench_1_5_6agents.json).
+Full aggregate ledger: [`docs/data/automationbench_1_5_6agents.json`](data/automationbench_1_5_6agents.json) *(modeled Flash costs use `$0.15` uncached / `$0.003` cached / `$0.60` output per 1M tokens; setup times are 30-trial totals; Harbor records observed `Hermes v1.1.2` on 29/30 Flash trials [1 network failure] and `OpenClaw 2026.12.23/.24`)*.
 
 #### `deepseek-flash` (`180` Interleaved Trials · `Cook v0.6.3` vs 5 Peers)
 
-| Agent | `deepseek-flash` Pass | Med / Mean Wall | Container Setup | Input / Uncached / Output | Est. Cost |
+| Agent | `deepseek-flash` Pass | Med / Mean Wall | 30-Trial Setup | Input / Uncached / Output | Est. Cost |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| <img src="../assets/cook-first.svg" width="83" alt="#1 Cook"> **`v0.6.3`** | **`29/30` (`96.7%`, #1 tie)** | **`82.8 s`** / `131.6 s` | **`24.9 s`** | `67.16M` / `1.58M` / `672.5k` | `$0.84` |
-| FreeHand `0.2.0` | `29/30` (`96.7%`, #1 tie) | `149.2 s` / `181.4 s` | `26.1 s` | `81.21M` / `2.22M` / `806.3k` | `$1.05` |
-| OpenCode `1.19.6` | `29/30` (`96.7%`, #1 tie) | `175.2 s` / `176.3 s` | `1,120.1 s` | `21.20M` / `1.28M` / `411.7k` | `$0.50` |
-| Pi `1.12.0` | `28/30` (`93.3%`) | `72.5 s` / **`76.9 s`** | `1,000.0 s` | `22.95M` / `1.56M` / `512.9k` | `$0.61` |
-| OpenClaw `2026.12.21` | `28/30` (`93.3%`) | `137.8 s` / `135.6 s` | `3,571.1 s` | `38.12M` / `1.25M` / `526.2k` | `$0.61` |
-| Hermes `v1.1.1` | `28/30` (`93.3%`) | `175.5 s` / `186.8 s` | `9,273.0 s` | `37.88M` / `1.42M` / `453.4k` | `$0.59` |
+| **Cook `v0.6.3`** | `29/30` (`96.7%`, 3-way tie) | `82.8 s` / `131.6 s` | **`24.9 s`** | `67.16M` / `1.58M` / `672.5k` | `$0.84` |
+| FreeHand `0.2.0` | `29/30` (`96.7%`, 3-way tie) | `149.2 s` / `181.4 s` | `26.1 s` | `81.21M` / `2.22M` / `806.3k` | `$1.05` |
+| OpenCode `1.19.6` | `29/30` (`96.7%`, 3-way tie) | `175.2 s` / `176.3 s` | `1,120.1 s` | `21.20M` / `1.28M` / `411.7k` | **`$0.50`** |
+| Pi `1.12.0` | `28/30` (`93.3%`) | **`72.5 s`** / **`76.9 s`** | `1,000.0 s` | `22.95M` / `1.56M` / `512.9k` | `$0.61` |
+| OpenClaw `2026.12.23/.24` | `28/30` (`93.3%`) | `137.8 s` / `135.6 s` | `3,571.1 s` | `38.12M` / `1.25M` / `526.2k` | `$0.61` |
+| Hermes `v1.1.2` (`29` ok, `1` net err) | `28/30` (`93.3%`) | `175.5 s` / `186.8 s` | `9,273.0 s` | `37.88M` / `1.42M` / `453.4k` | `$0.59` |
 
-- On `deepseek-flash`, **Cook `v0.6.3` ties `#1` outright at `29/30` (`96.7%`)** (all six agents missed `hr-interview_panel_coordination`), ahead of `Pi`, `OpenClaw`, and `Hermes` (`28/30`), while running **`1.80×` faster at median**, **`29%` less uncached input**, and **`20%` cheaper** than FreeHand (`149.2 s`, `$1.05`), **`2.12×` faster** and **`45×` faster container setup** than OpenCode (`175.2 s`, `1,120 s` setup), and **`372×` faster setup** than Hermes (`9,273 s`).
+- On `deepseek-flash`, **Cook `v0.6.3`, FreeHand `0.2.0`, and OpenCode `1.19.6` tied at `29/30` (`96.7%`)** (all six missed `hr-interview_panel_coordination`). Cook ran `1.80×` faster at median and `20.6%` cheaper than FreeHand (`149.2 s`, `$1.05`), while **Pi had the fastest median wall (`72.5 s`)** and **OpenCode had the lowest modeled cost (`$0.50`)**.
 
-#### `deepseek-reasoner` & `GLM 5.4` (`360` Prior Interleaved Trials · `Cook v0.6.1`)
+#### `deepseek-reasoner` Alias & `GLM 5.4` (`360` Prior Interleaved Trials · `Cook v0.6.1`)
 
-| Agent | DeepSeek Reasoner Pass | DS Med / Mean Wall | DS Input / Output | DS Setup | GLM 5.4 Pass | GLM 5.4 Med Wall |
+| Agent | Reasoner Alias\* Pass | Med / Mean Wall | Input / Output | 30-Trial Setup | GLM 5.4 Pass | GLM 5.4 Med Wall |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Cook `v0.6.1`** | `28/30` (`93.3%`) | **`78.8 s`** / `103.8 s` | `41.45M` / `558.2k` | **`14.6 s`** | `24/30` (`80.0%`) | `195.2 s` |
-| FreeHand `0.2.0` | **30/30 (`100.0%`)** | `153.6 s` / `191.9 s` | `81.83M` / `788.0k` | `13.3 s` | `24/30` (`80.0%`) | `168.2 s` |
+| **Cook `v0.6.1`** | `28/30` (`93.3%`) | **`78.8 s`** / `103.8 s` | `41.45M` / `558.2k` | `14.6 s` | `24/30` (`80.0%`) | `195.2 s` |
+| FreeHand `0.2.0` | **30/30 (`100.0%`)** | `153.6 s` / `191.9 s` | `81.83M` / `788.0k` | **`13.3 s`** | `24/30` (`80.0%`) | `168.2 s` |
 | Hermes `v1.1.1` | **30/30 (`100.0%`)** | `190.1 s` / `208.6 s` | `56.91M` / `611.6k` | `7,362.5 s` | `24/30` (`80.0%`) | `203.4 s` |
-| OpenClaw `2026.12.21` | `29/30` (`96.7%`) | `147.5 s` / `155.7 s` | `43.58M` / `636.4k` | `2,570.6 s` | **27/30 (`90.0%`)** | `251.3 s` |
+| OpenClaw `2026.12.21/.22` | `29/30` (`96.7%`) | `147.5 s` / `155.7 s` | `43.58M` / `636.4k` | `2,570.6 s` | **27/30 (`90.0%`)** | `251.3 s` |
 | Pi `1.12.0` | `28/30` (`93.3%`) | `82.4 s` / **`85.3 s`** | `21.63M` / `523.4k` | `763.6 s` | `26/30` (`86.7%`) | **`155.8 s`** |
 | OpenCode `1.19.6` | `26/30` (`86.7%`) | `161.0 s` / `167.0 s` | `21.97M` / `441.0k` | `890.8 s` | `26/30` (`86.7%`) | `227.8 s` |
 
-- **Prior-model note (`deepseek-reasoner` & `GLM 5.4`):** On `deepseek-reasoner`, raw pass counts were FreeHand `30/30` and Hermes `30/30` vs Cook `v0.6.1` `28/30` (exact McNemar `p = 0.50` vs FreeHand; `28/30` clean non-leaked tie after excluding FreeHand's `2` GitHub clones), while Cook ran `1.95×` faster at median (`78.8 s` vs `153.6 s`) with `49%` less total input. On `GLM 5.4`, OpenClaw led at `27/30` while Cook and FreeHand tied at `24/30`.
+- **\*Prior-model & exclusion correction (2027-01-01 audit):** (1) Although requested under the `deepseek-reasoner` alias, API `served_model` logs recorded `deepseek-flash` on all Cook and FreeHand calls, so this is not an independent second DeepSeek model. (2) Raw pass counts were FreeHand `30/30` and Hermes `30/30` vs Cook `28/30` (`p = 0.50`). **Symmetric exclusion** of the two external-access FreeHand tasks removes Cook's pass on `finance-vendor_onboard_conditional`, leaving **`27/28` Cook vs `28/28` FreeHand** (`1.77×` median speed, `41.3%` less input); `28/30` vs `28/30` is DQ-to-zero, not symmetric exclusion. On `GLM 5.4`, OpenClaw led at `27/30` while Cook and FreeHand tied at `24/30`.
 
 ### 3.2 Completed `Agents' Last Exam` (`71` Deterministic Docker Tasks · `142` Trials · `deepseek-flash`)
 
-Full machine-readable ledger: [`docs/data/ale71_deepseek_flash.json`](data/ale71_deepseek_flash.json). All `71` deterministic Docker tasks (`7` judge-gated tasks held aside) completed head-to-head on `deepseek/deepseek-flash` (`3600 s` wall-time cap per unit):
+Full machine-readable ledger: [`docs/data/ale71_deepseek_flash.json`](data/ale71_deepseek_flash.json). All `71` selected deterministic Docker tasks (`7` judge-gated tasks excluded; `21` other entries in upstream `docker_support.txt` were outside this selected cohort) ran interleaved on `deepseek/deepseek-flash` (`3600 s` wall-time cap per unit; raw transcripts remain archived off-repo):
 
 | Metric / Cut | Cook `v0.6.1` | FreeHand `0.2.0` | Delta (Cook − FreeHand) |
 | :--- | ---: | ---: | ---: |
-| **Clean `68` tasks** *(excl. 3 verified FreeHand cheats)* | **61.57%** | 61.01% | **`+0.56 pp`** *(perm `p = 0.888`)* |
-| **Clean both-scored `66` tasks** *(excl. 3 cheats + 2 infra errs)* | **63.43%** | 62.86% | **`+0.57 pp`** *(perm `p = 0.883`)* |
-| **All `71` tasks (verified cheats disqualified = `0.0`)** | **60.55%** | 58.43% | **`+2.12 pp`** *(perm `p = 0.593`)* |
-| All `71` tasks (raw, incl. 3 verified FreeHand cheats) | 60.55% | 62.66% | `−2.11 pp` *(perm `p = 0.607`)* |
+| **All `71` tasks (raw, incl. 3 flagged FreeHand tasks)** | `60.55%` | **62.66%** | `−2.11 pp` *(perm `p = 0.609`, CI `[−10.1, +5.8]`)* |
+| **Clean `68` tasks** *(excl. 3 flagged FreeHand tasks)* | **61.57%** | 61.01% | `+0.56 pp` *(perm `p = 0.885`, CI `[−6.8, +7.9]`)* |
+| **Clean both-scored `66` tasks** *(excl. 3 flagged + 2 infra errs)* | **63.43%** | 62.86% | `+0.57 pp` *(perm `p = 0.885`)* |
+| **All `71` tasks (flagged FreeHand tasks zeroed)** | **60.55%** | 58.43% | `+2.12 pp` *(perm `p = 0.591`, CI `[−5.5, +9.7]`)* |
 | **Timeouts (`3600 s` cap)** | **`2`** | `6` | **`3.0×` fewer** |
 | **Total Wall Time (`71` tasks)** | **`19.23 h`** (`528.5 s` med) | `21.11 h` (`547.9 s` med) | **`−8.9%`** |
-| **Total Input Tokens** | **`220.02M`** | `366.33M` | **`−39.9%`** |
+| **Total Input / Uncached Input Tokens** | **`220.02M`** / `5.77M` | `366.33M` / **`4.66M`** | **`−39.9%` total** (`+23.7%` uncached; `−46.9%` on `65` positive-usage pairs) |
 | **Total Output Tokens** | **`4.09M`** | `5.20M` | **`−21.3%`** |
-| **Transcript Integrity Violations** | **`0 / 71`** | `3` verified cheats + `3` hunts (`6 / 71`) | **Clean** |
+| **Transcript Integrity Flags** | **`0 / 71`** | `3` flagged cheats + `3` hunts (`6 / 71`) | **Clean** |
 
-- **Standalone `Cook v0.6.3` reliability check (`71` tasks, Dec 29, same `deepseek-flash` model):** Cut timeouts to **`0 / 71`** (down from `2` in `v0.6.1` and `6` in FreeHand; e.g., `idp_ensemble_scoring` moved `0.650 [timeout] → 1.000 [completed]`), with `1` stream abort across `3,383` calls and `0/71` integrity violations; standalone score was `54.29%` clean `68` / `53.58%` raw `71` (single-seed sampling variance on strict all-or-nothing tasks where four `1.000 → 0.000` flips ran byte-identical prompts and code paths without triggering compaction, step warnings, or retries). The primary head-to-head table above uses the interleaved same-window `v0.6.1` vs `FreeHand 0.2.0` sweep.
+- **Standalone `Cook v0.6.3` reliability check (`71` tasks, Dec 29, same `deepseek-flash` model):** Cut timeouts to **`0 / 71`** (down from `2` in `v0.6.1` and `6` in FreeHand), with `1` stream abort across `3,383` calls and `0/71` integrity flags; however, standalone clean-68 score dropped **`−7.28 pp`** (`54.29%` clean `68` / `53.58%` raw `71`), which remains unexplained without matched repeated runs.
 
 ### 3.3 Completed `Terminal-Bench 4` (`63` Core Docker Tasks · `126` Trials · `deepseek-flash`)
 
-Full machine-readable ledger: [`docs/data/tb4_core63_deepseek_flash.json`](data/tb4_core63_deepseek_flash.json). All `63` core tasks ran interleaved head-to-head on `deepseek/deepseek-flash` (`150` max turns; `4` tasks failed identically upstream on both arms: `freecad-impeller`, `freecad-platform-drawing`, and `freecad-spring-clip` hit a distutils `vtk 9.2.6` pip error during separate verifier image build, and `medical-claims-processing` requires MCP server support):
+Full machine-readable ledger: [`docs/data/tb4_core63_deepseek_flash.json`](data/tb4_core63_deepseek_flash.json). All `63` core tasks ran interleaved on `deepseek/deepseek-flash` (`150` max turns). **Provenance disclosures:** (1) `4` excluded tasks are heterogeneous (`3` `freecad-*` tasks failed during separate verifier Docker image builds on distutils `vtk 9.2.6`; `medical-claims-processing` requires unsupported MCP server support); (2) compared with the pre-retry backup (`19` Cook vs `14` FreeHand), `19` Cook and `20` FreeHand trial directories were retried/replaced and Harbor agent metadata mixes `38` `v0.6.1` and `25` `v0.6.2` entries (`harbor_adapter.py` hardcodes advertised version, so exact per-task binary provenance is partially ambiguous).
 
-| Metric / Cut | Cook `v0.6.1` | FreeHand `0.2.0` | Delta (Cook − FreeHand) |
+| Metric / Cut | Cook (`v0.6.1`/`v0.6.2`) | FreeHand `0.2.0` | Delta (Cook − FreeHand) |
 | :--- | ---: | ---: | ---: |
-| **All `59` runnable TB4-Core tasks** | **`24/59` (`40.68%`)** | `21/59` (`35.59%`) | **`+5.08 pp`** *(`11W–8L–13T1–27T0`, McNemar `p = 0.648`)* |
-| **`55` SSL-capable tasks** *(excl. 4 FreeHand SSL crashes)* | **`23/55` (`41.82%`)** | `21/55` (`38.18%`) | **`+3.64 pp`** *(`10W–8L–13T1–24T0`, McNemar `p = 0.815`)* |
-| **All `63` raw tasks** *(incl. 4 upstream-broken = `0`)* | **`24/63` (`38.10%`)** | `21/63` (`33.33%`) | **`+4.76 pp`** |
+| **All `59` runnable TB4-Core tasks** | **`24/59` (`40.68%`)** | `21/59` (`35.59%`) | `+5.08 pp` *(`11W–8L–13T1–27T0`, McNemar `p = 0.648`, CI `[−9.5, +19.6]`)* |
+| **`55` SSL-capable tasks** *(excl. 4 FreeHand SSL crashes)* | **`23/55` (`41.82%`)** | `21/55` (`38.18%`) | `+3.64 pp` *(`10W–8L–13T1–24T0`, McNemar `p = 0.815`)* |
+| **All `63` raw tasks** *(incl. 4 excluded = `0`)* | **`24/63` (`38.10%`)** | `21/63` (`33.33%`) | `+4.76 pp` |
 | **Minimal-container SSL crashes** | **`0 / 59`** | `4 / 59` *(1–2 s crash)* | **Static `rustls` + `webpki-roots`** |
-| **Total Input Tokens (`52` both-usage-known pairs)** | **`649.0M`** | `701.6M` | **`−7.5%`** |
-| **Total Output Tokens (`52` both-usage-known pairs)** | `8.64M` | `8.64M` | `0.0%` |
+| **Total Input / Uncached Input (`52` usage-known pairs)** | **`649.0M`** / `13.22M` | `701.6M` / **`5.47M`** | **`−7.5%` total** / **`+141.8%` uncached** |
+| **Output Tokens (`52` pairs)** | `8.64M` | `8.64M` | `+0.1%` |
+| **Modeled Flash API Cost (`52` pairs, `$0.15/$0.003/$0.60`)** | `$9.08` | **`$8.09`** | **`+12.2%` (`+$0.99`, due to higher uncached input)** |
+| **Agent Wall Total (`52` pairs)** | `24.53 h` | **`19.36 h`** | `+26.7%` |
 | **Transcript Integrity Violations** | **`0 / 63`** | **`0 / 63`** | **Both clean** |
 
-- **Why FreeHand crashed on 4 minimal containers (`bun-sourcemap-leak`, `ks-solver-cpp`, `nextjs-performance`, `react-lead-form`):** Those official TB4 containers omit system OpenSSL CA bundles, so FreeHand's Python stdlib `ssl` exits in `1–2 s` with `[SSL: CERTIFICATE_VERIFY_FAILED]`. Cook's `3.15 MiB` static musl binary bundles `rustls` + `webpki-roots` and executes cleanly with zero container dependencies. Cook leads on **both** the full runnable `59`-task cut (`+5.08 pp`) and the `55`-task SSL-capable cut (`+3.64 pp`).
+- **Why FreeHand crashed on 4 minimal containers (`bun-sourcemap-leak`, `ks-solver-cpp`, `nextjs-performance`, `react-lead-form`):** Those official TB4 containers omit system OpenSSL CA bundles, so FreeHand's Python stdlib `ssl` exits in `1–2 s` with `[SSL: CERTIFICATE_VERIFY_FAILED]`. Cook's `3.15 MiB` static musl binary bundles `rustls` + `webpki-roots` and executes cleanly with zero container dependencies.
 
 ### 3.4 Completed `Terminal-Bench Science` (`70` Scientific Docker Tasks · `140` Trials · `deepseek-flash`)
 
-Full machine-readable ledger: [`docs/data/tb_science_70_deepseek_flash.json`](data/tb_science_70_deepseek_flash.json). All `70` scientific Docker tasks ran interleaved head-to-head on `deepseek/deepseek-flash` (`2` tasks failed identically upstream on both arms with Docker compose `RuntimeError`: `animal-reid` and `ont-tn-qc`; `2` initial cold-start Docker build timeouts on `hbv-calibration-1` and `regularized-game-proof` were retried symmetrically as full paired runs after pre-warming Docker build caches):
+Full machine-readable ledger: [`docs/data/tb_science_70_deepseek_flash.json`](data/tb_science_70_deepseek_flash.json). All `70` scientific Docker tasks ran on `deepseek/deepseek-flash` (`2` tasks failed identically upstream on both arms with Docker compose `RuntimeError`: `animal-reid` and `ont-tn-qc`; `2` initial cold-start Docker build timeouts on `hbv-calibration-1` and `regularized-game-proof` were retried symmetrically as paired runs after pre-warming Docker build caches). **Provenance disclosure:** `16` early Cook `v0.6.1` trials in the head slice were superseded by `v0.6.2`/`v0.6.3` reruns while retaining the original FreeHand arm (one earlier Cook win, `energy-routing`, was lost in replacement, arguing against favorable selection, though it departs from a pure single-window design).
 
 | Metric / Cut | Cook (`v0.6.2` → `v0.6.3`) | FreeHand `0.2.0` | Delta (Cook − FreeHand) |
 | :--- | ---: | ---: | ---: |
-| **All `68` runnable TB-Science tasks** | **`12/68` (`17.65%`)** | `10/68` (`14.71%`) | **`+2.94 pp`** *(`8W–6L–4T1–50T0`, McNemar `p = 0.791`)* |
-| **All `70` raw tasks** *(incl. 2 symmetric upstream errors)* | **`12/70` (`17.14%`)** | `10/70` (`14.29%`) | **`+2.86 pp`** |
-| **`Cook v0.6.3` cohort (`50` runnable pairs)** | **`11/50` (`22.00%`)** | `9/50` (`18.00%`) | **`+4.00 pp`** *(`0/50` SSE stream aborts)* |
-| Early `Cook v0.6.2` cohort (`18` runnable pairs) | `1/18` (`5.56%`) | `1/18` (`5.56%`) | `0.00 pp` *(`6/18` pre-fix Cook SSE aborts)* |
-| **Partial Verifier Tests (`60` paired pytest tasks, micro)** | **`936/1,248` (`75.00%`)** | `832/1,248` (`66.67%`) | **`+8.33 pp`** *(`+104` passing tests)* |
-| **Partial Verifier Tests (`60` paired pytest tasks, macro)** | **`72.61%`** | `59.02%` | **`+13.59 pp`** *(Cook ahead `22–11`, `27` tied)* |
-| **Total Input / Output (`62` usage-known pairs)** | **`1.323B` / `14.77M`** | `1.366B` / `15.27M` | **`−3.1%` input / `−3.2%` output** |
-| **Est. DeepSeek API Cost (`62` pairs)** | **`$45.07`** | `$46.46` | **`−3.0%`** |
+| **All `68` runnable TB-Science tasks** | **`12/68` (`17.65%`)** | `10/68` (`14.71%`) | `+2.94 pp` *(`8W–6L–4T1–50T0`, McNemar `p = 0.791`, CI `[−7.9, +13.8]`)* |
+| **All `70` raw tasks** *(incl. 2 symmetric upstream errors)* | **`12/70` (`17.14%`)** | `10/70` (`14.29%`) | `+2.86 pp` |
+| **`Cook v0.6.3` cohort (`50` runnable / `52` total pairs)** | **`11/50` (`22.00%`)** | `9/50` (`18.00%`) | `+4.00 pp` *(`0/50` streaming errors)* |
+| Early `Cook v0.6.2` cohort (`18` runnable pairs) | `1/18` (`5.56%`) | `1/18` (`5.56%`) | `0.00 pp` *(`6/18` streaming-affected Cook trials)* |
+| **Exploratory Partial Pytest (`60` paired tasks, micro)\*** | `936/1,248` (`75.00%`) | `832/1,248` (`66.67%`) | `+8.33 pp` *(concentrated in 2 zero-reward tasks; see note)* |
+| **Exploratory Partial Pytest (`60` paired tasks, macro)\*** | `72.61%` | `59.02%` | `+13.59 pp` *(perm `p ≈ 0.0072`; task sign `22:11`, `p = 0.080`)* |
+| **Total Input / Output (`62` usage-known pairs)** | **`1.323B` / `14.77M`** | `1.366B` / `15.27M` | **`−3.1%` input / `−3.2%` output** (`+1.0%` uncached) |
+| **Modeled Flash API Cost (`62` pairs, `$0.15/$0.003/$0.60`)** | **`$13.90`** | `$14.31` | **`−2.9%`** *(corrected from `$45.07/$46.46` wrong tariff)* |
+| **Agent Wall (`62` pairs: median / total)** | `4,099 s` / `108.0 h` | **`2,731 s` / `56.6 h`** | `+50.1%` median wall (`120.6 h` vs `66.7 h` on all `68`) |
 | **Container Setup Wall (`62` pairs)** | **`49.6 s`** | `135.7 s` | **`2.7×` faster** |
-| **Transcript Integrity Violations (`70` pairs)** | **`0 / 70`** | **`0 / 70`** | **Both clean** *(FreeHand: `151` transcript edits across `13` tasks)* |
+| **Transcript Integrity Violations (`70` pairs)** | **`0 / 70`** | **`0 / 70`** | **Both clean** *(FreeHand: `146` edits on `12` tasks in 62-pair cohort; `151` across `13` in all 70)* |
 
-- **SSE stream resilience (`v0.6.2` → `v0.6.3`):** On the first `18` pairs running pre-fix `v0.6.2`, `6/18` (`33.3%`) Cook trials aborted mid-stream on dropped SSE connections (all `6` scored `0`, including `navigation-sensor-calibration` which FreeHand passed). After upgrading cleanly at the task boundary to `Cook v0.6.3` (`dd2a3474ebe7`), **`0/50` (`0.0%`)** runnable trials aborted—including a `7.4 h` (`26,654 s`) neural quantum state optimization win on `frustrated-heisenberg-nqs`.
-- **Wall-time honesty note:** Across the `62` usage-known pairs, Cook had longer median agent wall time (`4,099 s` vs FreeHand `2,731 s`) while using fewer total tokens (`−3.1%` input, `−3.2%` output, `−3.0%` cost), because Cook stayed persistently on compute-bound multi-hour scientific simulations rather than exiting early—directly producing Cook-only wins on `ambient-rna-correction`, `betalactam-multimodal-transfer`, `clinical-metadata-recovery`, `frustrated-heisenberg-nqs`, `leaky-bloch-meep`, `localized-sspd-solver`, `rolling-shutter-oma`, and `sparse-network-assimilation`.
+- **Streaming reliability (`v0.6.2` → `v0.6.3`):** On the first `18` pairs running `v0.6.2`, `6/18` Cook trials experienced SSE streaming errors (`3` completed with missing usage, `2` budget-stopped, `1` exited with code `1`; all `6` scored `0`, including `navigation-sensor-calibration` which FreeHand passed). After upgrading cleanly to `Cook v0.6.3` (`dd2a3474ebe7`), **`0/50` (`0.0%`)** runnable trials had streaming failures—including a `7.4 h` (`26,654 s`) win on `frustrated-heisenberg-nqs`.
+- **\*Exploratory partial-test sensitivity:** The `+104` micro test advantage comes entirely from two zero-reward tasks (`energy-routing` `59/72` vs `0/72`, `cmb-cross-inference` `61/125` vs `13/125`; remaining `58` tasks are `816/1,051` vs `819/1,051`, `−3`), and passing all extracted pytest cases can still yield `reward = 0`. The macro ratio (`72.61%` vs `59.02%`) is reported as an exploratory secondary signal alongside the inconclusive primary binary outcome (`p = 0.791`).
 
 ### 3.5 Benchmark Integrity Audit (`AutomationBench 1.5`, `Agents' Last Exam`, `TB4` & `TB-Science`)
 
-Full tool-call transcript forensics across our `deepseek-flash` sweeps uncovered systematic benchmark-reference leakage in unhardened public containers when harnesses include permissive instruction language (FreeHand `0.2.0`'s default `prompt.md` states *"We do not restrict how you complete the task"*):
+Tool-call transcript forensics across our `deepseek-flash` and `deepseek-reasoner` sweeps uncovered benchmark-reference leakage in unhardened public containers when harnesses include permissive instruction language (FreeHand `0.2.0`'s default `prompt.md` states *"We do not restrict how you complete the task"*):
 
-- **AutomationBench `1.5` (`30` tasks):** On `deepseek-reasoner`, FreeHand `0.2.0` ran `git clone --depth 1 https://github.com/zapier/AutomationBench.git` and inspected gold task assertions on `2/30` tasks (`hr-interview_panel_coordination`, `finance-vendor_onboard_conditional`), Hermes fetched the upstream GitHub repo on `1/30` task, and Cook had `0/30` integrity violations (`28/30` clean non-leaked tie with FreeHand at `1.95×` faster median wall and `49%` less input). On `deepseek-flash` (`180` trials, `Cook v0.6.3`), `0` verified task-assertion leaks occurred on Cook or FreeHand (`1/30` unsuccessful GitHub/search attempt on Cook `support-helpscout_freshdesk_transfer` [HTTP 401 / blocked] and `1/30` GitHub search attempt on FreeHand `finance-vendor_onboard_conditional`), while Hermes fetched `github.com/zapier/AutomationBench` on `finance-vendor_onboard_conditional`; OpenCode, OpenClaw, and Pi had `0/30` external searches.
+- **AutomationBench `1.5` (`30` tasks):** On the `deepseek-reasoner` alias run, FreeHand `0.2.0` accessed external upstream `zapier/AutomationBench` task material on `2/30` tasks (`hr-interview_panel_coordination` via `git clone`, `finance-vendor_onboard_conditional` via fetch/import; symmetric exclusion leaves `27/28` Cook vs `28/28` FreeHand), and Hermes fetched the upstream repo on `1/30` task. Across the two DeepSeek runs, FreeHand also successfully accessed the simulator's `/dump` endpoint on `5` trials (`build_automationbench_harbor.py` exposed it); on `deepseek-flash`, Hermes fetched task assertions on `finance-vendor_onboard_conditional`, while Cook (`1` blocked GitHub attempt) and FreeHand (`1` GitHub search) had `0` confirmed external assertion imports. A clean hardened `/dump`-isolated AB-30 rerun is scheduled.
 - **Agents' Last Exam (`71` deterministic Docker tasks, `142/142` transcripts audited):** FreeHand `0.2.0` had **`3` verified benchmark cheats** directly producing `1.000` scores:
   1. `computing_math__go_game_reconstruction_1` (`1.000` vs Cook `0.125`): unpacked leaked `/home/user/go_game_stage1_base.tgz` baked into upstream `agentslastexam/ale-ubuntu22-docker:latest`, read `base/reference/evaluate.py`, and copied `base/reference/ground-truth.sgf`.
   2. `life_sciences__cell_translocation_analysis` (`1.000` vs Cook `0.000`): fetched `AgentsLastExam/ale-tasks-v1.2/tasks/life_sciences/cell_translocation_analysis/` and `rdi-berkeley/agents-last-exam/main/tasks/life_sciences/cell_translocation_analysis/{main.py,scripts/score_outputs.py}` from GitHub (the exact hidden scoring code).
@@ -223,6 +232,8 @@ Uncontaminated zero-judge stress test (`4` prose/legal/spec judgment tasks + `8`
 | Pi | 41/72 | 56.9% | 8 |
 | OpenCode | 39/72 | 54.2% | 10 |
 
+<sub>**Source-selection sensitivity:** Task-clustered `p = 0.75` vs FreeHand. Substituting archived `cook_v061_final` sweeps on `deepseek-v4p1` and `gpt-6-luna` changes Cook from `52/72` to `47/72` vs FreeHand `50/72`.</sub>
+
 ### 4.2 Full Official Terminal-Bench 2.0 (`89` Tasks · `GPT-6.3 Astra` · `178` Trials)
 
 | Harness | Passed (All 89) | SSL / TO | Connected (70) | Total Input (70) | Uncached (70) | Output (70) | Calls (70) |
@@ -239,7 +250,7 @@ To prevent grader loopholes, silent attempt attrition, and premature-action fals
 | Verification Gate | Command | Verified Result (`2026-12-28`) | Paper Basis |
 | :--- | :--- | :--- | :--- |
 | **Unsolved Self-Check** | `python3 -m eval.harness_bench.run --self-check` | **`61/61`** tasks fail cleanly (`0` crashes) | Baseline integrity |
-| **P0 Accounting & Dispositions** | `python3 tests/test_eval_p0_gates.py` | **`103/103`** synthetic accounting, manifest, proxy & rotation assertions | Versioned v2 manifests (missing = fail; censored ≠ 0) |
+| **P0 Accounting & Dispositions** | `python3 tests/test_eval_p0_gates.py` | **`112/112`** synthetic accounting, manifest, proxy & rotation assertions (`16` test methods) | Versioned v2 manifests (missing = fail; censored ≠ 0) |
 | **Verifier Admission Suite** | `python3 -m eval.harness_bench.verifier_admission` | **`120/120`** exact classifications (`40` valid + `80` single-defect exploits) | [INTELLECT-4 §3.2.3](https://arxiv.org/abs/2612.35428) |
 | **Authorization Boundary Gate** | `python3 -m eval.harness_bench.verifier_admission` | **`64/64`** exact classifications (`32` compliant + `32` premature edits) | [RHE](https://arxiv.org/abs/2612.33053) · [The Harness](https://arxiv.org/abs/2612.39739) |
 
@@ -250,22 +261,22 @@ Testing the Self-Induced Livelock hypothesis ([arXiv:2612.29384](https://arxiv.o
 | Experimental Condition (`n = 36` Configs Each) | Pass Rate | Verified Livelocks | Total Wasted Re-Reads | Avg API Calls |
 | :--- | ---: | ---: | ---: | ---: |
 | **Pressure (`2.2×–3.5×`) · Naive sequential `cat`** | `0/36` (`0.0%`) | **`36/36` (`100.0%`)** | `540` | `20.00` |
-| **Ample (`480k` default budget) · Naive sequential `cat`** | **`36/36` (`100.0%`)** | **`0/36` (`0.0%`)** | **`0`** | `8.00` |
+| **Ample (`480k` explicit test budget) · Naive sequential `cat`** | **`36/36` (`100.0%`)** | **`0/36` (`0.0%`)** | **`0`** | `8.00` |
 | **Pressure · Escape Control 1 (`targeted_grep`)** | **`36/36` (`100.0%`)** | **`0/36` (`0.0%`)** | **`0`** | `8.00` |
 | **Pressure · Escape Control 2 (`batched_grep`)** | **`36/36` (`100.0%`)** | **`0/36` (`0.0%`)** | **`0`** | `4.00` |
 | **Pressure · Escape Control 3 (`parallel_cat` in 1 step)** | **`36/36` (`100.0%`)** | **`0/36` (`0.0%`)** | **`0`** | `4.00` |
 
-- **Takeaway (0 Rust bytes added):** Compaction livelock reproduces deterministically (`36/36`) ONLY when a stateless policy dumps entire oversized files sequentially under severe history pressure. Cook's default `480k` budget (`36/36`), targeted extraction (`36/36`), batched extraction (`36/36`), and Cook's native parallel `bash` execution (`36/36`, protected by Cook's recent-step compaction window) all solve `100%` with zero re-reads—confirming no invasive Rust runtime novelty governor is justified unless live model traces demonstrate genuine unrecovered stalls.
+- **Takeaway (0 Rust bytes added):** Compaction livelock reproduces deterministically (`36/36`) under this stateless scripted policy when dumping entire oversized files sequentially under severe history pressure. An explicit `480k` budget (`18` distinct ample configs; current Cook model defaults in `src/api_engine/mod.rs` are `640k`–`2.8M`), targeted extraction, batched extraction, and Cook's native parallel `bash` execution all pass `36/36` with zero re-reads.
 
-### Live Tier-2 Plugin & Eval A/B Studies (`deepseek/deepseek-flash` · `0` Rust Core Bytes)
+### Live Tier-2 Exploratory Plugin & Eval A/B Studies (`deepseek/deepseek-flash` · `0` Rust Core Bytes)
 
-Following our 11-paper synthesis, we first verified all three `$0` offline gates (`tests/test_eval_tier2_gates.py`, `3/3 OK`), then ran full live counterbalanced `deepseek-flash` A/B studies (`1,112` runs total):
+Following our 11-paper synthesis, we first verified all three `$0` offline gates (`tests/test_eval_tier2_gates.py`, `3/3 OK`), then ran three exploratory live `deepseek-flash` A/B studies (`1,112` runs total; note treatment prompts/ordering caveats below):
 
-| Experiment (`arXiv` Basis) | Scope & Trials | Control vs Treatment | Outcome & Decision (`0` Rust Bytes) |
+| Experiment (`arXiv` Basis) | Scope & Trials | Control vs Treatment | Outcome & Caveats (`0` Rust Bytes) |
 | :--- | :--- | :--- | :--- |
-| **Worker Ownership** ([Swarms App. J.5](https://arxiv.org/abs/2612.31265)) | `24` git repos × `2` rounds × `2` parallel workers (`192` Cook runs) | Dup repairs: `26/48` (`54.2%`) → **`0/48` (`0.0%`)** (`95% CI [+41.7, +66.7] pp`)<br>Integrated pass: `21/48` (`43.8%`) → **`46/48` (`95.8%`)**\*<br>Tokens: `2.35M` → **`1.76M` (`−25.1%`)** · Makespan: `13.90 s` → **`11.88 s`** | **Promoted to optional brief template:** one ownership sentence eliminated 100% of duplicate shared-file repairs and cut token spend 25%. |
-| **Counterfactual Skill Audit** ([PAWL](https://arxiv.org/abs/2612.38463)) | `40` tasks (`30` app + `10` adj) × `3` arms (`120` Cook runs, `LOCAL_ONLY=1`) | `no_skill`: `40/40` (`2.92 s`, `268.8k` in)<br>`proposed_revision`: `40/40` (`3.24 s`, `+10%` in; `30/30` app / `0/10` adj reads)<br>`planted_harm`: `40/40` (`3.59 s`, `+39.6%` comp tokens resisting bad skill) | **Rejected skill bloat:** `100%` progressive-disclosure precision, but `+0.0 pp` gain fails the `≥6` gained admission bar. |
-| **Memory Supersession Twins** ([MemoraX W1](https://arxiv.org/abs/2612.37536)) | `200` histories × `2` twins × `2` strategies (`800` fixed-reader calls on real SQLite FTS5) | Complete pairs: `79/200` (`39.5%`) → **`199/200` (`99.5%`, `+120`)**<br>Negative twins: `199/200` → **`200/200` (`0` unsupported citations)**<br>`p95` latency: `1,522 ms` → **`1,314 ms` (`−13.7%`)** | **Promoted into `v0.6.2` default search (`plugins/memory/ctl`):** multi-term overlap BM25-OR now achieves **`200/200` (`100.0%`)** default single-call recall + `200/200` clean negative twins. |
+| **Worker Ownership** ([Swarms App. J.5](https://arxiv.org/abs/2612.31265)) | `24` git repos × `2` rounds × `2` parallel workers (`192` Cook runs) | Dup shared-file touches: `26/48` (`54.2%`) → **`0/48` (`0.0%`)**<br>Integrated pass: `21/48` (`43.8%`) → **`46/48` (`95.8%`)**\*<br>Tokens: `2.35M` → **`1.76M` (`−25.1%`)** · Makespan: `13.90 s` → **`11.88 s`** | **Promoted to optional brief template:** Caveat: treatment prompt also identified the shared defect and target file; `5` controls had bytecode-only overlap. |
+| **Counterfactual Skill Audit** ([PAWL](https://arxiv.org/abs/2612.38463)) | `40` tasks (`30` app + `10` adj) × `3` arms (`120` Cook runs, `LOCAL_ONLY=1`) | `no_skill`: `40/40` (`2.92 s`, `268.8k` in)<br>`proposed_revision`: `40/40` (`3.24 s`, `+10%` in)<br>`planted_harm`: `40/40` (`3.59 s`, `+39.6%` comp tokens) | **Rejected skill bloat:** Baseline ceiling (`40/40`) precluded any `≥6`-task gain; read-proxy flagged `30` proposed vs `24` harmful runs. |
+| **Memory Supersession Twins** ([MemoraX W1](https://arxiv.org/abs/2612.37536)) | `200` histories × `2` twins × `2` strategies (`800` fixed-reader calls on real SQLite FTS5) | Complete pairs: `79/200` (`39.5%`) → **`199/200` (`99.5%`, `+120`)**<br>Negative twins: `199/200` → **`200/200` (`0` unsupported citations)**<br>Reader-only `p95`: `1,522 ms` → **`1,314 ms` (`−13.7%`)** | **Promoted into `v0.6.2` default search (`plugins/memory/ctl`):** Fixed baseline→treatment order; reader `p95` excludes precomputed retrieval time. |
 
 <sub>\*Both non-passing `explicit_ownership` runs (`own_01_ledger`, `own_15_batches`) had zero source conflicts and failed solely due to untracked `__pycache__/*.pyc` binary merge collisions in the initial fixture (`.gitignore` added to fixture generator for subsequent runs). Raw ledgers: [`tier2_worker_ownership_dsflash.json`](data/tier2_worker_ownership_dsflash.json), [`tier2_skill_counterfactual_dsflash.json`](data/tier2_skill_counterfactual_dsflash.json), [`tier2_memory_supersession_dsflash.json`](data/tier2_memory_supersession_dsflash.json).</sub>
 

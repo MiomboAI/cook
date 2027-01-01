@@ -7,7 +7,7 @@ This page documents every trust boundary, permission guarantee, and limitation p
 ## 1. Shell Execution & OS Isolation
 
 - **Commands run as the OS user running Cook.** Any file, SSH key, credential, local service, or network endpoint accessible to that user can be read or modified by `bash`.
-- **Use OS isolation for untrusted code or multi-tenant hosts.** Run Cook inside Docker, Linux `bwrap`, a dedicated unprivileged Linux user, or a microVM. See copy-pasteable setups in [docs/container.md](docs/container.md).
+- **Use OS isolation for untrusted code or multi-tenant hosts.** Run Cook inside Docker, Linux `bwrap`, a dedicated unprivileged Linux user, or a microVM. See copy-pasteable setups in [docs/container.md](container.md).
 - **Zero approval prompts by design.** Repeated permission dialogs train people to click approve blindly while breaking autonomous multi-step work. Real enforcement belongs in kernel namespaces, mounts, and network policies.
 
 ## 2. Slack & Frontend Trust Boundaries

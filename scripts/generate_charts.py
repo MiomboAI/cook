@@ -158,9 +158,9 @@ def build_plates(hm: dict) -> list[dict]:
             ],
             "footer": [
                 ("Terminal-Bench 2.0 (12m)", "Cook 88.5% (+8.9 pp vs Hermes, p=.012)"),
-                ("Historical 198-Cell Matrix", "4,052 distinct runs · CRUST rebuild underway"),
+                ("9-Model Single-Verifier", "Cook 89.7% macro · 2,646 stock-Harbor runs"),
                 ("TB2-16 vs Vendor CLIs", "Claude Code, Codex, Kimi, Antigravity · p=.016"),
-                ("4 DS Flash Suites (p≥.59)", "AB 96.7% tie · TB4 40.7% · TB-Sci 17.6% · ALE 61.6%"),
+                ("4 DS Flash Suites (p≥.22)", "AB-30 hard. 0 leaks · TB4 40.7% · ALE 61.6%"),
             ],
         },
         {
@@ -198,10 +198,10 @@ def build_plates(hm: dict) -> list[dict]:
                 },
             ],
             "footer": [
-                ("BEAM 10M (5 Corpora)", "Cook 70.0% (+17.8 pp vs FH, p=.063) · 19.6 s"),
+                ("BEAM 10M Holdout (10c)", "Dev 70.0% · Untouched 69.5% vs FH 47.1% (p=.002)"),
                 ("MemoryAgentBench 361", "Cook 93.4% (+6.4 pp vs FH, p=.005) · 4.3 s"),
-                ("LongMemEval-S 500", "FH 94.0% vs Cook 92.8% (p=.345, −26% cost)"),
-                ("FrontierMemory v1.2", "Flash 68.9% vs 13.3% (p≤.008) · ~$2.48 dream"),
+                ("LongMemEval-S 500 A/A", "FH 94.0% vs Cook 92.7% mean (4–5.8% A/A flips)"),
+                ("FrontierMemory (k=3)", "Flash 68.9% vs 13.3% (6/45, p=.0029) · ~$2.48"),
             ],
         },
         {
@@ -261,7 +261,7 @@ def build_plates(hm: dict) -> list[dict]:
                 },
             ],
             "footer": [
-                ("3.15 MiB Binary (v0.6.3)", "Static musl Rust · zero Node/Python in core"),
+                ("3.15 MiB Binary (v0.7.0)", "Static musl Rust · zero Node/Python in core"),
                 ("3.83 MiB Tree RAM", "9.6× lighter than FreeHand · 398× vs OpenClaw"),
                 ("60 ms 5-Step Loop", "5.8× faster than FreeHand · 275× vs OpenClaw"),
                 ("Ubuntu 22.04 Container", "0 ms local SSE mock · 10/10 trials (v0.6.1)"),

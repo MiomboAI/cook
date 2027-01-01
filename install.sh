@@ -4,7 +4,7 @@
 #   curl -LsSf https://raw.githubusercontent.com/MiomboAI/cook/main/install.sh | sh
 #
 # Optional environment variables:
-#   COOK_VERSION   Release tag to install (default: v0.6.1)
+#   COOK_VERSION   Release tag to install (default: v0.7.0)
 #   COOK_BIN_DIR   Destination directory  (default: $HOME/.local/bin)
 #
 # For full agent-assisted setup (Slack, Board UI, always-on systemd/LaunchAgent,
@@ -12,7 +12,7 @@
 #   "Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md and set up Cook for me."
 set -eu
 
-VERSION="${COOK_VERSION:-v0.6.1}"
+VERSION="${COOK_VERSION:-v0.7.0}"
 BIN_DIR="${COOK_BIN_DIR:-${HOME}/.local/bin}"
 BASE_URL="https://github.com/MiomboAI/cook/releases/download/${VERSION}"
 
@@ -90,5 +90,5 @@ case ":${PATH}:" in
     ;;
 esac
 echo ""
-echo "Next — let your existing coding agent finish Slack/Board setup, or run a local mock:"
-echo "  Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md and set up Cook for me."
+echo "Next — hand INSTALL.md to Antigravity, Claude Code, or Codex to wire your signed-in CLI:"
+echo "  Read https://raw.githubusercontent.com/MiomboAI/cook/main/INSTALL.md and set up Cook with this signed-in CLI and my subscription."

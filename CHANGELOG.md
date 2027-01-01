@@ -3,6 +3,18 @@
 All notable changes to Cook are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2027-01-01
+
+### Fixed
+- **Universal `SILENCE` / `NO_REPLY` suppression (`src/kernel/reply.rs`, `src/kernel/worker.rs`):** Fixed a kernel leak where returning `SILENCE` (or wrapped forms like `` `SILENCE` ``, `[SILENCE]`, `**SILENCE**`, `silence.`, or `NO_REPLY`) on non-ambient channel thread replies posted the literal word `"SILENCE"` instead of posting nothing, while continuing to pass literal `NO_UPDATE`, `HEARTBEAT_OK`, and prose containing `"SILENCE"`. Zero net static binary size growth (`3,306,600` B / `3.15 MiB` musl).
+
+### Added
+- **1-arg Slack emoji acknowledgment (`plugins/comms/slack/ctl`, `plugins/comms/slack/slack_lib.py`, `plugins/comms/slack/plugin.json`):** Added `cook ctl comms slack react <emoji>` / `unreact <emoji>` shorthand auto-targeting `$COOK_ADDR` + `$COOK_EVENT_ID`, idempotent handling for `already_reacted` and `no_reaction`, and a prompt hint enabling silent emoji acknowledgments (`react <emoji>` + `SILENCE`).
+- **Preprint v7 (`paper/cook_paper.pdf`, 33 pages) & full 2027-01-01 benchmark audit:** Unified canonical PDF across GitHub and `miombo.com`, permanently withdrew pre-blinding v6 LongMemEval-S scores, added true same-config LongMemEval-500 A/A repeats (`461/500`, `465/500`; `4.0%–5.8%` flips), prespecified untouched BEAM 10M holdout (`chats 6–10`: Cook `69.52%` vs FreeHand `47.08%`, combined 10-corpus `p = 0.00195`), `k=3` frozen FrontierMemory v1.2 controls (`6/45 = 13.33%` vs `31/45 = 68.89%` dreaming, exact 15-task perm `p = 0.0029`), hardened AutomationBench 1.5 (`X-Verifier-Token` HTTP 403 `/dump` + stripped client rubric: `0/60` leaks; FreeHand `29/30` vs Cook `25/30`, `p = 0.219`, Cook `1.35×` faster & `6.7%` cheaper), and a 9-model (`2,646`-trial) 100% single-verifier stock-Harbor reconciliation table.
+
+### Changed
+- Updated `install.sh` default release tag to `v0.7.0` with subscription-first CLI onboarding hint.
+
 ## [0.6.3] - 2026-12-29
 
 ### Changed

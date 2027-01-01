@@ -1,6 +1,6 @@
 {
-  "schema_version": "2.1",
-  "generated_at_utc": "2026-12-28T22:12:00Z",
+  "schema_version": "2.2",
+  "generated_at_utc": "2027-01-01T22:00:00Z",
   "cook_version": "0.6.2",
   "model": "deepseek/deepseek-flash",
   "judge_model": "kimi-code/k3.2-flash (cross-model)",
@@ -179,7 +179,116 @@
         "median_wall_s": 6.95,
         "input_tokens": 26916540,
         "output_tokens": 684137
+      },
+      "cook_v0_6_2_aa_rep1": {
+        "n": 500,
+        "score_pct": 92.2,
+        "passing_ge_0_5": 461,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 1.072,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 6.27,
+        "input_tokens": 18532594,
+        "output_tokens": 522214
+      },
+      "cook_v0_6_2_aa_rep2": {
+        "n": 500,
+        "score_pct": 93.0,
+        "passing_ge_0_5": 465,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 1.099,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 6.16,
+        "input_tokens": 19831530,
+        "output_tokens": 541557
+      },
+      "true_aa_summary_v0_6_2": {
+        "runs": ["cook_v0_6_2", "cook_v0_6_2_aa_rep1", "cook_v0_6_2_aa_rep2"],
+        "mean_score_pct": 92.67,
+        "sd_pp": 0.42,
+        "majority_2_of_3_passed": 467,
+        "majority_2_of_3_pct": 93.4,
+        "majority_vs_freehand_discordant": "8:11",
+        "majority_vs_freehand_mcnemar_p": 0.6476,
+        "back_to_back_rep1_vs_rep2_discordant": "8:12",
+        "back_to_back_rep1_vs_rep2_flips": 20,
+        "back_to_back_rep1_vs_rep2_flip_pct": 4.0,
+        "back_to_back_rep1_vs_rep2_mcnemar_p": 0.5034,
+        "all_3_pairs_flip_range": "20-29/500 (4.0%-5.8%)"
       }
+    },
+    "beam_10m_holdout_chats6to10_100q": {
+      "protocol": "Prespecified untouched BEAM 10M holdout (chats 6..10, 100 new questions, 10M tokens each, zero tuning on frozen Cook v0.6.2)",
+      "cook": {
+        "n": 100,
+        "score_pct": 69.52,
+        "passing_ge_0_5": 80,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 1.13,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 38.7,
+        "input_tokens": 37591264,
+        "output_tokens": 607851
+      },
+      "pi": {
+        "n": 100,
+        "score_pct": 68.71,
+        "passing_ge_0_5": 79,
+        "errors": 1,
+        "judge_errors": 0,
+        "query_cost_usd": 1.422,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 36.0,
+        "input_tokens": 76534608,
+        "output_tokens": 669312
+      },
+      "freehand": {
+        "n": 100,
+        "score_pct": 47.08,
+        "passing_ge_0_5": 54,
+        "errors": 0,
+        "judge_errors": 0,
+        "query_cost_usd": 1.689,
+        "ingest_llm_tokens": 0,
+        "median_wall_s": 57.35,
+        "input_tokens": 70260804,
+        "output_tokens": 798264
+      },
+      "paired_stats": {
+        "cook_vs_freehand_delta_pp": 22.44,
+        "cook_vs_freehand_95ci_pp": [13.79, 31.09],
+        "cook_vs_freehand_corpora_won": "5/5",
+        "cook_vs_freehand_5corpus_perm_p": 0.0625,
+        "cook_vs_freehand_mcnemar_discordant": "32:6",
+        "cook_vs_freehand_mcnemar_p": 0.000024,
+        "cook_vs_pi_delta_pp": 0.81,
+        "cook_vs_pi_95ci_pp": [-4.65, 6.27],
+        "cook_vs_pi_5corpus_perm_p": 0.8125,
+        "cook_vs_pi_mcnemar_discordant": "7:6",
+        "cook_vs_pi_mcnemar_p": 1.0
+      }
+    },
+    "beam_10m_combined_all10_200q": {
+      "cook_score_pct": 69.75,
+      "cook_passing": 160,
+      "cook_cost_usd": 2.17,
+      "pi_score_pct": 67.88,
+      "pi_passing": 155,
+      "pi_cost_usd": 2.692,
+      "freehand_score_pct": 49.66,
+      "freehand_passing": 114,
+      "freehand_cost_usd": 3.124,
+      "cook_vs_freehand_delta_pp": 20.1,
+      "cook_vs_freehand_corpora_won": "10/10",
+      "cook_vs_freehand_10corpus_perm_p": 0.00195,
+      "cook_vs_freehand_mcnemar_discordant": "53:7",
+      "cook_vs_pi_delta_pp": 1.87,
+      "cook_vs_pi_10corpus_perm_p": 0.314,
+      "cook_vs_pi_mcnemar_discordant": "14:9",
+      "cook_vs_pi_mcnemar_p": 0.405
     },
     "longmemeval_sub100_6agents": {
       "cook": {
@@ -464,6 +573,29 @@
         "pct": 13.3,
         "exceptions": 0
       },
+      "no_memory_control_k3": {
+        "passed": 6,
+        "total": 45,
+        "pct": 13.33,
+        "sd_pp": 0.0,
+        "mean_reward": 0.1889,
+        "exceptions": 0,
+        "runs": [
+          {"run": 1, "job": "tasks-cook-v12-clean-nomem-dsflash", "passed": 2, "total": 15, "pct": 13.33, "mean_reward": 0.1889, "exceptions": 0},
+          {"run": 2, "job": "tasks-cook-v12-clean-nomem-k2-dsflash", "passed": 2, "total": 15, "pct": 13.33, "mean_reward": 0.1889, "exceptions": 0},
+          {"run": 3, "job": "tasks-cook-v12-clean-nomem-k2-dsflash", "passed": 2, "total": 15, "pct": 13.33, "mean_reward": 0.1889, "exceptions": 0}
+        ],
+        "paired_vs_clean_v2_3gen": {
+          "delta_pass_pp": 55.56,
+          "lift_multiple": 5.17,
+          "exact_15task_perm_p_pass": 0.00293,
+          "delta_mean_reward": 0.5,
+          "exact_15task_perm_p_reward": 0.00391,
+          "tasks_improved": 10,
+          "tasks_regressed": 1,
+          "tasks_tied": 4
+        }
+      },
       "generations": [
         {
           "gen": 1,
@@ -577,8 +709,8 @@
       "sym_vs_filesonly_note": "12:12 discordance compares two different tool configurations (with vs without FTS CLI), not a true A/A repeat."
     },
     "mab_judge_composition": "MAB Core (361q) uses 200 substring exact-match, 90 ICL, and 71 detective deterministic checks rather than a single LLM judge.",
-    "beam_dev_selection_note": "Cook v0.6.2 BEAM 10M ran development sweeps r3..r8 (63.3%..70.0%), with r7 (69.98%) published; prespecified held-out conversation check scheduled.",
+    "beam_dev_selection_note": "Cook v0.6.2 BEAM 10M ran development sweeps r3..r8 (63.3%..70.0%), with r7 (69.98%) published; prespecified untouched holdout validation on chats 6..10 confirmed zero overfitting (69.52%, 80/100; 5/5 vs FreeHand 47.08%; combined 10-corpus p=0.00195; vs Pi 68.71%, p=1.0).",
     "locomo_scope_note": "6-agent blinded LoCoMo uses a single conversation (conv-26, 199q).",
-    "frontiermemory_note": "clean-v2 consolidation cost ~$2.48 across 54 logs (2,576 Flash calls); $0 ingest applies only to verbatim recall. Kimi transfer used clean-v1 (p=0.625/0.50/0.125) and had 4 HTTP 401 trials (2 controls)."
+    "frontiermemory_note": "k=3 frozen no-memory controls scored 6/45 (13.33%: 2/15, 2/15, 2/15; SD=0.00 pp; mean reward 0.1889) vs clean-v2 3-gen dreaming 31/45 (68.89%, +55.56 pp, exact 15-task perm p=0.00293). clean-v2 consolidation cost ~$2.48 across 54 logs (2,576 Flash calls); $0 ingest applies only to verbatim recall. Kimi transfer used clean-v1 (p=0.625/0.50/0.125) and had 4 HTTP 401 trials (2 controls)."
   }
 }

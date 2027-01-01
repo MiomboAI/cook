@@ -1,9 +1,17 @@
 {
-  "schema_version": "3.6",
+  "schema_version": "3.7",
   "updated": "2027-01-01",
-  "cook_version": "0.6.3",
+  "cook_version": "0.7.0",
   "work": {
-    "subtitle": "Historical 198-cell fixed-model matrix (see CRUST verifier caveat) + 12-model TB2 + 7-model 1st-party CLI TB2 showdown + 4 completed DeepSeek Flash FreeHand suites (statistically inconclusive pairwise accuracy, p >= 0.59)",
+    "subtitle": "9-model single-verifier stock-Harbor matrix (89.7% macro) + 12-model TB2 + 7-model 1st-party CLI showdown + 4 DeepSeek Flash FreeHand suites (hardened AB-30 0/60 leaks; pairwise accuracy inconclusive p >= 0.22)",
+    "homogeneous_9models_stock_harbor": {
+      "cook": 89.69,
+      "freehand": 84.26,
+      "hermes": 83.67,
+      "opencode": 83.67,
+      "openclaw": 80.7,
+      "pi": 75.75
+    },
     "uniform_198_11models": {
       "cook": 90.2,
       "freehand": 84.2,
@@ -228,7 +236,7 @@
       "efficiency_62_pairs_freehand_est_cost_usd": 14.31
     },
     "freehand_5_suites_status": {
-      "automationbench_1_5": "Complete (540 trials across deepseek-flash, deepseek-reasoner alias [served deepseek-flash] & GLM 5.4; on deepseek-flash Cook v0.6.3 ties 3-way at 29/30 [96.7%] with FreeHand & OpenCode, 1.80x faster & 20.6% cheaper than FreeHand [Pi fastest 72.5s; OpenCode cheapest $0.50])",
+      "automationbench_1_5": "Complete (540 trials across deepseek-flash, deepseek-reasoner alias & GLM 5.4 + 60 hardened B4 trials with /dump 403 & stripped client rubric: 0/60 leaks; FreeHand 29/30 vs Cook 25/30 all-30 ITT p=0.219 [28/29 vs 25/29 conn. p=0.375], Cook 1.35x faster & 6.7% cheaper [$0.873 vs $0.936])",
       "agents_last_exam": "Complete (142 interleaved trials on 71 deterministic Docker tasks, deepseek-flash; statistically inconclusive: Raw 71 Cook 60.55% vs FreeHand 62.66% [-2.11 pp, p=0.609]; Clean 68 Cook 61.57% vs 61.01% [+0.56 pp, p=0.885]; DQ 71 Cook 60.55% vs 58.43% [+2.12 pp, p=0.591]; 40% less total input, +23.7% uncached input, 3x fewer timeouts; Cook 0/71 vs FreeHand 3 cheats + 3 hunts)",
       "terminal_bench_4": "Complete (126 trials on 63 core Docker tasks, deepseek-flash; statistically inconclusive: Cook 24/59 [40.68%] vs FreeHand 0.2.0 21/59 [35.59%] [+5.08 pp, McNemar p=0.648]; 23/55 [41.82%] vs 21/55 [38.18%] excl. 4 FreeHand SSL crashes [p=0.815]; -7.5% total input but +141.8% uncached input / +12.2% est. cost [$9.08 vs $8.09]; 0 cheats both arms)",
       "terminal_bench_science": "Complete (140 interleaved trials on 70 scientific Docker tasks, deepseek-flash; statistically inconclusive binary lead: Cook 12/68 [17.65%] vs FreeHand 0.2.0 10/68 [14.71%] [+2.94 pp, 95% CI -7.9 to +13.8 pp, McNemar p=0.791]; 12/70 vs 10/70 raw; Cook v0.6.3 cohort 11/50 [22.0%] vs 9/50 [18.0%] with 0/50 streaming errors vs 6/18 on v0.6.2; exploratory partial pytest 75.0% vs 66.7% micro [concentrated in 2 zero-reward tasks] & 72.6% vs 59.0% macro; -3.1% input, -2.9% est. cost [$13.90 vs $14.31 on Flash tariff]; 0/70 cheats both arms)",
@@ -369,10 +377,23 @@
         "input_tokens": 26916540
       },
       "mcnemar_p": 0.3449,
-      "mcnemar_p_v0_6_1_sym": 0.4049
+      "mcnemar_p_v0_6_1_sym": 0.4049,
+      "true_aa_3run_mean_pct": 92.67,
+      "true_aa_flips_pct_range": "4.0%-5.8%"
+    },
+    "beam_10m_holdout_chats6to10": {
+      "cook_pct": 69.52,
+      "pi_pct": 68.71,
+      "freehand_pct": 47.08,
+      "combined_10corpora_cook_pct": 69.75,
+      "combined_10corpora_freehand_pct": 49.66,
+      "combined_10corpora_perm_p": 0.00195
     },
     "frontiermemory_v1_2_clean_3gen": {
       "deepseek_flash_nomem_pct": 13.3,
+      "deepseek_flash_nomem_k3_passed": 6,
+      "deepseek_flash_nomem_k3_total": 45,
+      "deepseek_flash_nomem_k3_perm_p": 0.00293,
       "deepseek_flash_dream_3gen_mean_pct": 68.9,
       "deepseek_flash_lift": 5.2,
       "deepseek_flash_clean_v1_prior_pct": 55.6,
@@ -482,5 +503,5 @@
   },
   "cook_binary_logical_mib": 3.15,
   "cook_binary_bytes": 3306600,
-  "cook_binary_sha256_prefix": "dd2a3474ebe7"
+  "cook_binary_sha256_prefix": "f83a26438a4b"
 }

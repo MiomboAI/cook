@@ -17,7 +17,7 @@ You can run Cook **entirely on top of your existing coding CLI and subscription*
 Cook lives in Slack out of the box (or a local web board or terminal), keeps every conversation verbatim in plain files you can search months later, and lets you write front-ends or plugins in stdlib Python—no `pip` or build step.
 
 **Prefer an API key?**
-Cook's direct engine is a single **3.15 MiB** (`v0.6.3`) static Rust binary built around [the Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) that less is more: two tools (`bash` and `view_image`), no approval popups, and no artificial self-blocking. You enforce the sandbox at the OS ([Security](docs/security.md) · [Containers](docs/container.md)).
+Cook's direct engine is a single **3.15 MiB** (`v0.7.0`) static Rust binary built around [the Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) that less is more: two tools (`bash` and `view_image`), no approval popups, and no artificial self-blocking. You enforce the sandbox at the OS ([Security](docs/security.md) · [Containers](docs/container.md)).
 
 ## Get started
 
@@ -30,7 +30,7 @@ Use it for chat and any workers. Leave paid API fallback off.
 Show me how to start a conversation.
 ```
 
-[Setup guide](INSTALL.md) · [Run in a container](docs/container.md) · [Website](https://miombo.com/cook/)
+[Setup guide](INSTALL.md) · [Run in a container](docs/container.md) · [24s Demo](https://miombo.com/cook/film/) · [Website](https://miombo.com/cook/)
 
 ## Benchmarks
 
@@ -58,8 +58,8 @@ Show me how to start a conversation.
 <details>
 <summary>Task scores, losses and setup failures</summary>
 
-- **Historical `198`-cell fixed-model matrix (`11` models × `6` agents × `TB2-16`, `CRUST-18`, `Compile-15`):** Cook averages **`90.2%`** equal-suite macro (`89.6%` micro) vs FreeHand `0.1.3` `84.2%`, OpenCode `83.7%`, Hermes `83.7%`, OpenClaw `80.7%`, Pi `77.0%`. On 12-model `TB2-16` (`1,152` runs), Cook leads at **`88.5%`** (`+8.9 pp` over Hermes, task-clustered `p = 0.0117`) and leads 1st-party CLIs on `TB2-16` (`86.6%` vs `77.7%`, `p = 0.0156`). **Key caveats & reversals:** `CRUST-18` mixed two verifier/timeout setups (`360 s` vs `1,800 s`, incl. within Astra; clean rebuild underway); Hermes led `CRUST-18` (`85.4%` vs `81.8%`); excluding `2` missing-CA containers narrows the 11-model cube Cook–FreeHand gap to `+2.36 pp` (`p = 0.166`); on full `TB2-89` (`GPT-6.3 Astra`), Cook won `73/89` vs `61/89` (`16` FreeHand TLS crashes), while FreeHand edged the `70` connected pairs (`60/70` vs `58/70`) as Cook used `38%` less input.
-- **FreeHand README suites on `deepseek-flash` (`4` complete — all pairwise accuracy diffs statistically inconclusive, `p ≥ 0.59`):** **`AutomationBench 1.5`** (`30` tasks, `6` agents): Cook `v0.6.3`, FreeHand `0.2.0`, and OpenCode tied `29/30` (`96.7%`, `p = 1.0`; Cook `1.80×` faster & `20.6%` cheaper vs FreeHand; Pi fastest `72.5 s`; OpenCode cheapest `$0.50`; prior `deepseek-reasoner` alias run served `deepseek-flash`: `27/28` vs `28/28` on symmetric clean exclusion); **`Agents' Last Exam`** (`71` tasks, `2` agents): raw Cook trailed **`60.55%` vs `62.66%`** (`p = 0.609`), narrowly led clean-68 (`61.57%` vs `61.01%`, `p = 0.885`) and DQ-71 (`60.55%` vs `58.43%`, `p = 0.591`) with `40%` less total input (`+23.7%` uncached) and `0/71` vs `3` flagged FreeHand cheats ([docs/benchmarks.md §3.2](docs/benchmarks.md#32-completed-agents-last-exam-71-deterministic-docker-tasks--142-trials--deepseek-flash)); **`Terminal-Bench 4`** (`63` core, `2` agents): Cook `24/59` (`40.68%`) vs FreeHand `21/59` (`35.59%`, `+5.08 pp`, `p = 0.648`; SSL-55 `23/55` vs `21/55`, `p = 0.815`; `−7.5%` total input, `+141.8%` uncached / `+$0.99` modeled cost; `0` cheats) ([docs/benchmarks.md §3.3](docs/benchmarks.md#33-completed-terminal-bench-4-63-core-docker-tasks--126-trials--deepseek-flash)); **`Terminal-Bench Science`** (`70` tasks, `2` agents): Cook `12/68` (`17.65%`) vs FreeHand `10/68` (`14.71%`, `+2.94 pp`, `p = 0.791`; `12/70` vs `10/70` raw; `v0.6.3` cohort `11/50` vs `9/50` with `0/50` streaming errors vs `6/18` on `v0.6.2`; Flash tariff `$13.90` vs `$14.31` [`−2.9%`]; `0/70` cheats) ([docs/benchmarks.md §3.4](docs/benchmarks.md#34-completed-terminal-bench-science-70-scientific-docker-tasks--140-trials--deepseek-flash)); `OSWorld 2.1` awaits gated HF assets.
+- **Historical `198`-cell fixed-model matrix & `9`-model single-verifier stock-Harbor subset:** Across all `11` models (`3,234` runs), Cook averages **`90.2%`** equal-suite macro (`89.6%` micro) vs FreeHand `0.1.3` `84.2%`, OpenCode `83.7%`, Hermes `83.7%`, OpenClaw `80.7%`, Pi `77.0%`. Isolating the **`9` already-homogeneous single-verifier stock-Harbor models (`2,646` runs, `1,800 s` CRUST-18)** removes all verifier heterogeneity: Cook leads at **`89.69%`** macro (`393/441`) vs FreeHand `84.26%`, Hermes `83.67%`, OpenCode `83.67%`, OpenClaw `80.70%`, Pi `75.75%` (on CRUST-18 alone: Hermes **`85.2%`** [`138/162`], FreeHand `83.3%`, Cook `80.9%`). On 12-model `TB2-16` (`1,152` runs), Cook leads at **`88.5%`** (`+8.9 pp` over Hermes, task-clustered `p = 0.0117`) and leads 1st-party CLIs on `TB2-16` (`86.6%` vs `77.7%`, `p = 0.0156`). **Key caveats & reversals:** excluding `2` missing-CA containers narrows the 11-model cube Cook–FreeHand gap to `+2.36 pp` (`p = 0.166`); on full `TB2-89` (`GPT-6.3 Astra`), Cook won `73/89` vs `61/89` (`16` FreeHand TLS crashes), while FreeHand edged the `70` connected pairs (`60/70` vs `58/70`) as Cook used `38%` less input.
+- **FreeHand README suites on `deepseek-flash` (`4` complete — all pairwise binary accuracy diffs statistically inconclusive, `p ≥ 0.22`):** **`AutomationBench 1.5`** (`30` tasks): unhardened 6-agent 3-way tie at `29/30` (`96.7%`, Cook `1.80×` faster & `20.6%` cheaper vs FreeHand; Pi fastest `72.5 s`; OpenCode cheapest `$0.50`); **hardened Phase B4 rerun** (`/dump` HTTP `403` + stripped client rubric, `0/60` leaks): FreeHand `29/30` vs Cook `25/30` all-30 ITT (`p = 0.219`; `28/29` vs `25/29` connected, `p = 0.375`), with Cook `1.35×` faster (`127.0 s` vs `171.7 s`) and `6.7%` cheaper (`$0.873` vs `$0.936`); **`Agents' Last Exam`** (`71` tasks): raw Cook trailed **`60.55%` vs `62.66%`** (`p = 0.609`), narrowly led clean-68 (`61.57%` vs `61.01%`, `p = 0.885`) and DQ-71 (`60.55%` vs `58.43%`, `p = 0.591`) with `40%` less total input (`+23.7%` uncached) and `0/71` vs `3` flagged FreeHand cheats ([docs/benchmarks.md §3.2](docs/benchmarks.md#32-completed-agents-last-exam-71-deterministic-docker-tasks--142-trials--deepseek-flash)); **`Terminal-Bench 4`** (`63` core): Cook `24/59` (`40.68%`) vs FreeHand `21/59` (`35.59%`, `+5.08 pp`, `p = 0.648`; SSL-55 `23/55` vs `21/55`, `p = 0.815`; `−7.5%` total input, `+141.8%` uncached / `+$0.99` modeled cost; `0` cheats) ([docs/benchmarks.md §3.3](docs/benchmarks.md#33-completed-terminal-bench-4-63-core-docker-tasks--126-trials--deepseek-flash)); **`Terminal-Bench Science`** (`70` tasks): Cook `12/68` (`17.65%`) vs FreeHand `10/68` (`14.71%`, `+2.94 pp`, `p = 0.791`; `v0.6.3` cohort `11/50` vs `9/50` with `0/50` streaming errors vs `6/18` on `v0.6.2`; Flash tariff `$13.90` vs `$14.31` [`−2.9%`]; `0/70` cheats) ([docs/benchmarks.md §3.4](docs/benchmarks.md#34-completed-terminal-bench-science-70-scientific-docker-tasks--140-trials--deepseek-flash)); `OSWorld 2.1` awaits gated HF assets.
 - **Full tables, caveats, raw JSON & reproduction:** [docs/benchmarks.md](docs/benchmarks.md) · [docs/running-benchmarks.md](docs/running-benchmarks.md) · [docs/data/](docs/data/) · [miombo.com/cook/benchmarks/](https://miombo.com/cook/benchmarks/)
 
 </details>
@@ -68,11 +68,11 @@ Show me how to start a conversation.
 <summary>Dreaming, recall and what the scores measure</summary>
 
 - **Blinded 6-agent verbatim recall (`Cook v0.6.2` on `deepseek-flash`, 0 leaks, `$0` ingest LLM tokens — `85.7%` 4-suite macro mean vs Hermes `83.9%` [exploratory `p ≈ 0.31`], Pi `82.3%`, OpenClaw `81.0%`, OpenCode `79.5%`, FreeHand `78.8%`; Hermes memory costs quarantined due to `cached > input` telemetry bug):**
-  - **BEAM `10M` (`100q`):** Cook **`70.0%`** (`80/100` pass, `$1.04`, **`19.6 s`** med) vs Pi `67.1%` (`p = 0.313`), Hermes `64.8%`, OpenClaw `60.5%`, OpenCode `59.1%`, FreeHand `52.2%` (`$1.44`, `36.9 s`, 5-corpus `p = 0.0625`).
+  - **BEAM `10M` (`100q` dev + `100q` untouched holdout chats 6–10):** Dev: Cook **`70.0%`** (`80/100`, `$1.04`, **`19.6 s`** med) vs Pi `67.1%`, Hermes `64.8%`, OpenClaw `60.5%`, OpenCode `59.1%`, FreeHand `52.2%`. **Prespecified untouched holdout (`chats 6–10`, zero tuning on frozen `v0.6.2`):** Cook **`69.5%`** (`80/100`, `$1.13`) vs Pi `68.7%` (`p = 1.0`, `50.9%` less input) vs FreeHand **`47.1%`** (`5/5` holdout corpora; **combined `10/10` corpora `69.8%` vs `49.7%`, exact 10-corpus `p = 0.00195`**).
   - **MemoryAgentBench Core (`361q`, deterministic judges):** Cook **`93.4%`** (`337/361`, `0` err, **`4.3 s`** med, `$0.94`) vs Hermes `90.3%` (context-clustered `p = 0.172`), OpenClaw `88.9%`, Pi `88.1%`, FreeHand `87.0%` (`+6.4 pp`, context-clustered `p = 0.0049`), OpenCode `85.6%`.
-  - **LongMemEval-S Sub100 (`100q`) & Full `500q`:** Cook leads 6-agent Sub100 at **`96.0%`** (`5.8 s`, `$0.22`) vs FreeHand `94.0%`, Pi `93.0%`, OpenClaw `93.0%`, Hermes `92.0%`, OpenCode `91.0%`. On full `500q`, **FreeHand leads numerically (`94.0%`, `$1.40`, `7.0 s`) vs Cook `v0.6.2` (`92.8%`, `$1.04`, `5.1 s`; exact McNemar `p = 0.345`, CI `[−3.27, +0.87] pp`)** while Cook spends `26%` less and reads `35%` fewer input tokens.
+  - **LongMemEval-S Sub100 (`100q`) & Full `500q` (+ true A/A repeats):** Cook leads 6-agent Sub100 at **`96.0%`** (`5.8 s`, `$0.22`) vs FreeHand `94.0%`, Pi `93.0%`, OpenClaw `93.0%`, Hermes `92.0%`, OpenCode `91.0%`. On full `500q`, **FreeHand leads numerically (`94.0%`, `$1.40`, `7.0 s`) vs Cook `v0.6.2` (`92.8%`, `$1.04`, `5.1 s`; exact McNemar `p = 0.345`)**, while two exact same-config A/A repeats of frozen Cook scored `461/500` (`92.2%`) and `465/500` (`93.0%`) (`92.67%` 3-run mean, `4.0%–5.8%` A/A flips vs `5.6%` Cook-vs-FreeHand flips; Cook `26%` cheaper and `35%` fewer input tokens).
   - **LoCoMo (`conv-26`, `199q`, single conversation):** Hermes leads (`88.4%`, `46.4 s`); Cook **`83.4%`** (**`4.0 s`**, `$0.32`) ahead of OpenCode `82.4%`, FreeHand `81.9%`, OpenClaw `81.4%`, Pi `80.9%`.
-- **FrontierMemory v1.2 (Dreaming · clean matched-prompt 3-gen protocol, `15` held-out tasks, `~$2.48` offline Flash consolidation cost):** Pure `deepseek-flash` `clean-v2` dreaming lifted strict passes from **`13.3%`** (`2/15` shared control) to **`68.9%`** mean (`10/15`, `10/15`, `11/15` — **`5.2×`**, individual exact `p = 0.0078, 0.0078, 0.0039`). Prior `clean-v1` notes tested on `kimi-k3.1-pro` moved `6.7% → 24.4%` (`p = 0.625/0.50/0.125`, `4` HTTP 401 trials).
+- **FrontierMemory v1.2 (Dreaming · clean matched-prompt 3-gen protocol, `15` held-out tasks, `~$2.48` offline Flash consolidation cost):** Pure `deepseek-flash` `clean-v2` dreaming lifted strict passes from **`13.3%`** (`6/45` across **`k=3` frozen no-memory controls**: `2/15 × 3`, `SD = 0.0 pp`) to **`68.9%`** mean (`31/45`: `10/15`, `10/15`, `11/15` — **`5.2×`**, exact 15-task two-sided sign-flip permutation **`p = 0.0029`**). Prior `clean-v1` notes tested on `kimi-k3.1-pro` moved `6.7% → 24.4%` (`p = 0.625/0.50/0.125`, `4` HTTP 401 trials).
 - **Full tables, caveats, raw JSON & audit trail:** [docs/memory.md](docs/memory.md) · [docs/data/memory_blinded_deepseek_flash.json](docs/data/memory_blinded_deepseek_flash.json) · [arXiv:2610.29823](https://arxiv.org/abs/2610.29823) · [arXiv:2610.34073](https://arxiv.org/abs/2610.34073)
 
 </details>
@@ -114,14 +114,16 @@ cargo build --release && ./target/release/cook selftest
 ```
 
 - **Docs:** [Benchmarks](docs/benchmarks.md) · [Running Benchmarks](docs/running-benchmarks.md) · [Memory](docs/memory.md) · [Performance](docs/performance.md) · [Design](docs/design.md) · [Architecture](ARCHITECTURE.md) · [Plugins](PLUGINS.md) · [Security](docs/security.md) · [Containers](docs/container.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
-- **Research:** [Preprint v6 (PDF — erratum: LongMemEval-S section superseded by 0-leak blinded runs; v7 in preparation)](paper/cook_paper.pdf) · [Interactive Explorer](https://miombo.com/cook/benchmarks/) · [License (MIT)](LICENSE)
+- **Research:** [Preprint v7 (33-page PDF, Jan 2027 — unified canonical release with full v6 erratum & negative findings)](paper/cook_paper.pdf) · [Interactive Explorer](https://miombo.com/cook/benchmarks/) · [Corrections Ledger](https://miombo.com/research/corrections/) · [License (MIT)](LICENSE)
 
 ```bibtex
-@misc{miombo2026cook,
-  title  = {The Cost of Letting the Model Cook: Minimal Persistent Agent Harnesses for Frontier Models},
-  author = {Miombo AI},
-  year   = {2026},
-  url    = {https://github.com/MiomboAI/cook}
+@misc{miombo2027cook,
+  title  = {The Cost of Letting the Model Cook: Portability, Prefix Replay, and the Price of a Solved Task},
+  author = {{Miombo AI Research}},
+  year   = {2027},
+  month  = jan,
+  note   = {Technical preprint, version 7},
+  url    = {https://miombo.com/cook/paper/cook_paper.pdf}
 }
 ```
 

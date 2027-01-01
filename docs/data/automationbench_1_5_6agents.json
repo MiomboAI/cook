@@ -1,6 +1,6 @@
 {
-  "schema_version": "1.0",
-  "generated_at_utc": "2026-12-30T04:22:05Z",
+  "schema_version": "1.1",
+  "generated_at_utc": "2027-01-01T22:00:00Z",
   "suite": "AutomationBench 1.5.0.1 (30 public tasks)",
   "models": {
     "deepseek-reasoner": {
@@ -251,6 +251,72 @@
           "uncached_input_tokens": 1275106,
           "cache_read_tokens": 19922560,
           "output_tokens": 411720
+        }
+      }
+    },
+    "deepseek-flash-hardened": {
+      "protocol": "Hardened AutomationBench 1.5 images (miombo-automationbench-{server,client}:1.5-hardened): per-task X-Verifier-Token HTTP 403 auth on /dump and automationbench/rubric stripped from client container until post-agent grading; interleaved paired Cook v0.6.3 vs FreeHand 0.2.0",
+      "cook_version": "0.6.3",
+      "cook_binary_sha256": "dd2a3474ebe7d22adcb19c4fbcd529e541f682a38749b1610b500b06a39591ff",
+      "integrity_audit": {
+        "dump_accesses": 0,
+        "rubric_accesses": 0,
+        "trials_audited": 60
+      },
+      "total_trials": 60,
+      "paired_stats": {
+        "all_30_itt_discordant": "1:5",
+        "all_30_itt_mcnemar_p": 0.2188,
+        "connected_29_excl_1_docker_start_timeout_cook": 25,
+        "connected_29_excl_1_docker_start_timeout_freehand": 28,
+        "connected_29_discordant": "1:4",
+        "connected_29_mcnemar_p": 0.375,
+        "matched_29_cook_est_cost_usd": 0.8733,
+        "matched_29_freehand_est_cost_usd": 0.9362,
+        "matched_29_cost_delta_pct": -6.7
+      },
+      "arms": {
+        "cook": {
+          "passed": 25,
+          "total": 30,
+          "pct": 83.33,
+          "connected_passed": 25,
+          "connected_total": 29,
+          "connected_pct": 86.21,
+          "docker_start_timeouts": 1,
+          "median_agent_s": 126.98,
+          "mean_agent_s": 162.73,
+          "total_setup_s": 27.72,
+          "api_calls": 1267,
+          "input_tokens": 70879735,
+          "uncached_input_tokens": 1616893,
+          "cache_read_tokens": 69262842,
+          "output_tokens": 705012,
+          "est_cost_usd_flash_tariff": 0.8733
+        },
+        "freehand": {
+          "passed": 29,
+          "total": 30,
+          "pct": 96.67,
+          "connected_passed": 28,
+          "connected_total": 29,
+          "connected_pct": 96.55,
+          "docker_start_timeouts": 0,
+          "median_agent_s": 170.74,
+          "median_agent_s_matched_29": 171.74,
+          "mean_agent_s": 209.23,
+          "total_setup_s": 27.93,
+          "api_calls": 1310,
+          "input_tokens": 72589827,
+          "uncached_input_tokens": 1907203,
+          "cache_read_tokens": 70682624,
+          "output_tokens": 780846,
+          "matched_29_input_tokens": 70082608,
+          "matched_29_uncached_input_tokens": 1842224,
+          "matched_29_cache_read_tokens": 68240384,
+          "matched_29_output_tokens": 758566,
+          "est_cost_usd_flash_tariff_all30": 0.9666,
+          "est_cost_usd_flash_tariff_matched29": 0.9362
         }
       }
     }

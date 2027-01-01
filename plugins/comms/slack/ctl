@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -37,6 +38,23 @@ def _parse_post_at(raw: str) -> int:
     raise ValueError(f"invalid schedule time {raw!r} (expected unix seconds or +<seconds>)")
 
 
+_SLACK_TS_RE = re.compile(r"^\d+\.\d+$")
+
+
+def _resolve_current_message_target(bridge: str | None) -> tuple[str, str]:
+    addr_raw = os.environ.get("COOK_ADDR", "").strip()
+    if not addr_raw:
+        raise ValueError("COOK_ADDR is not set; pass <slack:addr> <message_ts> <emoji>")
+    target = parse_slack_addr(addr_raw, bridge)
+    ev_id = os.environ.get("COOK_EVENT_ID", "").strip()
+    candidate = ev_id.rsplit("-", 1)[-1] if "-" in ev_id else ""
+    if _SLACK_TS_RE.match(candidate):
+        return target.channel, candidate
+    if target.thread_ts and _SLACK_TS_RE.match(target.thread_ts):
+        return target.channel, target.thread_ts
+    raise ValueError("could not infer Slack message_ts from COOK_EVENT_ID; pass <slack:addr> <message_ts> <emoji>")
+
+
 def _usage() -> str:
     return (
         "usage: slack ctl <command> ...\n"
@@ -47,7 +65,7 @@ def _usage() -> str:
         "  choices <addr> <question> <opt1> <opt2> [...] [--id PFX]    Post interactive Block Kit choice buttons\n"
         "  upload <addr> <file_path> [--filename F] [--title T] [--comment C]\n"
         "                                                              Upload any file/image/PDF/report via external upload API\n"
-        "  react <addr> <ts> <emoji> | unreact <addr> <ts> <emoji>     Add or remove an emoji reaction\n"
+        "  react [<addr> <ts>] <emoji> | unreact [<addr> <ts>] <emoji> Add or remove an emoji reaction (defaults to current message)\n"
         "  update <addr> <ts> [text...] [--blocks-json JSON|@file]     Edit an existing message\n"
         "  delete <addr> <ts>                                          Delete a message\n"
         "  ephemeral <addr> <user_id> [text...] [--blocks-json ...]    Post user-private ephemeral message\n"
@@ -152,10 +170,15 @@ def main() -> None:
             print(json.dumps(res, indent=2, ensure_ascii=False))
 
         elif cmd in ("react", "unreact"):
-            if len(rest) != 3:
-                raise ValueError(f"usage: {cmd} <slack:addr> <message_ts> <emoji>")
-            target = parse_slack_addr(rest[0], bridge)
-            res = api.add_reaction(target.channel, rest[1], rest[2]) if cmd == "react" else api.remove_reaction(target.channel, rest[1], rest[2])
+            if len(rest) == 1:
+                channel, msg_ts = _resolve_current_message_target(bridge)
+                emoji = rest[0]
+            elif len(rest) == 3:
+                channel = parse_slack_addr(rest[0], bridge).channel
+                msg_ts, emoji = rest[1], rest[2]
+            else:
+                raise ValueError(f"usage: {cmd} [<slack:addr> <message_ts>] <emoji>")
+            res = api.add_reaction(channel, msg_ts, emoji) if cmd == "react" else api.remove_reaction(channel, msg_ts, emoji)
             print(json.dumps(res, indent=2, ensure_ascii=False))
 
         elif cmd == "update":

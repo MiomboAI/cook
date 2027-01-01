@@ -942,14 +942,24 @@ class SlackApi:
         clean = emoji.strip().strip(":")
         if not clean:
             raise ValueError("emoji name must not be empty")
-        self.post("reactions.add", {"channel": channel, "timestamp": ts, "name": clean})
+        try:
+            self.post("reactions.add", {"channel": channel, "timestamp": ts, "name": clean})
+        except RuntimeError as exc:
+            if "already_reacted" in str(exc):
+                return {"reacted": True, "already_reacted": True, "emoji": clean, "ts": ts}
+            raise
         return {"reacted": True, "emoji": clean, "ts": ts}
 
     def remove_reaction(self, channel: str, ts: str, emoji: str) -> dict[str, Any]:
         clean = emoji.strip().strip(":")
         if not clean:
             raise ValueError("emoji name must not be empty")
-        self.post("reactions.remove", {"channel": channel, "timestamp": ts, "name": clean})
+        try:
+            self.post("reactions.remove", {"channel": channel, "timestamp": ts, "name": clean})
+        except RuntimeError as exc:
+            if "no_reaction" in str(exc):
+                return {"unreacted": True, "no_reaction": True, "emoji": clean, "ts": ts}
+            raise
         return {"unreacted": True, "emoji": clean, "ts": ts}
 
     def schedule_message(

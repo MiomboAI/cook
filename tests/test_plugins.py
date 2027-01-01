@@ -2943,6 +2943,73 @@ class TestSlackRichMessagesAndInteractive(unittest.TestCase):
             srv.server_close()
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_slack_ctl_react_shorthand_and_idempotent_errors(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+        reacted_once = False
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                nonlocal reacted_once
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                method = self.path.lstrip("/")
+                calls.append((method, payload))
+                if method == "reactions.add":
+                    if reacted_once:
+                        body = json.dumps({"ok": False, "error": "already_reacted"}).encode("utf-8")
+                    else:
+                        reacted_once = True
+                        body = json.dumps({"ok": True}).encode("utf-8")
+                elif method == "reactions.remove":
+                    body = json.dumps({"ok": False, "error": "no_reaction"}).encode("utf-8")
+                else:
+                    body = json.dumps({"ok": False, "error": "unknown_method"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        host, port = srv.server_address
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        root = Path(tempfile.mkdtemp(prefix="cook-slack-react-"))
+        try:
+            (root / ".env").write_text(
+                f"SLACK_BOT_TOKEN=xoxb-test\nSLACK_API_BASE=http://{host}:{port}\n",
+                encoding="utf-8",
+            )
+            env = {
+                **os.environ,
+                "COOK_ROOT": str(root),
+                "COOK_ADDR": "slack:channel:C0AUTH:1735689600.000100",
+                "COOK_EVENT_ID": "slack-C0AUTH-1735689600.000250",
+            }
+            ctl_path = str(REPO / "plugins" / "comms" / "slack" / "ctl")
+            r1 = subprocess.run([sys.executable, ctl_path, "react", ":thumbsup:"], env=env, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(json.loads(r1.stdout), {"reacted": True, "emoji": "thumbsup", "ts": "1735689600.000250"})
+            # Second identical react should be idempotent on already_reacted
+            r2 = subprocess.run([sys.executable, ctl_path, "react", "thumbsup"], env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertTrue(json.loads(r2.stdout).get("already_reacted"))
+            # Unreact on missing reaction should be idempotent on no_reaction
+            r3 = subprocess.run([sys.executable, ctl_path, "unreact", "thumbsup"], env=env, capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertTrue(json.loads(r3.stdout).get("no_reaction"))
+            self.assertEqual(calls[0], ("reactions.add", {"channel": "C0AUTH", "timestamp": "1735689600.000250", "name": "thumbsup"}))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(root, ignore_errors=True)
+
 
 class TestSubagentDefaultsAndCliUsage(unittest.TestCase):
     def test_workers_resolve_subagent_defaults_and_cross_engine_isolation(self) -> None:

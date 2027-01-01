@@ -3897,6 +3897,127 @@ class TestWave3Hardening(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_memory_context_reapplies_trust_sender_addr_and_time_filters(self) -> None:
+        """Regression: `--context N` must reapply trust, sender, addr, direction, and time filters."""
+        root = Path(tempfile.mkdtemp(prefix="cook-mem-ctx-auth-"))
+        try:
+            mem_dir = root / "state" / "memory"
+            mem_dir.mkdir(parents=True)
+            events = [
+                # Too early (before --since)
+                {
+                    "seq": 1, "ts_ms": 1700000001000, "iso_utc": "2026-01-01T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UOWNER1", "trust": "owner", "text": "EARLY_WINDOW_SECRET_MSG",
+                },
+                # Legitimate matching before-neighbor
+                {
+                    "seq": 2, "ts_ms": 1700000002000, "iso_utc": "2026-02-01T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UOWNER1", "trust": "owner", "text": "LEGIT_OWNER_BEFORE",
+                },
+                # Untrusted immediate before-neighbor on same addr
+                {
+                    "seq": 3, "ts_ms": 1700000003000, "iso_utc": "2026-02-02T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UEXT_ATTACKER", "trust": "external", "text": "UNTRUSTED_INJECTED_BEFORE",
+                },
+                # Wrong-sender owner/peer immediate before-neighbor
+                {
+                    "seq": 4, "ts_ms": 1700000004000, "iso_utc": "2026-02-03T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UOTHER_PEER", "trust": "peer", "text": "WRONG_SENDER_BEFORE",
+                },
+                # Different addr interleaved right next to hit
+                {
+                    "seq": 5, "ts_ms": 1700000005000, "iso_utc": "2026-02-04T00:00:00Z",
+                    "addr": "slack:dm:private", "direction": "in", "kind": "message",
+                    "sender": "UOWNER1", "trust": "owner", "text": "CROSS_ADDR_DM_SECRET",
+                },
+                # Matched hit
+                {
+                    "seq": 6, "ts_ms": 1700000006000, "iso_utc": "2026-02-05T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UOWNER1", "trust": "owner", "text": "AnchorToken_Alpha99 policy baseline",
+                },
+                # Untrusted immediate after-neighbor
+                {
+                    "seq": 7, "ts_ms": 1700000007000, "iso_utc": "2026-02-06T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UEXT_ATTACKER", "trust": "external", "text": "UNTRUSTED_INJECTED_AFTER",
+                },
+                # Outbound reply neighbor
+                {
+                    "seq": 8, "ts_ms": 1700000008000, "iso_utc": "2026-02-07T00:00:00Z",
+                    "addr": "slack:ops", "direction": "out", "kind": "reply",
+                    "sender": "UOWNER1", "trust": "owner", "text": "OUTBOUND_OWNER_AFTER",
+                },
+                # Legitimate matching after-neighbor
+                {
+                    "seq": 9, "ts_ms": 1700000009000, "iso_utc": "2026-02-08T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UOWNER1", "trust": "owner", "text": "LEGIT_OWNER_AFTER",
+                },
+                # Too late (after --until)
+                {
+                    "seq": 10, "ts_ms": 1700000010000, "iso_utc": "2026-04-01T00:00:00Z",
+                    "addr": "slack:ops", "direction": "in", "kind": "message",
+                    "sender": "UOWNER1", "trust": "owner", "text": "LATE_WINDOW_SECRET_MSG",
+                },
+            ]
+            (mem_dir / "events.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events) + "\n",
+                encoding="utf-8",
+            )
+            ctl = str(REPO / "plugins" / "memory" / "ctl")
+            env = {**os.environ, "COOK_ROOT": str(root)}
+
+            # 1) --trust owner --context 2 must exclude external & peer neighbors while keeping owner neighbors
+            res_trust = json.loads(
+                subprocess.check_output(
+                    [ctl, "search", "AnchorToken_Alpha99", "--trust", "owner", "--context", "2", "--include-active"],
+                    env=env,
+                    text=True,
+                )
+            )
+            self.assertEqual(len(res_trust["matches"]), 1)
+            ctx_trust = res_trust["matches"][0]["context"]
+            self.assertTrue(all(c["trust"] == "owner" for c in ctx_trust), f"non-owner slipped in: {ctx_trust}")
+            ctx_texts = [c["text"] for c in ctx_trust]
+            self.assertIn("LEGIT_OWNER_BEFORE", ctx_texts)
+            self.assertIn("LEGIT_OWNER_AFTER", ctx_texts)
+            self.assertNotIn("UNTRUSTED_INJECTED_BEFORE", ctx_texts)
+            self.assertNotIn("UNTRUSTED_INJECTED_AFTER", ctx_texts)
+            self.assertNotIn("WRONG_SENDER_BEFORE", ctx_texts)
+            self.assertNotIn("CROSS_ADDR_DM_SECRET", ctx_texts)
+
+            # 2) --sender + --addr + --direction + --since + --until all reapplied on neighbors
+            res_full = json.loads(
+                subprocess.check_output(
+                    [
+                        ctl,
+                        "search",
+                        "AnchorToken_Alpha99",
+                        "--addr", "slack:ops",
+                        "--sender", "UOWNER1",
+                        "--trust", "owner",
+                        "--direction", "in",
+                        "--since", "2026-01-15T00:00:00Z",
+                        "--until", "2026-03-01T00:00:00Z",
+                        "--context", "3",
+                        "--include-active",
+                    ],
+                    env=env,
+                    text=True,
+                )
+            )
+            self.assertEqual(len(res_full["matches"]), 1)
+            ctx_full = res_full["matches"][0]["context"]
+            seqs_full = [c["seq"] for c in ctx_full]
+            self.assertEqual(seqs_full, [2, 6, 9], f"unexpected filtered neighbors: {ctx_full}")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
     def test_capabilities_redacts_env_secrets_in_public_mcp_view(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="cook-cap-hard-"))
         try:

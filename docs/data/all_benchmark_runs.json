@@ -1,11 +1,11 @@
 {
   "meta": {
-    "generated_at_utc": "2027-01-02 08:12 UTC",
-    "total_rows": 708,
-    "total_benchmarks": 69,
+    "generated_at_utc": "2027-01-02 17:03 UTC",
+    "total_rows": 709,
+    "total_benchmarks": 70,
     "total_models": 40,
     "total_agents": 99,
-    "total_trials_sum": 54456
+    "total_trials_sum": 54486
   },
   "runs": [
     {
@@ -12043,6 +12043,23 @@
       "status": "Canonical",
       "notes": "Optimal 0/64 (0.0%) · Valid 0/64 (0.0%) · 99.6 mean tok",
       "source": "pack3d_v1.json"
+    },
+    {
+      "category": "FreeHand README Suites",
+      "benchmark": "AutomationBench 1.5 Hardened (30t, Cook 0.7.1 release check)",
+      "model": "DeepSeek Flash",
+      "agent": "Cook",
+      "passed": 29,
+      "total": 30,
+      "score_pct": 96.67,
+      "cost_usd": 0.753511,
+      "cost_note": "Modeled per million USD 0.15 uncached / 0.003 cached / 0.60 output",
+      "median_wall_s": 131.875,
+      "wall_note": "30 starts, single stock release",
+      "errors": "0",
+      "status": "Caveated",
+      "notes": "Separate follow-up with the release prompt. Known tasks. Two trials listed empty verifier directories. Both remain in the denominator.",
+      "source": "automationbench_hardened_cook_071.json"
     }
   ]
 }

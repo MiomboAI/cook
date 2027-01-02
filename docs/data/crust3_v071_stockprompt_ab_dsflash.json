@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2027-01-02T04:54:27.293401+00:00",
+  "model": "deepseek/deepseek-flash",
+  "cook_version": "cook v0.7.1",
+  "cook_sha": "101e46339203e32dc2b4ab7bf88c7e95bc5af3a10e11ff6451d2eed3ebd4a098",
+  "note": "Live paired A/B verifying removal of Harbor CONTAINER_SYSTEM_PROMPT override in favor of stock 94-token WORKER_SYSTEM_PROMPT.",
+  "tasks": [
+    {
+      "task": "crustbench-libbeaufort",
+      "difficulty": "medium",
+      "before_harbor_override_v070": {
+        "passed": true,
+        "api_calls": 37,
+        "agent_wall_s": 195.52,
+        "uncached_input_tokens": 36034,
+        "output_tokens": 42248,
+        "est_cost_usd": 0.13329
+      },
+      "after_stock_94tok_prompt_v071": {
+        "passed": true,
+        "api_calls": 10,
+        "agent_wall_s": 60.16,
+        "uncached_input_tokens": 7823,
+        "cache_read_tokens": 119552,
+        "output_tokens": 11928,
+        "est_cost_usd": 0.01557
+      }
+    },
+    {
+      "task": "crustbench-dict",
+      "difficulty": "easy",
+      "before_harbor_override_v070": {
+        "passed": true,
+        "api_calls": 62,
+        "agent_wall_s": 329.49,
+        "uncached_input_tokens": 49370,
+        "output_tokens": 71940,
+        "est_cost_usd": 0.36152
+      },
+      "after_stock_94tok_prompt_v071": {
+        "passed": true,
+        "api_calls": 23,
+        "agent_wall_s": 159.81,
+        "uncached_input_tokens": 23447,
+        "cache_read_tokens": 803456,
+        "output_tokens": 33255,
+        "est_cost_usd": 0.07677
+      }
+    },
+    {
+      "task": "crustbench-holdem-odds",
+      "difficulty": "hard",
+      "before_harbor_override_v070": {
+        "passed": false,
+        "api_calls": 41,
+        "agent_wall_s": 349.82,
+        "uncached_input_tokens": 48513,
+        "output_tokens": 66063,
+        "est_cost_usd": 0.25098
+      },
+      "after_stock_94tok_prompt_v071": {
+        "passed": false,
+        "api_calls": 34,
+        "agent_wall_s": 300.68,
+        "uncached_input_tokens": 31726,
+        "cache_read_tokens": 1714688,
+        "output_tokens": 54519,
+        "est_cost_usd": 0.15181
+      }
+    }
+  ]
+}

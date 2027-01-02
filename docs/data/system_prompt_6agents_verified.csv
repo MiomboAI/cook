@@ -1,0 +1,7 @@
+name,version,mode,system_prompt_tokens_o200k,system_prompt_tokens_cl100k,system_prompt_chars,tool_schema_tokens_o200k,total_overhead_tokens_o200k,prompt_ratio_vs_cook,total_ratio_vs_cook,wire_bytes,tool_count,tool_names
+Cook,cook 0.6.3,cook turn (headless),94,93,475,171,265,1.0,1.0,1402,2,"bash, view_image"
+FreeHand,FreeHand 0.2.2,stock headless CLI,256,255,1179,134,390,2.72,1.47,2011,1,bash
+Pi,Pi 1.12.0,stock headless CLI,515,516,2308,609,1124,5.48,4.24,5447,4,"read, bash, edit, write"
+OpenCode,OpenCode 1.19.6,stock headless CLI,1997,2001,9534,4707,6704,21.24,25.3,30702,10,"bash, edit, glob, grep, read, skill, task, todowrite, webfetch, write"
+OpenClaw,OpenClaw OpenClaw 2026.12.27 (b93f6a2),stock headless CLI,2682,2686,12287,5058,7740,28.53,29.21,38091,18,"apply_patch, ask_user, dispatch_action, edit, exec, github_read, github_search, ls, memory_search, openclaw, process, progress_card, read, session_project, sessions_yield, tool_describe, tool_search, write"
+Hermes,Hermes Agent v1.1.3 (2027.1.1) · stable · local 2973acab88a1,stock headless CLI,1680,1689,7330,6704,8384,17.87,31.64,37347,17,"browser_exec, delegate_task, execute_code, manage_connections, patch, read_file, search_files, skill_manage, skill_view, skills_list, terminal, web_extract, web_search, write_file, tool_search, tool_describe, tool_call"

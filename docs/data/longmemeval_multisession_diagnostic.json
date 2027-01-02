@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "study": "LongMemEval-S Sub100, multi-session diagnosis",
+  "model": "gpt-6.3-astra",
+  "judge": "claude-opus-5-6",
+  "effort": "max",
+  "plan_sha256": "21d1fdcdfd46d410f378efa041555f7785cb3b376387a73f56b92036778f2e98",
+  "questions": 27,
+  "passed": {
+    "v062": 25,
+    "v071": 23,
+    "full_history": 24
+  },
+  "paired_v071_full_history": {
+    "both_pass": 23,
+    "cook_alone": 0,
+    "full_history_alone": 1,
+    "both_miss": 3
+  },
+  "full_history_usage": {
+    "query_cost_usd": 24.72676,
+    "input_tokens": 3042590,
+    "cached_tokens": 0,
+    "output_tokens": 9651
+  },
+  "cook_costs_usd": {
+    "cook": 4.904557,
+    "cook071": 5.037854
+  },
+  "reason": "Post-hoc error analysis after observing all four 0.7.1 misses in one category. Do not include this in any marketing average. No replacement or follow-up tuning.",
+  "method": "We gave Astra the complete anonymized history in one request for each question in this category. We used the original full-context benchmark prompt, the same references and the same blind judge. The Cook trials come from the separate six-agent cohort and release check.",
+  "caveat": "Exploratory only. The category was selected after scoring. Model randomness, context format, ability to use tools and prompts can all affect the result. A difference cannot identify retrieval as the sole cause.",
+  "items": [
+    {
+      "item": 47,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 46,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 29,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 21,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 37,
+      "v062": 0,
+      "v071": 0,
+      "full_history": 0
+    },
+    {
+      "item": 27,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 15,
+      "v062": 0,
+      "v071": 0,
+      "full_history": 0
+    },
+    {
+      "item": 40,
+      "v062": 1,
+      "v071": 0,
+      "full_history": 1
+    },
+    {
+      "item": 22,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 43,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 20,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 42,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 18,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 39,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 28,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 16,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 44,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 24,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 26,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 23,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 17,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 25,
+      "v062": 1,
+      "v071": 0,
+      "full_history": 0
+    },
+    {
+      "item": 36,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 41,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 38,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 45,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    },
+    {
+      "item": 19,
+      "v062": 1,
+      "v071": 1,
+      "full_history": 1
+    }
+  ]
+}

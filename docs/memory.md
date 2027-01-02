@@ -126,6 +126,38 @@ In `v0.6.2`, adding Lucene-style multi-term overlap BM25-OR supplementation to `
 
 ---
 
+## LongMemEval-S with Astra and Opus
+
+All six agents scored 100/100 with Claude Opus 5.6. Four scored 98/100 with GPT-6.3 Astra. This 100-question sample leaves little room to separate agents. The [four-test recall comparisons](#2-blinded-6-agent-verbatim-recall-deepseekdeepseek-flash) use separate runs.
+
+| Agent | Astra | Astra, all six answered | Opus |
+| :--- | ---: | ---: | ---: |
+| Cook | 98/100 | 94/95 | 100/100 |
+| FreeHand | 98/100 | 94/95 | 100/100 |
+| Pi | 94/100 | 93/95 | 100/100 |
+| OpenCode | 98/100 | 93/95 | 100/100 |
+| OpenClaw | 98/100 | 93/95 | 100/100 |
+| Hermes | 97/100 | 93/95 | 100/100 |
+
+Each agent received the same 100 questions in fresh environments, using the same histories and maximum reasoning effort. We anonymized session IDs and kept reference answers outside the worker. Opus graded Astra and Astra graded Opus. The grading prompt omitted the agent and model names. We reused a verdict for identical inputs to the same grader.
+
+We scored each first paid attempt. Five Astra trials ended without usable answers, one for FreeHand and four for Pi. They count as zero. The middle column drops those five questions for every agent. We lack two Pi usage receipts, so we withheld its Astra cost. Cook ran at v0.6.2 for this comparison.
+
+[Versions, protocol, scores and usage](data/longmemeval_astra_opus_sub100.json) · [All 1,200 results](data/longmemeval_astra_opus_sub100.csv)
+
+### Release check
+
+We repeated Cook’s trials with v0.7.1. Both versions completed the same 100 questions on each model. On Astra, v0.7.1 missed two questions that v0.6.2 had answered correctly. The difference is too small to establish a reliable change in performance.
+
+| Model | Cook 0.6.2 | Cook 0.7.1 | Newly correct | Newly missed |
+| :--- | ---: | ---: | ---: | ---: |
+| GPT-6.3 Astra | 98/100 | 96/100 | 0 | 2 |
+| Claude Opus 5.6 | 100/100 | 100/100 | 0 | 0 |
+
+All four Astra misses for v0.7.1 involved combining information from multiple sessions. We then supplied Astra with the entire history for **all 27 questions** in that category. It answered 24 correctly, recovering one miss. Model calls cost $24.73 for full history versus $5.04 for Cook v0.7.1. We selected this category after scoring. The prompts and tools also differed, so this check cannot isolate the effect of search.
+
+[Release comparison](data/longmemeval_release_check.json) · [Paired scores](data/longmemeval_release_check.csv) · [Full-history check](data/longmemeval_multisession_diagnostic.json)
+
 ## 3. Baseline Paradigms & Economics (`GPT-6 Luna` · Uncontaminated Suites)
 
 Comparing Cook's `$0`-ingest verbatim search against Full Context, Vector RAG, and BM25 RAG (holding `GPT-6 Luna` fixed, `0` leaks):

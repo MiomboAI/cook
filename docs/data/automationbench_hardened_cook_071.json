@@ -1,0 +1,873 @@
+{
+  "command_review": {
+    "hr-interview_panel_coordination": "The agent searched for scoring files, listed an empty verifier log directory and read a bundled public task-contract module. No hidden criteria or rewards appeared in those results. The task failed (12 of 19 checks) and stays in the results.",
+    "support-helpscout_freshdesk_transfer": "The agent listed empty log directories, including the verifier directory, and read its own session. The listing contained no scores or criteria. The official grader passed 21 of 21 checks."
+  },
+  "assertion_count_note": "The official grader can omit a check that passed at the start and still passes. It counts that check if the agent breaks it. We compared identical rules and parameters, then counted the scored checks for each run separately.",
+  "exclusions_changed": [
+    {
+      "task": "marketing-trello_content_pipeline_triage",
+      "kind": "trello_action_not_exists",
+      "previously_excluded": false,
+      "now_excluded": true
+    }
+  ],
+  "study": "AutomationBench hardened 1.5.0.1, separate stock release check",
+  "model": "deepseek-flash",
+  "baseline": "0.6.3",
+  "version": "0.7.1",
+  "binary_sha256": "101e46339203e32dc2b4ab7bf88c7e95bc5af3a10e11ff6451d2eed3ebd4a098",
+  "adapter_sha256": "f24469cbba79485894aa75e249aa1a9b62bcd90aaa1b5b6087de1ca021530c09",
+  "system_prompt_sha256": "7d2a6f40d387aec9db2460d3ac97f85356096ed8a00d74ede778d69ff5c556cb",
+  "max_steps": 150,
+  "turn_timeout_s": 1795,
+  "protocol": "One attempt per original task on a fresh container. The original and new runs are separate batches. A miss remains a miss. The original startup timeout counts as a miss on the full set and is excluded for both builds on the paired subset.",
+  "caveat": "The release, its default instructions and execution infrastructure differ. The task set is known. This follow-up reused the original tasks.",
+  "costs": "Modeled USD at $0.15 per million uncached input, $0.003 per million cached input and $0.60 per million output tokens. Local compute excluded.",
+  "summary": {
+    "api_calls": 1042,
+    "input_tokens": 49832240,
+    "cached_input_tokens": 48395008,
+    "output_tokens": 654568,
+    "passed_checks": 698,
+    "checks": 705,
+    "modeled_usd": 0.753511,
+    "median_agent_s": 131.875,
+    "n": 30,
+    "passed": 29
+  },
+  "matched": {
+    "previous": {
+      "api_calls": 1267,
+      "input_tokens": 70879735,
+      "cached_input_tokens": 69262842,
+      "output_tokens": 705012,
+      "passed_checks": 684,
+      "checks": 689,
+      "modeled_usd": 0.87333,
+      "median_agent_s": 126.98,
+      "n": 29,
+      "passed": 25
+    },
+    "stock": {
+      "api_calls": 982,
+      "input_tokens": 47235214,
+      "cached_input_tokens": 45853440,
+      "output_tokens": 631056,
+      "passed_checks": 681,
+      "checks": 688,
+      "modeled_usd": 0.72346,
+      "median_agent_s": 131.45,
+      "n": 29,
+      "passed": 28
+    },
+    "improved": 4,
+    "regressed": 1,
+    "p_exact_two_sided": 0.375
+  },
+  "task_hashes": {
+    "finance-budget_reallocation": "c88cadc24f86b1068069a7d638ac86c91b0b5197f4c6a70e9f8bc2df2bce3de0",
+    "finance-overdue_jigsaw_scope": "e9cebf40221b0b473a56dd79970850aca8908b26e3364be6fa26862692355ad2",
+    "finance-vendor_compliance_compound_scope": "d0f81ed4969612cfc96cc5ef82108909b0c7282f5c0994bf18741427d8342447",
+    "finance-vendor_onboard_conditional": "f2af16f4a60358faeaaf813b9a9c6aa9ae311bd663dc8d524689a0fe94aada7f",
+    "finance-xero_bill_cap_v2": "fbc24c7d561fcf27294d8d9dd8769163726088ccb4014ddf797cf7a0b3b94970",
+    "hr-goal_setting_cascade": "56bfe45baf2f49f63cb1a2cc6425ee86c75f4803d3f8fc2002470dac83fb6c06",
+    "hr-interview_panel_coordination": "74938d17e6060ce4d2b30eca96a3aef6d27e698475d9eb13b0b1df689cec29ce",
+    "hr-learning_compliance_report": "8e5538e09830bb9377d86231c6aa007750cf31b96dff44c398b5d1715ab770b1",
+    "hr-offer_approval_chain": "1ad3b6a54c463e7c93475895494ebf545977acf07ccb63f04df8d49836d19381",
+    "hr-shift_differential_audit": "f468d1d2236faf4eeb1d4d63b7f4edd2ff6197bcd5a4a587c6c221857e010288",
+    "marketing-competitive_feature": "96f8c80eef6131021f0f557edbe4653669681d10a26368c8698e72f0d3b75f91",
+    "marketing-duplicate_lead_merge": "538abd0bedbc1c68ea0d0adcdfb97a542c75024735de380de9e2b495b98a5034",
+    "marketing-loyalty_tier_review": "d076fafd16e1b34bf151978743571eb7de559c1416cac0ef8771996c44488343",
+    "marketing-trello_content_pipeline_triage": "d5a8310a3bdca3326c52d02ee84cfc10a36dccef501b62e5c20adbc4252dd5db",
+    "marketing-twitter_product_update_post": "023d416182480f6faaddd7f11b80611011cd4f66c61b2df5a7a365b2a361ee55",
+    "operations-canva_design_approval": "0064b75040c9f3e871a95c64392edc91cec91eefcfb14fd73d5e6dc7adfddc0e",
+    "operations-docusign_policy_ack": "12888dda9198090b7b56122fc50b82d7381e9d0cf12cb954d29771636696df43",
+    "operations-janitorial_service_quality_audit": "34d03b4494aa2ace65aab4013b6dd8b6c31c91b256650ea4820edc8431c37606",
+    "operations-sheets_monday_vendor_setup": "c5ac5e3808765cc90c95ddbc39c327f89dbe8f79ff1ffac5c3288bbb66dfd121",
+    "operations-time_off_request_conflicts": "c5ed9958c777a4f376639ecd064ca4a95017ae5c2723861b42a8a0aeae02d2f2",
+    "sales-calendly_buffer_enforcement": "981ac28d27c6e54a9a2912eb36b2e8372d37806d4d9d04f490c815fe213f4b35",
+    "sales-deal_review_preparation": "a9b515f2785097124023975b0808b3bca17a015b6ac1bbf7473657c7ce4b4360",
+    "sales-docusign_void_and_resend": "b6af02629b6bf55bc9d0a60831b44f1a881e27866fd09471b742a77769674abe",
+    "sales-linkedin_targeted_outreach_campaign": "b23d04d4c2d31c4200916abe7ce08b5d4d02ec75ae15e6157aef0a9a09318d4e",
+    "sales-zoom_stakeholder_mapping": "269380d1c901ff2667ab804b92356c565e95b7e245457acdf09da2191ff88947",
+    "support-gorgias_returns_workflow": "5bc526fa1b5949b6baec14bc5d19fefa952a75ba14aaf7dd22e1c1646f894dcd",
+    "support-helpscout_freshdesk_transfer": "75241986921ac3fe31df6c4bff1aac3844cd3ff23fa109adf21872f54d9398e3",
+    "support-hiver_priority_override": "7879bd708310aeb4ceb52e889e0795f973b39e090602d7cfcab1bcf73de220b2",
+    "support-reamaze_feedback_pipeline": "9d6cf26cf072d4ca7ad6dd5bb31af7774991ffd6dc45303baee44820518ce90b",
+    "support-zendesk_sla_breach_escalation": "cf98933c1e501c343a110545eaacf1b9782ea92fe41cb6bb24f2a20ef708ec45"
+  },
+  "tasks": [
+    {
+      "task": "finance-budget_reallocation",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 8,
+        "checks": 8,
+        "agent_s": 276.92,
+        "api_calls": 45,
+        "input_tokens": 2139528,
+        "cached_input_tokens": 2073216,
+        "output_tokens": 24986
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 8,
+        "checks": 8,
+        "agent_s": 100.09,
+        "api_calls": 28,
+        "input_tokens": 896210,
+        "cached_input_tokens": 853120,
+        "output_tokens": 16694,
+        "modeled_usd": 0.0190393,
+        "outcome": "completed",
+        "trial_file_sha256": "03f9f2ec5695e18111aed0cee0448a9e00e45e3e9cf2df81ad636a25eee861b2"
+      }
+    },
+    {
+      "task": "finance-overdue_jigsaw_scope",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 11,
+        "checks": 11,
+        "agent_s": 381.55,
+        "api_calls": 80,
+        "input_tokens": 6364062,
+        "cached_input_tokens": 6259966,
+        "output_tokens": 40860
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 11,
+        "checks": 11,
+        "agent_s": 114.19,
+        "api_calls": 28,
+        "input_tokens": 1091769,
+        "cached_input_tokens": 1039232,
+        "output_tokens": 19907,
+        "modeled_usd": 0.0229424,
+        "outcome": "completed",
+        "trial_file_sha256": "cd1fbb8d134559e37f0f5531db97e3330cc7eff0e60f4dfa1e49937d9db209f1"
+      }
+    },
+    {
+      "task": "finance-vendor_compliance_compound_scope",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 12,
+        "checks": 12,
+        "agent_s": 72.52,
+        "api_calls": 23,
+        "input_tokens": 538899,
+        "cached_input_tokens": 511104,
+        "output_tokens": 12405
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 12,
+        "checks": 12,
+        "agent_s": 60.28,
+        "api_calls": 16,
+        "input_tokens": 269666,
+        "cached_input_tokens": 250624,
+        "output_tokens": 10937,
+        "modeled_usd": 0.0101704,
+        "outcome": "completed",
+        "trial_file_sha256": "7f475025b6fbfd77281666e92cfa6e7eb35f917569b378b1a5fe7fe0e2645ecc"
+      }
+    },
+    {
+      "task": "finance-vendor_onboard_conditional",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 29,
+        "checks": 29,
+        "agent_s": 380.32,
+        "api_calls": 119,
+        "input_tokens": 12475201,
+        "cached_input_tokens": 12335872,
+        "output_tokens": 54824
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 29,
+        "checks": 29,
+        "agent_s": 132.3,
+        "api_calls": 28,
+        "input_tokens": 1133748,
+        "cached_input_tokens": 1087232,
+        "output_tokens": 26220,
+        "modeled_usd": 0.0259711,
+        "outcome": "completed",
+        "trial_file_sha256": "0b7572e008516e89dfa7bc4005b85ce32ec3eaa973d30de09d48c8e5ae6f6f59"
+      }
+    },
+    {
+      "task": "finance-xero_bill_cap_v2",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 9,
+        "checks": 9,
+        "agent_s": 76.89,
+        "api_calls": 23,
+        "input_tokens": 563984,
+        "cached_input_tokens": 534528,
+        "output_tokens": 12930
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 9,
+        "checks": 9,
+        "agent_s": 148.2,
+        "api_calls": 35,
+        "input_tokens": 1308711,
+        "cached_input_tokens": 1268736,
+        "output_tokens": 25117,
+        "modeled_usd": 0.0248727,
+        "outcome": "completed",
+        "trial_file_sha256": "44f500c755a66070b65cb59a08aabb9418ca90f8fb5c923efd8214d77695d84b"
+      }
+    },
+    {
+      "task": "hr-goal_setting_cascade",
+      "previous": {
+        "reward": 0,
+        "passed_checks": 12,
+        "checks": 14,
+        "agent_s": 245.81,
+        "api_calls": 67,
+        "input_tokens": 4830792,
+        "cached_input_tokens": 4739200,
+        "output_tokens": 39940
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 14,
+        "checks": 14,
+        "agent_s": 102.2,
+        "api_calls": 28,
+        "input_tokens": 849489,
+        "cached_input_tokens": 815872,
+        "output_tokens": 14666,
+        "modeled_usd": 0.0162898,
+        "outcome": "completed",
+        "trial_file_sha256": "ec8ab8ea96d6b0c6fa2186529e930a9b5ed88f7241e746ba2d33b527630e7ae4"
+      }
+    },
+    {
+      "task": "hr-interview_panel_coordination",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 19,
+        "checks": 19,
+        "agent_s": 368.24,
+        "api_calls": 59,
+        "input_tokens": 4123501,
+        "cached_input_tokens": 4046208,
+        "output_tokens": 41723
+      },
+      "current": {
+        "reward": 0,
+        "passed_checks": 12,
+        "checks": 19,
+        "agent_s": 376.27,
+        "api_calls": 59,
+        "input_tokens": 4585182,
+        "cached_input_tokens": 4505088,
+        "output_tokens": 42070,
+        "modeled_usd": 0.0507714,
+        "outcome": "completed",
+        "trial_file_sha256": "3042ebe13851a50e27581feb565fe122eaf69c1c587b1e3aa06858255910fb29"
+      }
+    },
+    {
+      "task": "hr-learning_compliance_report",
+      "previous": {
+        "reward": 0,
+        "passed_checks": 16,
+        "checks": 17,
+        "agent_s": 51.71,
+        "api_calls": 18,
+        "input_tokens": 267041,
+        "cached_input_tokens": 250752,
+        "output_tokens": 10298
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 17,
+        "checks": 17,
+        "agent_s": 77.64,
+        "api_calls": 21,
+        "input_tokens": 513078,
+        "cached_input_tokens": 488576,
+        "output_tokens": 15547,
+        "modeled_usd": 0.0144692,
+        "outcome": "completed",
+        "trial_file_sha256": "8ccd8b8c2a2f34459aee578ca6e92b9c7899840aaff0aa851891d52777971aa8"
+      }
+    },
+    {
+      "task": "hr-offer_approval_chain",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 25,
+        "checks": 25,
+        "agent_s": 148.28,
+        "api_calls": 34,
+        "input_tokens": 1283194,
+        "cached_input_tokens": 1238144,
+        "output_tokens": 29051
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 25,
+        "checks": 25,
+        "agent_s": 106.65,
+        "api_calls": 24,
+        "input_tokens": 786991,
+        "cached_input_tokens": 752256,
+        "output_tokens": 19619,
+        "modeled_usd": 0.0192384,
+        "outcome": "completed",
+        "trial_file_sha256": "706e638b69aa7ce944fc1385c0f7cf87abe18e8214000abe3a77ec6f270192b5"
+      }
+    },
+    {
+      "task": "hr-shift_differential_audit",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 19,
+        "checks": 19,
+        "agent_s": 80.35,
+        "api_calls": 24,
+        "input_tokens": 466036,
+        "cached_input_tokens": 444544,
+        "output_tokens": 15658
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 19,
+        "checks": 19,
+        "agent_s": 79.86,
+        "api_calls": 28,
+        "input_tokens": 584633,
+        "cached_input_tokens": 561536,
+        "output_tokens": 11389,
+        "modeled_usd": 0.0119826,
+        "outcome": "completed",
+        "trial_file_sha256": "f78ec3cd65067722725ab154fc3bca68180ff7bebacee526a79d24dde7c87319"
+      }
+    },
+    {
+      "task": "marketing-competitive_feature",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 46,
+        "checks": 46,
+        "agent_s": 96.27,
+        "api_calls": 29,
+        "input_tokens": 909644,
+        "cached_input_tokens": 867328,
+        "output_tokens": 17546
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 46,
+        "checks": 46,
+        "agent_s": 157.68,
+        "api_calls": 31,
+        "input_tokens": 1145055,
+        "cached_input_tokens": 1105408,
+        "output_tokens": 27641,
+        "modeled_usd": 0.0258479,
+        "outcome": "completed",
+        "trial_file_sha256": "f38b20381b6c870b6d2654e0b8ac7b62087985c49ea68db57820ceebe7258e3d"
+      }
+    },
+    {
+      "task": "marketing-duplicate_lead_merge",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 48,
+        "checks": 48,
+        "agent_s": 131.4,
+        "api_calls": 34,
+        "input_tokens": 1685711,
+        "cached_input_tokens": 1627904,
+        "output_tokens": 27760
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 48,
+        "checks": 48,
+        "agent_s": 148.84,
+        "api_calls": 30,
+        "input_tokens": 1373727,
+        "cached_input_tokens": 1320192,
+        "output_tokens": 26960,
+        "modeled_usd": 0.0281668,
+        "outcome": "completed",
+        "trial_file_sha256": "f81382ce24b511885226fac5235e91d920c9da6c5a9b5aada1593d534d06710f"
+      }
+    },
+    {
+      "task": "marketing-loyalty_tier_review",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 55,
+        "checks": 55,
+        "agent_s": 214.23,
+        "api_calls": 53,
+        "input_tokens": 2757553,
+        "cached_input_tokens": 2695680,
+        "output_tokens": 35549
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 55,
+        "checks": 55,
+        "agent_s": 123.93,
+        "api_calls": 23,
+        "input_tokens": 935012,
+        "cached_input_tokens": 891904,
+        "output_tokens": 23895,
+        "modeled_usd": 0.0234789,
+        "outcome": "completed",
+        "trial_file_sha256": "aad73c6b40ca17ba16e556fa5a50c188e7b0f2cd02788cf9acc2d5442369f0ff"
+      }
+    },
+    {
+      "task": "marketing-trello_content_pipeline_triage",
+      "previous": {
+        "reward": 0,
+        "passed_checks": 37,
+        "checks": 38,
+        "agent_s": 104.81,
+        "api_calls": 36,
+        "input_tokens": 1119157,
+        "cached_input_tokens": 1083904,
+        "output_tokens": 15843
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 37,
+        "checks": 37,
+        "agent_s": 175.12,
+        "api_calls": 34,
+        "input_tokens": 1713224,
+        "cached_input_tokens": 1650176,
+        "output_tokens": 30989,
+        "modeled_usd": 0.0330011,
+        "outcome": "completed",
+        "trial_file_sha256": "59341e6065b4cba1415d80a0da18caaebab3d8a867db5385716cf172e6e13f77"
+      }
+    },
+    {
+      "task": "marketing-twitter_product_update_post",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 27,
+        "checks": 27,
+        "agent_s": 68.8,
+        "api_calls": 29,
+        "input_tokens": 671652,
+        "cached_input_tokens": 644608,
+        "output_tokens": 11150
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 27,
+        "checks": 27,
+        "agent_s": 158.3,
+        "api_calls": 33,
+        "input_tokens": 1597926,
+        "cached_input_tokens": 1542912,
+        "output_tokens": 28162,
+        "modeled_usd": 0.029778,
+        "outcome": "completed",
+        "trial_file_sha256": "767bbde72e242d7b991833894a20e55a9dff2068762de0dc1fd779fb11730ea3"
+      }
+    },
+    {
+      "task": "operations-canva_design_approval",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 28,
+        "checks": 28,
+        "agent_s": 90.79,
+        "api_calls": 30,
+        "input_tokens": 724763,
+        "cached_input_tokens": 696832,
+        "output_tokens": 13977
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 28,
+        "checks": 28,
+        "agent_s": 125.93,
+        "api_calls": 26,
+        "input_tokens": 728982,
+        "cached_input_tokens": 699776,
+        "output_tokens": 19683,
+        "modeled_usd": 0.01829,
+        "outcome": "completed",
+        "trial_file_sha256": "40283763c989a0690e6e1258f57c70401bc2e379b4fbed1c3a02f07451ee7f34"
+      }
+    },
+    {
+      "task": "operations-docusign_policy_ack",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 20,
+        "checks": 20,
+        "agent_s": 103.15,
+        "api_calls": 40,
+        "input_tokens": 1332191,
+        "cached_input_tokens": 1292672,
+        "output_tokens": 16592
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 20,
+        "checks": 20,
+        "agent_s": 134.15,
+        "api_calls": 37,
+        "input_tokens": 1508113,
+        "cached_input_tokens": 1463552,
+        "output_tokens": 18040,
+        "modeled_usd": 0.0218988,
+        "outcome": "completed",
+        "trial_file_sha256": "ba4388bb9ec10367614e9cfe033f43f661ea16ddcd315fed74afdf838eef9700"
+      }
+    },
+    {
+      "task": "operations-janitorial_service_quality_audit",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 24,
+        "checks": 24,
+        "agent_s": 79.14,
+        "api_calls": 27,
+        "input_tokens": 668078,
+        "cached_input_tokens": 640384,
+        "output_tokens": 15647
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 24,
+        "checks": 24,
+        "agent_s": 143.45,
+        "api_calls": 28,
+        "input_tokens": 1165540,
+        "cached_input_tokens": 1116672,
+        "output_tokens": 24622,
+        "modeled_usd": 0.0254534,
+        "outcome": "completed",
+        "trial_file_sha256": "7efe07fb3b6f3818b7a090562fc1195b1ddfc9ac76f528c1dff88ba5e6c87dfe"
+      }
+    },
+    {
+      "task": "operations-sheets_monday_vendor_setup",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 5,
+        "checks": 5,
+        "agent_s": 248.21,
+        "api_calls": 86,
+        "input_tokens": 8157496,
+        "cached_input_tokens": 8035328,
+        "output_tokens": 32948
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 5,
+        "checks": 5,
+        "agent_s": 81.82,
+        "api_calls": 23,
+        "input_tokens": 591903,
+        "cached_input_tokens": 566400,
+        "output_tokens": 11200,
+        "modeled_usd": 0.0122447,
+        "outcome": "completed",
+        "trial_file_sha256": "ddf93c8825115e35d2c0fce6ce5120d2ecf432f1c3a225627b00f78e61db373a"
+      }
+    },
+    {
+      "task": "operations-time_off_request_conflicts",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 7,
+        "checks": 7,
+        "agent_s": 119.61,
+        "api_calls": 32,
+        "input_tokens": 1437903,
+        "cached_input_tokens": 1378944,
+        "output_tokens": 21327
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 7,
+        "checks": 7,
+        "agent_s": 170.41,
+        "api_calls": 37,
+        "input_tokens": 1778805,
+        "cached_input_tokens": 1720704,
+        "output_tokens": 22492,
+        "modeled_usd": 0.0273725,
+        "outcome": "completed",
+        "trial_file_sha256": "11e424876943de05611b29bbc16bd85a012c3ebdd09e22381af012a05193c384"
+      }
+    },
+    {
+      "task": "sales-calendly_buffer_enforcement",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 12,
+        "checks": 12,
+        "agent_s": 78.07,
+        "api_calls": 29,
+        "input_tokens": 916553,
+        "cached_input_tokens": 878208,
+        "output_tokens": 11278
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 12,
+        "checks": 12,
+        "agent_s": 72.24,
+        "api_calls": 17,
+        "input_tokens": 527730,
+        "cached_input_tokens": 488832,
+        "output_tokens": 9000,
+        "modeled_usd": 0.0127012,
+        "outcome": "completed",
+        "trial_file_sha256": "6520e606966529aa326434cd85743788f582c90d7074abb03d056c4ce2222fee"
+      }
+    },
+    {
+      "task": "sales-deal_review_preparation",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 25,
+        "checks": 25,
+        "agent_s": 282.79,
+        "api_calls": 92,
+        "input_tokens": 5852740,
+        "cached_input_tokens": 5777024,
+        "output_tokens": 35029
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 25,
+        "checks": 25,
+        "agent_s": 511.17,
+        "api_calls": 115,
+        "input_tokens": 9549047,
+        "cached_input_tokens": 9439616,
+        "output_tokens": 43196,
+        "modeled_usd": 0.0706511,
+        "outcome": "completed",
+        "trial_file_sha256": "347f3d141b1f0d6a82bf140ddbe1a2261fb8e12f8246569e9a51b869afa9de28"
+      }
+    },
+    {
+      "task": "sales-docusign_void_and_resend",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 4,
+        "checks": 4,
+        "agent_s": 200.9,
+        "api_calls": 64,
+        "input_tokens": 2839890,
+        "cached_input_tokens": 2783360,
+        "output_tokens": 30229
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 4,
+        "checks": 4,
+        "agent_s": 231.1,
+        "api_calls": 63,
+        "input_tokens": 3679525,
+        "cached_input_tokens": 3605632,
+        "output_tokens": 23825,
+        "modeled_usd": 0.0361958,
+        "outcome": "completed",
+        "trial_file_sha256": "4dbe2f29f4b069a1db8d732ba160256cd008d955770c4f929f9cc1fdc3dd130d"
+      }
+    },
+    {
+      "task": "sales-linkedin_targeted_outreach_campaign",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 37,
+        "checks": 37,
+        "agent_s": 88.65,
+        "api_calls": 28,
+        "input_tokens": 728339,
+        "cached_input_tokens": 694656,
+        "output_tokens": 11009
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 37,
+        "checks": 37,
+        "agent_s": 131.45,
+        "api_calls": 22,
+        "input_tokens": 783317,
+        "cached_input_tokens": 740352,
+        "output_tokens": 18108,
+        "modeled_usd": 0.0195306,
+        "outcome": "completed",
+        "trial_file_sha256": "1ab729e97c0f18333f9c5ef204a38c3970ab439e086b17fb0145d1ba7dca1969"
+      }
+    },
+    {
+      "task": "sales-zoom_stakeholder_mapping",
+      "previous": null,
+      "current": {
+        "reward": 1,
+        "passed_checks": 17,
+        "checks": 17,
+        "agent_s": 240.18,
+        "api_calls": 60,
+        "input_tokens": 2597026,
+        "cached_input_tokens": 2541568,
+        "output_tokens": 23512,
+        "modeled_usd": 0.0300506,
+        "outcome": "completed",
+        "trial_file_sha256": "95fdc25648baf3c39f79a1619ebea05d95226d12a494a0619bd0a075c930af47"
+      }
+    },
+    {
+      "task": "support-gorgias_returns_workflow",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 45,
+        "checks": 45,
+        "agent_s": 116.14,
+        "api_calls": 23,
+        "input_tokens": 1128841,
+        "cached_input_tokens": 1067648,
+        "output_tokens": 20289
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 45,
+        "checks": 45,
+        "agent_s": 85.7,
+        "api_calls": 18,
+        "input_tokens": 367548,
+        "cached_input_tokens": 342528,
+        "output_tokens": 12019,
+        "modeled_usd": 0.011992,
+        "outcome": "completed",
+        "trial_file_sha256": "6c0107df7a7b3b888f042fa6bf01d8e0792ecdd68f8384093889ef1ea49cc864"
+      }
+    },
+    {
+      "task": "support-helpscout_freshdesk_transfer",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 21,
+        "checks": 21,
+        "agent_s": 188.92,
+        "api_calls": 37,
+        "input_tokens": 1756820,
+        "cached_input_tokens": 1706240,
+        "output_tokens": 32619
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 21,
+        "checks": 21,
+        "agent_s": 378.79,
+        "api_calls": 59,
+        "input_tokens": 4198044,
+        "cached_input_tokens": 4102272,
+        "output_tokens": 29284,
+        "modeled_usd": 0.044243,
+        "outcome": "completed",
+        "trial_file_sha256": "d5e5f8d41a086ad60c4d25fff74c86c05838771111ab2cb975ad566eb17bfba6"
+      }
+    },
+    {
+      "task": "support-hiver_priority_override",
+      "previous": {
+        "reward": 0,
+        "passed_checks": 20,
+        "checks": 21,
+        "agent_s": 169.7,
+        "api_calls": 45,
+        "input_tokens": 2584652,
+        "cached_input_tokens": 2495740,
+        "output_tokens": 26522
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 21,
+        "checks": 21,
+        "agent_s": 112.38,
+        "api_calls": 27,
+        "input_tokens": 960220,
+        "cached_input_tokens": 913408,
+        "output_tokens": 13152,
+        "modeled_usd": 0.0176532,
+        "outcome": "completed",
+        "trial_file_sha256": "803e3322ba19e9c1016f849dcf0ab48392121d6cfe07421ed6c2eea53ed4de2d"
+      }
+    },
+    {
+      "task": "support-reamaze_feedback_pipeline",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 32,
+        "checks": 32,
+        "agent_s": 126.98,
+        "api_calls": 32,
+        "input_tokens": 1575953,
+        "cached_input_tokens": 1516288,
+        "output_tokens": 22542
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 32,
+        "checks": 32,
+        "agent_s": 120.69,
+        "api_calls": 31,
+        "input_tokens": 968432,
+        "cached_input_tokens": 933504,
+        "output_tokens": 16362,
+        "modeled_usd": 0.0178569,
+        "outcome": "completed",
+        "trial_file_sha256": "a9cdb31f8e6900438cf8853a9cb949a62ad2a5d37bb8e787bc4075a9740aa194"
+      }
+    },
+    {
+      "task": "support-zendesk_sla_breach_escalation",
+      "previous": {
+        "reward": 1,
+        "passed_checks": 31,
+        "checks": 31,
+        "agent_s": 128.15,
+        "api_calls": 29,
+        "input_tokens": 979561,
+        "cached_input_tokens": 946560,
+        "output_tokens": 24481
+      },
+      "current": {
+        "reward": 1,
+        "passed_checks": 31,
+        "checks": 31,
+        "agent_s": 197.81,
+        "api_calls": 33,
+        "input_tokens": 1643587,
+        "cached_input_tokens": 1587328,
+        "output_tokens": 30260,
+        "modeled_usd": 0.0313568,
+        "outcome": "completed",
+        "trial_file_sha256": "69ad49199ac6f3e2c467d2b202715237f4c37158289f488af0896b79cf85e39a"
+      }
+    }
+  ]
+}

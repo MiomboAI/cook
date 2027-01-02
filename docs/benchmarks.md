@@ -176,6 +176,21 @@ The verifier graded 179 trials. The remaining slot is Cook’s startup timeout. 
 
 On 2027-01-02 we corrected eight modeled costs in the combined catalogue using the Flash rates above and recorded Cook’s startup error. All previous scores are unchanged.
 
+#### Stock Cook 0.7.1 on the same tasks
+
+Cook 0.7.1 passed **29/30** on DeepSeek Flash with the release’s default instructions. We used the same 30 task checksums and allowed one attempt per task. The original 0.6.3 run had one environment startup timeout. Removing that task from both runs gives the following comparison.
+
+| Cook | Passed | Modeled API cost | Median agent time |
+| :--- | ---: | ---: | ---: |
+| 0.6.3 | 25/29 | $0.87 | 127.0 s |
+| 0.7.1 | 28/29 | $0.72 | 131.4 s |
+
+Of the 29 paired tasks, 4 changed from a miss to a pass and 1 from a pass to a miss (two-sided exact paired p = 0.375). The two batches used different releases, prompts and runtime environments. This check cannot separate those effects. The six-agent comparison above keeps the original scores.
+
+During interview scheduling, Cook searched for grading files and listed an empty verifier directory. We found no hidden grading criteria or scores in those results. That task failed. On a support transfer, Cook listed the same empty directory and read its own session. That task passed. Both results stand. Counting both as failures would give 28/30.
+
+[Task outcomes, usage, release hashes and review notes](data/automationbench_hardened_cook_071.json)
+
 #### `deepseek-reasoner` Alias & `GLM 5.4` (`360` Prior Interleaved Trials · `Cook v0.6.1`)
 
 | Agent | Reasoner Alias\* Pass | Med / Mean Wall | Input / Output | 30-Trial Setup | GLM 5.4 Pass | GLM 5.4 Med Wall |

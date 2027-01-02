@@ -1,0 +1,6 @@
+name = "cook_formal"
+version = "0.1.0"
+defaultTargets = ["CookFormal"]
+
+[[lean_lib]]
+name = "CookFormal"

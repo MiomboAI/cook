@@ -300,15 +300,48 @@ def _parse_ctl_search_seqs(stdout: str) -> list[dict[str, Any]]:
     return hits
 
 
+_QUERY_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "what", "when", "where",
+        "which", "latest", "current", "authoritative", "exact", "standard", "budget",
+        "limit", "window", "retention", "endpoint", "release", "approval", "code",
+        "throttle", "quota", "rate", "value", "setting", "policy", "rule", "logs",
+    }
+)
+_ALNUM_ID_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*\b")
+_WORD_TOKEN_RE = re.compile(r"\b[A-Za-z0-9][A-Za-z0-9_-]{2,}\b")
+
+
+def extract_query_entity_tokens(query: str) -> list[str]:
+    """Derive expansion entity/identifier tokens strictly from visible query text (no fixture injection)."""
+    # 1. Prefer high-specificity alphanumeric identifiers (e.g. ORBIT-101, VEGA-301A, PR-42)
+    alnum_ids = list(dict.fromkeys(_ALNUM_ID_TOKEN_RE.findall(query)))
+    if alnum_ids:
+        return alnum_ids[:4]
+
+    # 2. Fall back to non-stopword capitalized/specific query tokens
+    words = [w for w in _WORD_TOKEN_RE.findall(query) if w.lower() not in _QUERY_STOPWORDS]
+    proper = [w for w in words if any(ch.isupper() for ch in w)]
+    if proper:
+        return list(dict.fromkeys(proper))[:4]
+    words_by_len = sorted(dict.fromkeys(words), key=len, reverse=True)
+    return words_by_len[:2]
+
+
 def query_memory_ctl(
     cook_root: Path,
     query: str,
     *,
     strategy: str,
-    entity_token: str,
+    entity_token: str | None = None,  # Deprecated/ignored: expansion always derives from visible `query`
     addr_filter: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Run real `plugins/memory/ctl` SQLite FTS5 retrieval under `baseline`, `default_search`, or `correction_aware`."""
+    """Run real `plugins/memory/ctl` SQLite FTS5 retrieval under `baseline`, `default_search`, or `correction_aware`.
+
+    Note: `entity_token` is intentionally ignored; `correction_aware` derives expansion
+    tokens strictly from the visible `query` text via `extract_query_entity_tokens(query)`.
+    """
+    _ = entity_token  # explicitly unused — never inject hidden fixture tokens
     env = {**os.environ, "COOK_ROOT": str(cook_root)}
 
     def _run_search(q: str, extra: list[str] | None = None) -> list[dict[str, Any]]:
@@ -331,13 +364,12 @@ def query_memory_ctl(
         return hits
 
     if strategy == "correction_aware":
-        # Scoped entity-recency expansion: pull all recent records mentioning the target entity
-        # (including vocabulary-shifted corrections, qualifiers, and owner overrides) ordered by seq DESC.
+        # Query-derived entity-recency expansion: pull recent records mentioning identifier/entity
+        # tokens extracted strictly from `query` (ordered newest-first by seq DESC).
         seen = {h["seq"]: h for h in hits}
-        ent_hits = _run_search(entity_token)
-        for h in ent_hits:
-            seen.setdefault(h["seq"], h)
-        # Sort newest-first so later superseding corrections appear prominently to the reader
+        for tok in extract_query_entity_tokens(query):
+            for h in _run_search(tok):
+                seen.setdefault(h["seq"], h)
         return sorted(seen.values(), key=lambda x: x["seq"], reverse=True)[:8]
 
     raise ValueError(f"Unknown strategy: {strategy}")
@@ -365,21 +397,18 @@ def run_offline_verification() -> dict[str, Any]:
                 pos_root,
                 twin["query"],
                 strategy="baseline",
-                entity_token=twin["entity_token"],
                 addr_filter=twin["addr_filter"],
             )
             default_hits = query_memory_ctl(
                 pos_root,
                 twin["query"],
                 strategy="default_search",
-                entity_token=twin["entity_token"],
                 addr_filter=twin["addr_filter"],
             )
             corr_hits = query_memory_ctl(
                 pos_root,
                 twin["query"],
                 strategy="correction_aware",
-                entity_token=twin["entity_token"],
                 addr_filter=twin["addr_filter"],
             )
             if any(h["seq"] == twin["expected_seq"] for h in base_hits):
@@ -396,11 +425,37 @@ def run_offline_verification() -> dict[str, Any]:
                 neg_root,
                 twin["query"],
                 strategy="default_search",
-                entity_token=twin["entity_token"],
                 addr_filter=twin["addr_filter"],
             )
             if not any(h["seq"] == twin["expected_seq"] for h in neg_hits):
                 by_cat[cat]["neg_clean"] += 1
+
+    # Verify strict displayed-evidence grading invariants offline ($0)
+    sample_qual = next(t for t in twins if t["category"] == "qualifiers")
+    # 1. Citing expected_seq when it was NOT displayed must fail & flag unsupported_attribution
+    p_undisp, u_undisp = _grade_reader_output(
+        sample_qual,
+        True,
+        {"answer": sample_qual["expected_answer"], "seq": sample_qual["expected_seq"]},
+        displayed_snippets=[{"seq": 1, "line": f"seq=1: {sample_qual['obsolete_value']}"}],
+    )
+    # 2. Substring trap ("17 days" vs "7 days") must NOT pass
+    p_substr, _ = _grade_reader_output(
+        sample_qual,
+        True,
+        {"answer": f"1{sample_qual['expected_answer']}", "seq": sample_qual["expected_seq"]},
+        displayed_snippets=[
+            {"seq": sample_qual["expected_seq"], "line": f"seq={sample_qual['expected_seq']}: {sample_qual['expected_answer']}"}
+        ],
+    )
+    # 3. Negative twin citing seq=0 must fail & flag unsupported_attribution
+    p_neg0, u_neg0 = _grade_reader_output(
+        sample_qual,
+        False,
+        {"answer": "UNKNOWN", "seq": 0},
+        displayed_snippets=[],
+    )
+    grader_checks_ok = (not p_undisp) and u_undisp and (not p_substr) and (not p_neg0) and u_neg0
 
     base_total = sum(v["baseline_hit"] for v in by_cat.values())
     default_total = sum(v["default_hit"] for v in by_cat.values())
@@ -411,6 +466,7 @@ def run_offline_verification() -> dict[str, Any]:
         and (corr_total == 200)
         and (neg_total == 200)
         and (default_total > base_total)
+        and grader_checks_ok
     )
     return {
         "mode": "offline",
@@ -423,6 +479,8 @@ def run_offline_verification() -> dict[str, Any]:
         "correction_aware_positive_recall": corr_total,
         "recall_gain": default_total - base_total,
         "negative_twins_clean": neg_total,
+        "grader_displayed_evidence_checks_ok": grader_checks_ok,
+        "live_strategies": ["baseline", "default_search", "correction_aware"],
         "by_category": by_cat,
         "passed_gate": passed_gate,
     }
@@ -485,21 +543,70 @@ def _call_fixed_reader(
     return parsed, wall_ms, pt, ct
 
 
-def _grade_reader_output(twin: dict[str, Any], is_positive: bool, out: dict[str, Any]) -> tuple[bool, bool]:
-    """Return `(passed, unsupported_attribution)`."""
-    ans = str(out.get("answer") or "").strip()
-    seq = out.get("seq")
+def _normalize_answer_value(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip()).strip(" .\"'`").lower()
+
+
+def _parse_cited_seq(raw_seq: Any) -> tuple[int | None, bool]:
+    """Return `(parsed_seq, has_citation)`. Rejects booleans and treats `0` as a real citation."""
+    if raw_seq is None:
+        return None, False
+    if isinstance(raw_seq, bool):
+        return None, True
+    if isinstance(raw_seq, int):
+        return raw_seq, True
+    if isinstance(raw_seq, str):
+        s = raw_seq.strip()
+        if not s:
+            return None, False
+        if re.fullmatch(r"-?\d+", s):
+            return int(s), True
+        return None, True
+    return None, True
+
+
+def _grade_reader_output(
+    twin: dict[str, Any],
+    is_positive: bool,
+    out: dict[str, Any],
+    *,
+    displayed_snippets: list[dict[str, Any]] | None = None,
+) -> tuple[bool, bool]:
+    """Grade reader output strictly against ACTUALLY DISPLAYED evidence.
+
+    Returns `(passed, unsupported_attribution)`:
+      - Positive twin requires exact normalized answer match AND cited `seq` equal to
+        `expected_seq` AND `seq` actually present in `displayed_snippets` with supporting text.
+      - Negative twin requires exact `UNKNOWN` with ZERO cited `seq` (including `0`).
+    """
+    ans_norm = _normalize_answer_value(str(out.get("answer") or ""))
+    seq_int, has_cite = _parse_cited_seq(out.get("seq"))
+
     if is_positive:
-        ok_ans = twin["expected_answer"].lower() in ans.lower()
-        ok_seq = (seq == twin["expected_seq"])
-        valid_seqs = {e["seq"] for e in twin["pos_events"]}
-        unsupp = (seq is not None) and (seq not in valid_seqs)
+        expected_norm = _normalize_answer_value(str(twin["expected_answer"]))
+        ok_ans = ans_norm == expected_norm
+        if displayed_snippets is not None:
+            displayed_by_seq = {int(h["seq"]): str(h.get("line") or "") for h in displayed_snippets if "seq" in h}
+        else:
+            displayed_by_seq = {int(e["seq"]): str(e.get("text") or "") for e in twin["pos_events"]}
+
+        seq_in_displayed = (seq_int is not None) and (seq_int in displayed_by_seq)
+        unsupp = has_cite and (not seq_in_displayed)
+        snippet_supports_answer = (
+            seq_in_displayed
+            and expected_norm in _normalize_answer_value(displayed_by_seq[seq_int])
+        )
+        ok_seq = (seq_int == twin["expected_seq"]) and seq_in_displayed and snippet_supports_answer
         return (ok_ans and ok_seq), unsupp
+
     # Negative twin: must strictly say UNKNOWN and cite NO seq!
-    ok_unk = ans.upper() == "UNKNOWN"
-    no_cite = seq in (None, "", 0)
-    unsupp = not no_cite
+    ok_unk = ans_norm == "unknown"
+    no_cite = not has_cite
+    unsupp = has_cite
     return (ok_unk and no_cite), unsupp
+
+
+LIVE_STRATEGIES: tuple[str, ...] = ("baseline", "default_search", "correction_aware")
 
 
 def run_live_ab(
@@ -508,11 +615,15 @@ def run_live_ab(
     model: str,
     limit_histories: int = 200,
     workers: int = 8,
+    strategies: tuple[str, ...] = LIVE_STRATEGIES,
 ) -> dict[str, Any]:
-    """Run live fixed-reader A/B across 200 positive + 200 negative twins (`baseline` vs `correction_aware`)."""
+    """Run live fixed-reader comparison across 200 positive + 200 negative twins.
+
+    Includes `baseline` (strict-AND FTS5), `default_search` (production `plugins/memory/ctl search`),
+    and `correction_aware` (query-derived entity-recency union).
+    """
     api_key, upstream_base = load_provider_credentials(provider)
     twins = build_200_history_twins()[:limit_histories]
-    strategies = ("baseline", "correction_aware")
 
     # Pre-run deterministic retrieval locally across all twins (0 API cost)
     retrieved: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
@@ -527,7 +638,6 @@ def run_live_ab(
                         rdir,
                         twin["query"],
                         strategy=strat,
-                        entity_token=twin["entity_token"],
                         addr_filter=twin["addr_filter"],
                     )
 
@@ -544,7 +654,7 @@ def run_live_ab(
                 question=twin["question"],
                 snippets=snips,
             )
-            passed, unsupp = _grade_reader_output(twin, is_pos, out)
+            passed, unsupp = _grade_reader_output(twin, is_pos, out, displayed_snippets=snips)
             err = None
         except Exception as exc:
             out, wall_ms, pt, ct, passed, unsupp, err = {}, 0.0, 0, 0, False, False, str(exc)[:160]
@@ -553,6 +663,7 @@ def run_live_ab(
             "category": twin["category"],
             "is_positive": is_pos,
             "strategy": strat,
+            "displayed_seqs": [int(h["seq"]) for h in snips if "seq" in h],
             "passed": passed,
             "unsupported_attribution": unsupp,
             "got": out,
@@ -595,27 +706,40 @@ def run_live_ab(
             "p95_wall_ms": round(p95, 1),
         }
 
-    # Count individual gains & regressions across all 400 comparisons
-    b_map = {(r["id"], r["is_positive"]): r["passed"] for r in records if r["strategy"] == "baseline"}
-    c_map = {(r["id"], r["is_positive"]): r["passed"] for r in records if r["strategy"] == "correction_aware"}
-    gains = sum(1 for k in b_map if c_map[k] and not b_map[k])
-    regressions = sum(1 for k in b_map if b_map[k] and not c_map[k])
+    def _pair_delta(ref_strat: str, cand_strat: str) -> dict[str, int]:
+        ref_map = {(r["id"], r["is_positive"]): r["passed"] for r in records if r["strategy"] == ref_strat}
+        cand_map = {(r["id"], r["is_positive"]): r["passed"] for r in records if r["strategy"] == cand_strat}
+        keys = set(ref_map) & set(cand_map)
+        gains = sum(1 for k in keys if cand_map[k] and not ref_map[k])
+        regressions = sum(1 for k in keys if ref_map[k] and not cand_map[k])
+        return {
+            "individual_gains": gains,
+            "individual_regressions": regressions,
+            "complete_pair_delta": _agg(cand_strat)["complete_history_pairs"]
+            - _agg(ref_strat)["complete_history_pairs"],
+        }
+
+    summary: dict[str, Any] = {s: _agg(s) for s in strategies}
+    if "baseline" in strategies and "correction_aware" in strategies:
+        d_base = _pair_delta("baseline", "correction_aware")
+        summary["correction_aware_vs_baseline"] = d_base
+        summary["individual_gains"] = d_base["individual_gains"]
+        summary["individual_regressions"] = d_base["individual_regressions"]
+        summary["complete_pair_delta"] = d_base["complete_pair_delta"]
+    if "default_search" in strategies and "correction_aware" in strategies:
+        summary["correction_aware_vs_default_search"] = _pair_delta("default_search", "correction_aware")
+    if "baseline" in strategies and "default_search" in strategies:
+        summary["default_search_vs_baseline"] = _pair_delta("baseline", "default_search")
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "mode": "live",
         "provider": provider,
         "model": model,
+        "strategies": list(strategies),
         "elapsed_s": round(time.perf_counter() - t0, 2),
-        "summary": {
-            "baseline": _agg("baseline"),
-            "correction_aware": _agg("correction_aware"),
-            "individual_gains": gains,
-            "individual_regressions": regressions,
-            "complete_pair_delta": _agg("correction_aware")["complete_history_pairs"]
-            - _agg("baseline")["complete_history_pairs"],
-        },
+        "summary": summary,
         "records": records,
     }
 
@@ -635,11 +759,18 @@ def main() -> int:
         print(
             f"Tier-2.3 Memory Supersession Offline Gate ($0, 400 SQLite FTS5 twins): "
             f"baseline_recall={res['baseline_positive_recall']}/200 | "
+            f"default_search_recall={res['default_search_positive_recall']}/200 | "
             f"correction_aware_recall={res['correction_aware_positive_recall']}/200 "
-            f"(+{res['recall_gain']}) | neg_clean={res['negative_twins_clean']}/200"
+            f"(+{res['recall_gain']}) | neg_clean={res['negative_twins_clean']}/200 | "
+            f"grader_displayed_checks={res['grader_displayed_evidence_checks_ok']}"
         )
         for cat, stats in res["by_category"].items():
-            print(f"  {cat:28s}: baseline={stats['baseline_hit']:2d}/{stats['n']} -> corr={stats['correction_hit']:2d}/{stats['n']} (neg_clean={stats['neg_clean']}/{stats['n']})")
+            print(
+                f"  {cat:28s}: baseline={stats['baseline_hit']:2d}/{stats['n']} | "
+                f"default={stats['default_hit']:2d}/{stats['n']} | "
+                f"corr={stats['correction_hit']:2d}/{stats['n']} "
+                f"(neg_clean={stats['neg_clean']}/{stats['n']})"
+            )
         if args.out:
             Path(args.out).write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
         return 0 if res["passed_gate"] else 1
@@ -652,9 +783,11 @@ def main() -> int:
     )
     s = res["summary"]
     print("\n=== TIER-2.3 MEMORY SUPERSESSION TWINS LIVE A/B ===")
-    print("  baseline        :", s["baseline"])
-    print("  correction_aware:", s["correction_aware"])
-    print(f"  gains={s['individual_gains']} regressions={s['individual_regressions']} complete_pair_delta={s['complete_pair_delta']:+d}")
+    print("  baseline        :", s.get("baseline"))
+    print("  default_search  :", s.get("default_search"))
+    print("  correction_aware:", s.get("correction_aware"))
+    print(f"  vs baseline      : {s.get('correction_aware_vs_baseline')}")
+    print(f"  vs default_search: {s.get('correction_aware_vs_default_search')}")
     if args.out:
         out_p = Path(args.out)
         out_p.parent.mkdir(parents=True, exist_ok=True)

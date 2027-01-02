@@ -666,9 +666,9 @@
       "cost_note": "",
       "median_wall_s": null,
       "wall_note": "",
-      "errors": "1 err",
+      "errors": "6 err",
       "status": "Canonical",
-      "notes": "798 s med · 41.2k med unc",
+      "notes": "798 s med · 41.2k med unc · 6 authentication failures (HTTP 401) including 1 verifier timeout",
       "source": "harness_matrix.json / uniform_cube_198.json"
     },
     {
@@ -1380,9 +1380,9 @@
       "cost_note": "",
       "median_wall_s": null,
       "wall_note": "",
-      "errors": "0 err",
+      "errors": "1 err",
       "status": "Canonical",
-      "notes": "168 s med · 41.2k med unc",
+      "notes": "168 s med · 41.2k med unc · 1 provider credit error",
       "source": "harness_matrix.json / uniform_cube_198.json"
     },
     {
@@ -3012,9 +3012,9 @@
       "cost_note": "",
       "median_wall_s": null,
       "wall_note": "",
-      "errors": "0 err",
+      "errors": "2 err",
       "status": "Canonical",
-      "notes": "269 s med · 43.4k med unc",
+      "notes": "269 s med · 43.4k med unc · 2 authentication failures (HTTP 401)",
       "source": "harness_matrix.json / uniform_cube_198.json"
     },
     {
@@ -3318,9 +3318,9 @@
       "cost_note": "",
       "median_wall_s": null,
       "wall_note": "",
-      "errors": "1 err",
+      "errors": "4 err",
       "status": "Canonical",
-      "notes": "1240 s med · 132.2k med unc",
+      "notes": "1240 s med · 132.2k med unc · 1 rate limit (HTTP 429) + 2 stream timeouts + 1 verifier timeout",
       "source": "harness_matrix.json / uniform_cube_198.json"
     },
     {

@@ -5631,6 +5631,62 @@ class TestAstraRound5Gates(unittest.TestCase):
                 else:
                     sys.modules[name] = prev
 
+    def test_harbor_preserves_failed_turns_and_identifies_the_uploaded_binary(self) -> None:
+        import asyncio
+        import hashlib
+        import importlib.util
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        class Base:
+            def __init__(self, logs_dir, model_name, *args, **kwargs):
+                self.logs_dir = logs_dir
+                self.model_name = model_name
+
+        class NonZeroAgentExitCodeError(RuntimeError):
+            pass
+
+        stubs = {
+            "harbor.agents.base": SimpleNamespace(BaseAgent=Base),
+            "harbor.environments.base": SimpleNamespace(BaseEnvironment=object),
+            "harbor.models.agent.context": SimpleNamespace(AgentContext=object),
+            "harbor.agents.installed.base": SimpleNamespace(NonZeroAgentExitCodeError=NonZeroAgentExitCodeError),
+        }
+        spec = importlib.util.spec_from_file_location("adapter", REPO / "eval/harness_bench/harbor_adapter.py")
+        adapter = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, stubs), tempfile.TemporaryDirectory() as tmp:
+            spec.loader.exec_module(adapter)
+            binary = Path(tmp) / "fixture"
+            binary.write_bytes(b"uploaded bytes")
+            agent = adapter.CookHarborAgent(Path(tmp), "openai/test", cook_bin=binary)
+            self.assertIsNone(agent.version())
+            for rc, status, version in [(1, 401, "0.7.1"), (1, 429, "0.6.2"), (137, None, None), (0, None, "0.7.1")]:
+                with self.subTest(rc=rc, status=status, version=version):
+                    def execute(cmd, **kwargs):
+                        if "--version" in cmd:
+                            return SimpleNamespace(return_code=0, stdout=f"cook {version}\n")
+                        if "cook turn" in cmd:
+                            self.assertNotIn("COOK_SYSTEM_PROMPT", kwargs["env"])
+                            return SimpleNamespace(return_code=rc)
+                        if "stderr.log" in cmd:
+                            return SimpleNamespace(return_code=0, stdout=f"cook: API HTTP {status or 500}: private payload")
+                        return SimpleNamespace(return_code=0, stdout="")
+
+                    env = AsyncMock()
+                    env.exec.side_effect = execute
+                    ctx = SimpleNamespace()
+                    if rc:
+                        with self.assertRaises(NonZeroAgentExitCodeError) as failure:
+                            asyncio.run(agent.run("task", env, ctx))
+                        self.assertNotIn("private payload", str(failure.exception))
+                    else:
+                        asyncio.run(agent.run("task", env, ctx))
+                    env.download_dir.assert_awaited_once()
+                    self.assertEqual(ctx.metadata["api_error_status"], status)
+                    self.assertEqual(ctx.metadata["exit_code"], rc)
+                    self.assertEqual(ctx.metadata["version"], version)
+                    self.assertEqual(ctx.metadata["binary_sha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
+
     def test_r6_d1_forced_rebuild_and_v4_replacement_preserve_rows_on_bad_logs(self) -> None:
         """D1 / R6-03: Forced rebuild & ordinary v4 replacement share staged validation."""
         import sqlite3

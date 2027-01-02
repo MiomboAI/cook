@@ -2294,9 +2294,7 @@ impl KernelCore {
                 if event.kind == EventKind::Message && !event.ambient {
                     return self.deliver_failure_notice(event, &msg, None, None);
                 }
-                return DeliveryOutcome::Done {
-                    receipt_persisted: true,
-                };
+                return self.complete_silent_consumed(event);
             }
         };
         let primary_info = overlay_engine_info(turn_engine.info(), thread_cfg, EngineRole::Primary);
@@ -2943,9 +2941,7 @@ impl KernelCore {
                             "cancelled",
                         );
                     }
-                    DeliveryOutcome::Done {
-                        receipt_persisted: true,
-                    }
+                    self.complete_silent_consumed(event)
                 } else if turn.outcome == TurnOutcome::Refusal {
                     if let Some(ref mut prog) = final_progress {
                         prog.finalize(TaskStatus::Error);
@@ -2966,9 +2962,7 @@ impl KernelCore {
                             "refusal",
                         );
                     }
-                    DeliveryOutcome::Done {
-                        receipt_persisted: true,
-                    }
+                    self.complete_silent_consumed(event)
                 } else if matches!(
                     turn.outcome,
                     TurnOutcome::BudgetStopped
@@ -3005,9 +2999,7 @@ impl KernelCore {
                             final_progress,
                         );
                     }
-                    DeliveryOutcome::Done {
-                        receipt_persisted: true,
-                    }
+                    self.complete_silent_consumed(event)
                 } else {
                     if let Some(ref mut prog) = final_progress {
                         prog.finalize(TaskStatus::Complete);
@@ -3070,9 +3062,7 @@ impl KernelCore {
                         final_progress,
                     );
                 }
-                DeliveryOutcome::Done {
-                    receipt_persisted: true,
-                }
+                self.complete_silent_consumed(event)
             }
         }
     }
@@ -3115,9 +3105,7 @@ impl KernelCore {
     fn handle_reset_command(&self, event: &Event, session_id: Option<&str>) -> DeliveryOutcome {
         if !is_authorized_control_sender(event) {
             if event.from_bot {
-                return DeliveryOutcome::Done {
-                    receipt_persisted: true,
-                };
+                return self.complete_silent_consumed(event);
             }
             let msg = "Only an owner or lead can reset this conversation.";
             self.log_outbound(event, session_id, None, msg);
@@ -3345,6 +3333,26 @@ impl KernelCore {
             .remove(addr);
     }
 
+    /// Durably record consumption of an event whose outbound reply was intentionally suppressed
+    /// (`SILENCE`, `NO_REPLY`, ambient/signal error suppression, failure-notice cooldown, etc.)
+    /// BEFORE retiring `.inflight`. Ensures duplicate redeliveries can never re-execute side
+    /// effects performed during a silent turn, while preserving `.inflight` if ledger persistence
+    /// fails (`R8-02` / `DeliveryAndSilence.tla` / `LedgerFencing.lean`).
+    fn complete_silent_consumed(&self, event: &Event) -> DeliveryOutcome {
+        let receipt_persisted =
+            match self.append_consumed_ledger(event, Self::event_payload_hash(event), now_ms()) {
+                Ok(()) => true,
+                Err(err) => {
+                    eprintln!(
+                        "kernel: failed persisting silent consumption receipt for {} ({}): {err}",
+                        event.addr, event.id
+                    );
+                    false
+                }
+            };
+        DeliveryOutcome::Done { receipt_persisted }
+    }
+
     fn deliver_failure_notice(
         &self,
         event: &Event,
@@ -3366,9 +3374,7 @@ impl KernelCore {
                         "kernel: suppressing duplicate failure notice ({sig}) on {}",
                         event.addr
                     );
-                    return DeliveryOutcome::Done {
-                        receipt_persisted: true,
-                    };
+                    return self.complete_silent_consumed(event);
                 }
             }
             cooldown_sig = Some(sig);
@@ -3427,9 +3433,7 @@ impl KernelCore {
                     disposition: Some("silent".to_string()),
                 });
             }
-            return DeliveryOutcome::Done {
-                receipt_persisted: true,
-            };
+            return self.complete_silent_consumed(event);
         }
         // Never let a fallback failure/quarantine notice overwrite an already-prepared reply.
         if disposition == "failed" {

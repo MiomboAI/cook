@@ -125,7 +125,7 @@ Interleaved evaluation on the five benchmark families featured in [`microsoft/Fr
 
 | Suite | Scope (`deepseek-flash`) | Cook | FreeHand `0.2.0` | Paired Delta (`p` / 95% CI) |
 | :--- | :--- | ---: | ---: | :--- |
-| **AutomationBench `1.5.0.1`** | `30` tasks · `6` agents (`180` trials; `540` incl. prior + `60` hardened) | `29/30` (`96.7%`) / `25/30` hard. | `29/30` (`96.7%`) / `29/30` hard. | Unhardened: `0.0 pp` tie (`p = 1.0`); Hardened B4 (`0` `/dump`/rubric leaks): `−13.3 pp` (`p = 0.219`; `25/29` vs `28/29`, `p = 0.375`; `1.35×` faster, `6.7%` cheaper; see §3.1) |
+| **AutomationBench `1.5.0.1`** | `30` tasks · `6` agents (`180` trials; `540` incl. prior + `180` hardened across two batches) | `29/30` (`96.7%`) / `25/30` hard. | `29/30` (`96.7%`) / `29/30` hard. | Unhardened: `0.0 pp` tie (`p = 1.0`); Hardened B4 (`0` `/dump`/rubric leaks): `−13.3 pp` (`p = 0.219`; `25/29` vs `28/29`, `p = 0.375`; `1.35×` faster, `6.7%` cheaper; see §3.1) |
 | **Agents' Last Exam (`ALE-71`)** | `71` Docker tasks · `2` agents (`142` trials) | `60.55%` raw / `61.57%` clean | **`62.66%` raw** / `61.01%` clean | Raw `−2.11 pp` (`p = 0.609`, CI `[−10.1, +5.8]`); clean-68 `+0.56 pp` (`p = 0.885`); DQ `+2.12 pp` (`p = 0.591`; see §3.2) |
 | **Terminal-Bench 4 (`Core 63`)** | `59` runnable / `63` raw · `2` agents (`126` trials) | `24/59` (`40.68%`) | `21/59` (`35.59%`) | `+5.08 pp` (`p = 0.648`, CI `[−9.5, +19.6]`; SSL-55 `+3.64 pp`, `p = 0.815`; see §3.3) |
 | **Terminal-Bench Science** | `68` runnable / `70` raw · `2` agents (`140` trials) | `12/68` (`17.65%`) | `10/68` (`14.71%`) | `+2.94 pp` (`p = 0.791`, CI `[−7.9, +13.8]`; raw `12/70` vs `10/70`; Flash tariff `$13.90` vs `$14.31`; see §3.4) |
@@ -158,6 +158,23 @@ After our audit discovered that the unhardened AB-30 container exposed an unauth
 | **FreeHand `0.2.0`** | **`29/30` (`96.7%`)** | **`28/29` (`96.6%`)** | **`0` / `0`** | `171.7 s` (`170.7 s` all `30`) | `70.08M` / `1.84M` / `758.6k` | `$0.936` (`$0.967` all `30`) |
 
 - **Hardened AB-30 takeaway:** Full trajectory forensics verified **`0` `/dump` accesses and `0` rubric accesses** across all `60` hardened trials. Under strict isolation, FreeHand `0.2.0` led numerically (`29/30` vs `25/30`, `1:5` discordant, exact McNemar `p = 0.219` — statistically inconclusive; `\*`excluding `1` Docker `EnvironmentStartTimeoutError` on Cook `sales-zoom_stakeholder_mapping`, connected `29` pairs are `25/29` vs `28/29`, `1:4`, `p = 0.375`), while Cook remained **`1.35×` faster** at median (`127.0 s` vs `171.7 s`) and **`6.7%` cheaper** (`$0.873` vs `$0.936`; `−12.2%` uncached input, `−7.1%` output).
+
+#### Six agents on the hardened tasks
+
+The [follow-up study](data/automationbench_hardened_flash.json) added Pi, OpenCode, OpenClaw and Hermes on DeepSeek Flash. All 30 task checksums match the earlier Cook and FreeHand run. The two batches ran separately, so timing comparisons across batches are unreliable.
+
+| Agent | Batch | All 30 tasks | 29 tasks all agents started |
+| :--- | :--- | ---: | ---: |
+| Cook 0.6.3 | Original | 25/30 | 25/29 |
+| FreeHand 0.2.0 | Original | 29/30 | 28/29 |
+| Pi 1.12.0 | Follow-up | 29/30 | 28/29 |
+| OpenClaw 2026.12.23 | Follow-up | 29/30 | 28/29 |
+| OpenCode 1.19.6 | Follow-up | 28/30 | 27/29 |
+| Hermes 1.1.2 canary | Follow-up | 28/30 | 27/29 |
+
+The verifier graded 179 trials. The remaining slot is Cook’s startup timeout. One OpenCode run exited with an error and scored zero. The verifier graded one preserved Hermes run after its controller stopped. We withheld the Hermes cost because one usage receipt was missing. No trial was repeated after model use in the follow-up.
+
+On 2027-01-02 we corrected eight modeled costs in the combined catalogue using the Flash rates above and recorded Cook’s startup error. All previous scores are unchanged.
 
 #### `deepseek-reasoner` Alias & `GLM 5.4` (`360` Prior Interleaved Trials · `Cook v0.6.1`)
 

@@ -88,6 +88,45 @@ pub struct PromoteOutcome {
     pub previous_target: Option<PathBuf>,
 }
 
+/// Serialize Layer 0 promotion, health verification, and rollback across processes/threads
+/// using an exclusive advisory lock (`state/.promote.lock`) so symlink swaps and `PromoteMeta`
+/// transitions cannot interleave (`Layer0Promotion.tla`).
+fn with_promote_lock<T>(layout: &Layout, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    use std::os::fd::AsRawFd;
+    let state_parent = layout
+        .promote_meta_path()
+        .parent()
+        .unwrap_or_else(|| layout.root())
+        .to_path_buf();
+    create_private_dirs(&state_parent)?;
+    let lock_path = state_parent.join(".promote.lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(|err| Error::io(format!("opening promote lock {}", lock_path.display()), err))?;
+    // SAFETY: `lock_file` holds an open file descriptor owned by this function.
+    let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+    if rc != 0 {
+        return Err(Error::io(
+            format!("acquiring promote lock {}", lock_path.display()),
+            io::Error::last_os_error(),
+        ));
+    }
+    struct UnlockGuard<'a>(&'a fs::File);
+    impl Drop for UnlockGuard<'_> {
+        fn drop(&mut self) {
+            // SAFETY: releasing the lock acquired above on the same valid fd.
+            let _ = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+    let _guard = UnlockGuard(&lock_file);
+    f()
+}
+
 /// Stage `source_binary` in `bin/releases/`, save `bin/previous`, atomically flip
 /// `bin/current`, and optionally drop a continuation note into `state/inbox/`.
 ///
@@ -138,32 +177,49 @@ pub fn promote_binary(
         ));
     }
 
-    let previous_target = resolve_link_or_file(&layout.current_bin());
-    if let Some(ref prev) = previous_target {
-        replace_symlink_atomic(&layout.previous_bin(), prev)?;
-    }
-    replace_symlink_atomic(&layout.current_bin(), &release_path)?;
+    with_promote_lock(layout, || {
+        let previous_target = resolve_link_or_file(&layout.current_bin());
+        let existing_meta = read_regular_file_nofollow(&layout.promote_meta_path())
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<PromoteMeta>(&raw).ok());
+        // Preserve the last verified `bin/previous`: never overwrite an existing `bin/previous`
+        // with an unverified `bin/current` during overlapping promotions (`AlwaysBootableValidVersion`).
+        let current_is_unverified = existing_meta.as_ref().is_some_and(|m| {
+            m.pending_verify && previous_target.as_deref() == Some(Path::new(&m.release_path))
+        });
+        let has_existing_previous =
+            resolve_link_or_file(&layout.previous_bin()).is_some_and(|p| p.exists());
+        if let Some(ref prev) = previous_target {
+            if !current_is_unverified || !has_existing_previous {
+                replace_symlink_atomic(&layout.previous_bin(), prev)?;
+            }
+        }
 
-    let note_clean = continuation_note
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string);
-    let occurrence_id = Some(next_id("prom"));
-    write_json_atomic(
-        &layout.promote_meta_path(),
-        &PromoteMeta {
-            notify_addr,
-            release_path: release_path.display().to_string(),
-            occurrence_id,
-            promoted_ms: ts,
-            pending_verify: true,
-            continuation_note: note_clean,
-        },
-    )?;
+        // Write `PromoteMeta` BEFORE swapping `bin/current` so a crash between steps can never
+        // leave an active binary with stale older metadata (`CrashConvergesToVerifiedVersion`).
+        let note_clean = continuation_note
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        let occurrence_id = Some(next_id("prom"));
+        write_json_atomic(
+            &layout.promote_meta_path(),
+            &PromoteMeta {
+                notify_addr,
+                release_path: release_path.display().to_string(),
+                occurrence_id,
+                promoted_ms: ts,
+                pending_verify: true,
+                continuation_note: note_clean,
+            },
+        )?;
+        replace_symlink_atomic(&layout.current_bin(), &release_path)?;
 
-    Ok(PromoteOutcome {
-        release_path,
-        previous_target,
+        Ok(PromoteOutcome {
+            release_path,
+            previous_target,
+        })
     })
 }
 
@@ -436,101 +492,149 @@ fn mark_promotion_verified(
         eprintln!("boot: invalid promotion state dir (refusing to retire promotion): {err}");
         return false;
     }
-    let raw = match read_regular_file_nofollow(&path) {
-        Ok(None) => return true,
-        Ok(Some(raw)) => raw,
-        Err(err) => {
-            eprintln!(
-                "boot: invalid or symlinked promote metadata (refusing to retire promotion): {err}"
-            );
-            return false;
-        }
-    };
-    let mut meta = match serde_json::from_str::<PromoteMeta>(&raw) {
-        Ok(m) => m,
-        Err(err) => {
-            eprintln!("boot: corrupt promote metadata (refusing to retire promotion): {err}");
-            return false;
-        }
-    };
-    if !meta.pending_verify || Path::new(&meta.release_path) != active_bin {
-        return true;
-    }
-    let occ_key = meta.occurrence_key();
-    let receipt_path = state_parent.join(format!(
-        ".promote-enqueued-{}.done",
-        crate::store::fnv1a_hex(&occ_key)
-    ));
-    // Deliver any continuation note at most ONCE per promotion occurrence BEFORE clearing
-    // `pending_verify`. Even when a receipt marker already exists on disk (e.g. crash between
-    // marker write and metadata retirement, or a stale marker paired with a conflicting inbox
-    // entry), reconcile the keyed inbox file via idempotent `push_with_key` before retiring
-    // `pending_verify` so a conflicting `key-<occ>.json` can never slip past verification.
-    if let Some(expected_text) = meta.expected_continuation_text() {
-        let receipt_already_valid = match check_promote_receipt(&receipt_path, &occ_key) {
-            Ok(valid) => valid,
+    match with_promote_lock(layout, || {
+        let raw = match read_regular_file_nofollow(&path) {
+            Ok(None) => return Ok(true),
+            Ok(Some(raw)) => raw,
             Err(err) => {
                 eprintln!(
-                    "boot: invalid promotion receipt marker (refusing to retire promotion): {err}"
+                    "boot: invalid or symlinked promote metadata (refusing to retire promotion): {err}"
                 );
-                return false;
+                return Ok(false);
             }
         };
-        if let Err(err) = verify_owned_dir_no_symlink(layout.root(), &layout.inbox_dir(), false) {
-            eprintln!("boot: invalid promotion inbox dir (will retry): {err}");
-            return false;
-        }
-        let ev = Event::signal(
-            occ_key.clone(),
-            meta.notify_addr.clone(),
-            "promote",
-            expected_text,
-            now_ms(),
-        );
-        if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&occ_key, &ev) {
-            eprintln!(
-                "boot: promotion continuation enqueue/reconciliation failed (will retry): {err}"
-            );
-            return false;
-        }
-        // Persist a durable occurrence-to-payload binding BEFORE clearing `pending_verify` so
-        // any competing filename reusing `occ_key` with different content is rejected cleanly
-        // without blocking delivery of the genuine continuation signal (R8-03).
-        if let Err(err) = verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false)
-        {
-            eprintln!("boot: invalid promotion prepared dir (will retry): {err}");
-            return false;
-        }
-        let binding_path = layout.promote_binding_path(&occ_key);
-        let binding = serde_json::json!({
-            "occurrence_id": occ_key,
-            "addr": meta.notify_addr.as_str(),
-            "payload_hash": event_payload_hash(&ev),
-            "ts_ms": now_ms(),
-        });
-        if let Err(err) = write_json_atomic(&binding_path, &binding) {
-            eprintln!("boot: failed persisting promotion occurrence binding (will retry): {err}");
-            return false;
-        }
-        if !receipt_already_valid {
-            if let Err(err) = crate::store::write_private_atomic(&receipt_path, occ_key.as_bytes())
-            {
-                eprintln!("boot: failed persisting promotion receipt marker (will retry): {err}");
-                return false;
+        let mut meta = match serde_json::from_str::<PromoteMeta>(&raw) {
+            Ok(m) => m,
+            Err(err) => {
+                eprintln!("boot: corrupt promote metadata (refusing to retire promotion): {err}");
+                return Ok(false);
             }
+        };
+        let current_bin = resolve_link_or_file(&layout.current_bin());
+        if Path::new(&meta.release_path) != active_bin {
+            // If `bin/current` already points to this healthy `active_bin` but `last-promote.json`
+            // holds stale older metadata (e.g., crash window between swap and metadata write),
+            // reconcile metadata to record `active_bin` as verified without retiring any newer
+            // promotion that `bin/current` points to (`CrashConvergesToVerifiedVersion` +
+            // `NoStaleRetirementOfNewerPromotion`).
+            if current_bin.as_deref() == Some(active_bin) && !meta.pending_verify {
+                let reconciled = PromoteMeta {
+                    notify_addr: meta.notify_addr.clone(),
+                    release_path: active_bin.display().to_string(),
+                    occurrence_id: Some(next_id("prom")),
+                    promoted_ms: now_ms(),
+                    pending_verify: false,
+                    continuation_note: None,
+                };
+                if let Err(err) = write_json_atomic(&path, &reconciled) {
+                    eprintln!(
+                        "boot: failed reconciling verified promote metadata (will retry): {err}"
+                    );
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
         }
-        enqueued_occurrences.insert(occ_key.clone());
+        if !meta.pending_verify {
+            return Ok(true);
+        }
+        let occ_key = meta.occurrence_key();
+        let receipt_path = state_parent.join(format!(
+            ".promote-enqueued-{}.done",
+            crate::store::fnv1a_hex(&occ_key)
+        ));
+        // Deliver any continuation note at most ONCE per promotion occurrence BEFORE clearing
+        // `pending_verify`. Even when a receipt marker already exists on disk (e.g. crash between
+        // marker write and metadata retirement, or a stale marker paired with a conflicting inbox
+        // entry), reconcile the keyed inbox file via idempotent `push_with_key` before retiring
+        // `pending_verify` so a conflicting `key-<occ>.json` can never slip past verification.
+        if let Some(expected_text) = meta.expected_continuation_text() {
+            let receipt_already_valid = match check_promote_receipt(&receipt_path, &occ_key) {
+                Ok(valid) => valid,
+                Err(err) => {
+                    eprintln!(
+                        "boot: invalid promotion receipt marker (refusing to retire promotion): {err}"
+                    );
+                    return Ok(false);
+                }
+            };
+            if let Err(err) = verify_owned_dir_no_symlink(layout.root(), &layout.inbox_dir(), false)
+            {
+                eprintln!("boot: invalid promotion inbox dir (will retry): {err}");
+                return Ok(false);
+            }
+            let ev = Event::signal(
+                occ_key.clone(),
+                meta.notify_addr.clone(),
+                "promote",
+                expected_text,
+                now_ms(),
+            );
+            if let Err(err) = InboxSpool::new(layout.inbox_dir()).push_with_key(&occ_key, &ev) {
+                eprintln!(
+                    "boot: promotion continuation enqueue/reconciliation failed (will retry): {err}"
+                );
+                return Ok(false);
+            }
+            // Persist a durable occurrence-to-payload binding BEFORE clearing `pending_verify` so
+            // any competing filename reusing `occ_key` with different content is rejected cleanly
+            // without blocking delivery of the genuine continuation signal (R8-03).
+            if let Err(err) =
+                verify_owned_dir_no_symlink(layout.root(), &layout.prepared_dir(), false)
+            {
+                eprintln!("boot: invalid promotion prepared dir (will retry): {err}");
+                return Ok(false);
+            }
+            let binding_path = layout.promote_binding_path(&occ_key);
+            let binding = serde_json::json!({
+                "occurrence_id": occ_key,
+                "addr": meta.notify_addr.as_str(),
+                "payload_hash": event_payload_hash(&ev),
+                "ts_ms": now_ms(),
+            });
+            if let Err(err) = write_json_atomic(&binding_path, &binding) {
+                eprintln!(
+                    "boot: failed persisting promotion occurrence binding (will retry): {err}"
+                );
+                return Ok(false);
+            }
+            if !receipt_already_valid {
+                if let Err(err) =
+                    crate::store::write_private_atomic(&receipt_path, occ_key.as_bytes())
+                {
+                    eprintln!(
+                        "boot: failed persisting promotion receipt marker (will retry): {err}"
+                    );
+                    return Ok(false);
+                }
+            }
+            enqueued_occurrences.insert(occ_key.clone());
+        }
+        // Re-check occurrence identity under lock before writing retirement (`NoStaleRetirementOfNewerPromotion`).
+        let latest = read_regular_file_nofollow(&path)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<PromoteMeta>(&s).ok());
+        if latest.as_ref().map(PromoteMeta::occurrence_key).as_deref() != Some(occ_key.as_str()) {
+            return Ok(true);
+        }
+        meta.continuation_note = None;
+        meta.pending_verify = false;
+        if let Err(err) = write_json_atomic(&path, &meta) {
+            eprintln!(
+                "boot: failed updating verified promote metadata (will retry with backoff): {err}"
+            );
+            return Ok(false);
+        }
+        let _ = fs::remove_file(&receipt_path);
+        Ok(true)
+    }) {
+        Ok(ok) => ok,
+        Err(err) => {
+            eprintln!("boot: failed acquiring promote lock (will retry): {err}");
+            false
+        }
     }
-    meta.continuation_note = None;
-    meta.pending_verify = false;
-    if let Err(err) = write_json_atomic(&path, &meta) {
-        eprintln!(
-            "boot: failed updating verified promote metadata (will retry with backoff): {err}"
-        );
-        return false;
-    }
-    let _ = fs::remove_file(&receipt_path);
-    true
 }
 
 fn wait_until_exit(
@@ -596,34 +700,53 @@ fn snapshot_ring(ring: &Mutex<Vec<u8>>) -> String {
 }
 
 fn attempt_rollback(layout: &Layout, failed_bin: &Path, reason: &str, stderr: &str) -> bool {
-    let promote_meta = fs::read_to_string(layout.promote_meta_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<PromoteMeta>(&s).ok());
-    // Never silently downgrade an already-verified release back to an obsolete `bin/previous`
-    // on a transient startup hiccup after routine reloads.
-    if let Some(ref meta) = promote_meta {
-        if Path::new(&meta.release_path) == failed_bin && !meta.pending_verify {
-            eprintln!(
-                "boot: {} already passed health gate; skipping rollback to obsolete previous",
-                failed_bin.display()
-            );
-            return false;
+    let Ok((prev, notify_addr)) = with_promote_lock(layout, || {
+        let promote_meta = read_regular_file_nofollow(&layout.promote_meta_path())
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<PromoteMeta>(&s).ok());
+        // Never silently downgrade an already-verified release back to an obsolete `bin/previous`
+        // on a transient startup hiccup after routine reloads.
+        if let Some(ref meta) = promote_meta {
+            if Path::new(&meta.release_path) == failed_bin && !meta.pending_verify {
+                eprintln!(
+                    "boot: {} already passed health gate; skipping rollback to obsolete previous",
+                    failed_bin.display()
+                );
+                return Err(Error::invalid_input("already verified"));
+            }
         }
-    }
 
-    let Some(prev) = resolve_link_or_file(&layout.previous_bin()) else {
+        let Some(prev) = resolve_link_or_file(&layout.previous_bin()) else {
+            return Err(Error::invalid_input("no previous binary"));
+        };
+        if prev == failed_bin || !prev.exists() {
+            return Err(Error::invalid_input("previous missing or identical"));
+        }
+        let notify_addr = promote_meta
+            .map(|m| m.notify_addr)
+            .unwrap_or_else(|| Address::system("boot"));
+        // Persist rolled-back verified metadata before swapping `bin/current` so the restored
+        // release is never left paired with stale pending metadata for `failed_bin`.
+        let _ = write_json_atomic(
+            &layout.promote_meta_path(),
+            &PromoteMeta {
+                notify_addr: notify_addr.clone(),
+                release_path: prev.display().to_string(),
+                occurrence_id: Some(next_id("prom")),
+                promoted_ms: now_ms(),
+                pending_verify: false,
+                continuation_note: None,
+            },
+        );
+        if let Err(err) = replace_symlink_atomic(&layout.current_bin(), &prev) {
+            eprintln!("boot: rollback swap failed: {err}");
+            return Err(err);
+        }
+        Ok((prev, notify_addr))
+    }) else {
         return false;
     };
-    if prev == failed_bin || !prev.exists() {
-        return false;
-    }
-    if let Err(err) = replace_symlink_atomic(&layout.current_bin(), &prev) {
-        eprintln!("boot: rollback swap failed: {err}");
-        return false;
-    }
-    let notify_addr = promote_meta
-        .map(|m| m.notify_addr)
-        .unwrap_or_else(|| Address::system("boot"));
 
     let tail: String = {
         let trimmed = stderr.trim();

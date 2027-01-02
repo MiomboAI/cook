@@ -1208,60 +1208,69 @@ impl TimerStore {
     }
 
     /// Recover any `.claiming-<pid>-<seq>-<orig>` timer files left behind by a crashed kernel.
+    /// Serialized under `.timers.lock` alongside `claim`, `finish_fired`, and `cancel` so a
+    /// restarting kernel cannot race a locked `cancel()` and resurrect a cancelled recurring timer
+    /// (`RecurringTimer.tla` / `NoResurrectionAfterCancel`).
     /// If a newer successor file for the same timer ID already exists on disk (crash occurred
     /// between writing the successor and removing the claim), drops the stale claim instead of
     /// resurrecting a duplicate predecessor.
     #[must_use]
     pub fn recover_abandoned_claims(&self) -> usize {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
+        if !self.dir.exists() {
             return 0;
-        };
-        let mut active_max_fire: HashMap<String, u64> = HashMap::new();
-        if let Ok(active_files) = list_sorted_json(&self.dir) {
-            for p in active_files {
-                if let Ok(raw) = fs::read_to_string(&p) {
-                    if let Ok(e) = serde_json::from_str::<TimerEntry>(&raw) {
-                        let slot = active_max_fire.entry(e.id).or_insert(0);
-                        *slot = (*slot).max(e.fire_at_ms);
+        }
+        self.with_lock(|| {
+            let Ok(entries) = fs::read_dir(&self.dir) else {
+                return Ok(0);
+            };
+            let mut active_max_fire: HashMap<String, u64> = HashMap::new();
+            if let Ok(active_files) = list_sorted_json(&self.dir) {
+                for p in active_files {
+                    if let Ok(raw) = fs::read_to_string(&p) {
+                        if let Ok(e) = serde_json::from_str::<TimerEntry>(&raw) {
+                            let slot = active_max_fire.entry(e.id).or_insert(0);
+                            *slot = (*slot).max(e.fire_at_ms);
+                        }
                     }
                 }
             }
-        }
-        let mut recovered = 0usize;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let Some(rest) = name.strip_prefix(".claiming-") else {
-                continue;
-            };
-            let mut parts = rest.splitn(3, '-');
-            let (_pid, _seq, orig) = match (parts.next(), parts.next(), parts.next()) {
-                (Some(p), Some(s), Some(o))
-                    if !p.is_empty() && !s.is_empty() && o.ends_with(".json") =>
-                {
-                    (p, s, o)
-                }
-                _ => continue,
-            };
-            if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(claimed_entry) = serde_json::from_str::<TimerEntry>(&raw) {
-                    if active_max_fire
-                        .get(&claimed_entry.id)
-                        .is_some_and(|&max_fire| max_fire > claimed_entry.fire_at_ms)
+            let mut recovered = 0usize;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let Some(rest) = name.strip_prefix(".claiming-") else {
+                    continue;
+                };
+                let mut parts = rest.splitn(3, '-');
+                let (_pid, _seq, orig) = match (parts.next(), parts.next(), parts.next()) {
+                    (Some(p), Some(s), Some(o))
+                        if !p.is_empty() && !s.is_empty() && o.ends_with(".json") =>
                     {
-                        let _ = fs::remove_file(&path);
-                        continue;
+                        (p, s, o)
+                    }
+                    _ => continue,
+                };
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(claimed_entry) = serde_json::from_str::<TimerEntry>(&raw) {
+                        if active_max_fire
+                            .get(&claimed_entry.id)
+                            .is_some_and(|&max_fire| max_fire > claimed_entry.fire_at_ms)
+                        {
+                            let _ = fs::remove_file(&path);
+                            continue;
+                        }
                     }
                 }
+                let target = self.dir.join(orig);
+                if !target.exists() && fs::rename(&path, &target).is_ok() {
+                    recovered += 1;
+                }
             }
-            let target = self.dir.join(orig);
-            if !target.exists() && fs::rename(&path, &target).is_ok() {
-                recovered += 1;
-            }
-        }
-        recovered
+            Ok(recovered)
+        })
+        .unwrap_or(0)
     }
 
     /// Execute `f` while holding an exclusive advisory lock on `state/timers/.timers.lock`

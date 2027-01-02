@@ -1070,7 +1070,6 @@ fn prop_layer0_promotion_verify_and_rollback_replay() {
 /// before returning `DeliveryOutcome::Done { receipt_persisted }` on silent suppression paths
 /// (retaining `.inflight` if ledger persistence fails, matching `R8-02`).
 #[test]
-#[ignore = "CONFIRMED P0 BUG at src/kernel/worker.rs:3413-3432: silent turns skip consumed.jsonl yet clear .inflight, allowing duplicate side-effect replay"]
 fn witness_p0_silent_turn_duplicate_side_effect_replay() {
     let tmp = TempLayout::new("witness-silent-p0");
     let layout = tmp.layout().clone();
@@ -1128,11 +1127,10 @@ fn witness_p0_silent_turn_duplicate_side_effect_replay() {
     handle.join().expect("kernel join").expect("kernel exit ok");
 
     // SAFETY INVARIANT (NoDuplicateSideEffect): MUST stay 1!
-    // Current src/kernel/worker.rs:3413-3432 FAILS here with actual = 2.
     assert_eq!(
         side_effect_count.load(Ordering::SeqCst),
         1,
-        "CONFIRMED P0 BUG: silent turn duplicate redelivery re-executed side effects"
+        "silent turn duplicate redelivery must never re-execute side effects"
     );
 }
 
@@ -1146,7 +1144,6 @@ fn witness_p0_silent_turn_duplicate_side_effect_replay() {
 /// Minimal fix: only overwrite `bin/previous` when `bin/current` is already verified (or refuse
 /// overlapping promotions while `last-promote.json` has `pending_verify == true` for `current`).
 #[test]
-#[ignore = "CONFIRMED P0/P1 BUG at src/boot/mod.rs:141-144: overlapping unverified promotion overwrites bin/previous with unverified binary"]
 fn witness_p0_boot_overlapping_unverified_promotion_overwrites_previous() {
     let tmp = TempLayout::new("witness-boot-prev");
     let layout = tmp.layout().clone();
@@ -1181,11 +1178,10 @@ fn witness_p0_boot_overlapping_unverified_promotion_overwrites_previous() {
     let _v2 = promote_binary(&layout, &broken2, notify, None).expect("promote v2");
 
     // SAFETY INVARIANT (AlwaysBootableValidVersion): bin/previous MUST still point to verified v0!
-    // Current src/boot/mod.rs:141-144 FAILS here because bin/previous was overwritten with broken v1.
     let prev_target = fs::read_link(layout.previous_bin()).expect("read_link previous");
     assert_eq!(
         prev_target, v0.release_path,
-        "CONFIRMED P0/P1 BUG: bin/previous lost verified v0 and now points to unverified v1 ({prev_target:?})"
+        "bin/previous must preserve verified v0 instead of unverified v1 ({prev_target:?})"
     );
 }
 
@@ -1201,7 +1197,6 @@ fn witness_p0_boot_overlapping_unverified_promotion_overwrites_previous() {
 /// Minimal fix: write `PromoteMeta` BEFORE swapping `bin/current`, serialize promotions via a
 /// lock/pending check, and CAS-verify `occurrence_id` in `mark_promotion_verified`.
 #[test]
-#[ignore = "CONFIRMED P1 BUG at src/boot/mod.rs:145-162: crash between bin/current swap and PromoteMeta write leaves healthy v2 permanently unrecorded"]
 fn witness_p1_boot_crash_between_current_swap_and_meta_write() {
     let tmp = TempLayout::new("witness-boot-crash");
     let layout = tmp.layout().clone();
@@ -1248,7 +1243,6 @@ fn witness_p1_boot_crash_between_current_swap_and_meta_write() {
         .expect("boot exit ok");
 
     // SAFETY INVARIANT: after healthy v2 passed READY + min_uptime, promote_meta must reflect v2.
-    // Current src/boot/mod.rs FAILS here: last-promote.json still names v1.
     let meta: PromoteMeta = serde_json::from_str(
         &fs::read_to_string(layout.promote_meta_path()).expect("read promote meta"),
     )
@@ -1256,7 +1250,7 @@ fn witness_p1_boot_crash_between_current_swap_and_meta_write() {
     assert_eq!(
         Path::new(&meta.release_path),
         v2.release_path.as_path(),
-        "CONFIRMED P1 BUG: healthy active v2 was never recorded as verified in last-promote.json"
+        "healthy active v2 must be recorded as verified in last-promote.json"
     );
 }
 
@@ -1273,7 +1267,6 @@ fn witness_p1_boot_crash_between_current_swap_and_meta_write() {
 ///
 /// Minimal fix: wrap `TimerStore::recover_abandoned_claims` in `self.with_lock(|| { ... })`.
 #[test]
-#[ignore = "CONFIRMED P0/P1 BUG at src/store/spools.rs:1215-1266: recover_abandoned_claims does not acquire .timers.lock and races with cancel to resurrect cancelled recurring timers"]
 fn witness_p0_timer_unlocked_recover_races_locked_cancel() {
     let tmp = TempLayout::new("witness-timer-race");
     let timers_dir = tmp.layout().timers_dir();
@@ -1345,10 +1338,9 @@ fn witness_p0_timer_unlocked_recover_races_locked_cancel() {
     // SAFETY INVARIANT (NoResurrectionAfterCancel):
     // `recover_abandoned_claims()` MUST block on `.timers.lock` and recover 0 timers;
     // NO active timer file may survive an acknowledged `cancel()`.
-    // Current src/store/spools.rs:1215-1266 FAILS here: raced_while_locked = Some(1) and remaining has T1!
     assert!(
         raced_while_locked.is_none() && remaining.is_empty(),
-        "CONFIRMED P0/P1 BUG: unlocked recover_abandoned_claims raced with locked cancel \
+        "recover_abandoned_claims must serialize under .timers.lock \
          (raced_while_locked={raced_while_locked:?}, resurrected={remaining:?})"
     );
 }

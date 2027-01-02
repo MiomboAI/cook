@@ -47,15 +47,10 @@ DEFAULT_MUSL_BIN = Path(
 )
 
 CONTAINER_SYSTEM_PROMPT = """\
-Complete the user's task autonomously in the provided Linux container (cwd: {workdir}, user: {user}).
-You have bash and view_image. Use them as needed.
-Inspect relevant state before changing it; preserve evidence before irreversible actions.
-Satisfy the full request, including requirements not exercised by examples.
-Verify the result independently, testing meaningful edge cases and failure modes.
-If verification reveals gaps, correct them and verify again.
-Leave the workspace clean: remove temporary scratch files and test binaries created during verification.
-Use your available budget where it improves correctness. Do not stop at partial success.
-Keep communication concise; report results and any genuine remaining limitations."""
+You are a focused worker subagent executing one delegated task in the provided Linux container (cwd: {workdir}, user: {user}).
+- Tools (`bash`, `view_image`): chain inspect/edit/verify steps into compound commands; batch independent commands in parallel calls; use `view_image` to inspect local images.
+- Stay strictly scoped to the delegated brief; do not spawn nested LLM workers unless explicitly requested.
+- Reply concisely with exact outcomes, verified test/command results, and modified file paths."""
 
 
 class CookHarborAgent(BaseAgent):
@@ -223,9 +218,15 @@ class CookHarborAgent(BaseAgent):
                 f"cook install failed (rc={r_inst.return_code}): {(r_inst.stdout or '')[-500:]}"
             )
 
-        sys_prompt = CONTAINER_SYSTEM_PROMPT.format(workdir=self._workdir, user=self._user)
-        if getattr(self, "skills_dir", None):
-            sys_prompt += f"\nTask skills are available under `{self.skills_dir}` if relevant."
+        explicit_sys = self.overrides.get("system_prompt")
+        sys_prompt: str | None = None
+        if explicit_sys is not None and str(explicit_sys).strip():
+            sys_prompt = str(explicit_sys).strip()
+        elif getattr(self, "skills_dir", None):
+            sys_prompt = (
+                CONTAINER_SYSTEM_PROMPT.format(workdir=self._workdir, user=self._user)
+                + f"\nTask skills are available under `{self.skills_dir}` if relevant."
+            )
         extra_env = getattr(self, "_extra_env", None) or {}
         api_key = (
             extra_env.get("OPENAI_API_KEY")
@@ -249,9 +250,10 @@ class CookHarborAgent(BaseAgent):
                 "COOK_TURN_TIMEOUT_SECS": str(turn_timeout_s),
                 "COOK_WRAP_UP_GRACE_SECS": "0",
                 "COOK_HTTP_TIMEOUT_MS": str(self.http_timeout_ms),
-                "COOK_SYSTEM_PROMPT": sys_prompt,
             }
         )
+        if sys_prompt is not None:
+            run_env["COOK_SYSTEM_PROMPT"] = sys_prompt
         if self.max_history_chars is not None:
             run_env["COOK_MAX_HISTORY_CHARS"] = str(self.max_history_chars)
         if self.max_output_tokens is not None:

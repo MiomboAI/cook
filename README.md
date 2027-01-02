@@ -17,7 +17,7 @@ You can run Cook **entirely on top of your existing coding CLI and subscription*
 Cook lives in Slack out of the box (or a local web board or terminal), keeps every conversation verbatim in plain files you can search months later, and lets you write front-ends or plugins in stdlib Python—no `pip` or build step.
 
 **Prefer an API key?**
-Cook's direct engine is a single **3.15 MiB** (`v0.7.0`) static Rust binary built around [the Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) that less is more: two tools (`bash` and `view_image`), no approval popups, and no artificial self-blocking. You enforce the sandbox at the OS ([Security](docs/security.md) · [Containers](docs/container.md)).
+Cook's direct engine is a single **3.15 MiB** (`v0.7.1`) static Rust binary built around [the Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) that less is more: a **94-token** default coding prompt (`265` Turn-1 tokens total, `1,402 B` wire), two tools (`bash` and `view_image`), no approval popups, and no artificial self-blocking. You enforce the sandbox at the OS ([Security](docs/security.md) · [Containers](docs/container.md)).
 
 ## Get started
 

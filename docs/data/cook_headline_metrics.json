@@ -1,7 +1,7 @@
 {
   "schema_version": "3.7",
-  "updated": "2027-01-01",
-  "cook_version": "0.7.0",
+  "updated": "2027-01-02",
+  "cook_version": "0.7.1",
   "work": {
     "subtitle": "9-model single-verifier stock-Harbor matrix (89.7% macro) + 12-model TB2 + 7-model 1st-party CLI showdown + 4 DeepSeek Flash FreeHand suites (hardened AB-30 0/60 leaks; pairwise accuracy inconclusive p >= 0.22)",
     "homogeneous_9models_stock_harbor": {
@@ -502,6 +502,6 @@
     "livelock_probe_file": "docs/data/livelock_probe_results.json"
   },
   "cook_binary_logical_mib": 3.15,
-  "cook_binary_bytes": 3306600,
-  "cook_binary_sha256_prefix": "f83a26438a4b"
+  "cook_binary_bytes": 3298368,
+  "cook_binary_sha256_prefix": "101e46339203"
 }

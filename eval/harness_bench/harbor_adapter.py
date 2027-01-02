@@ -16,9 +16,11 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import tempfile
@@ -123,6 +125,8 @@ class CookHarborAgent(BaseAgent):
         self._user = "root"
         self._workdir = "/app"
         self._t0 = 0.0
+        self._binary_version: str | None = None
+        self._binary_sha256: str | None = None
         self._last_turn_timeout_s: int | None = None
 
     @staticmethod
@@ -130,7 +134,7 @@ class CookHarborAgent(BaseAgent):
         return "cook"
 
     def version(self) -> str | None:
-        return "0.6.3"
+        return self._binary_version
 
     def _resolved_model(self) -> str:
         if self.model_name:
@@ -198,6 +202,8 @@ class CookHarborAgent(BaseAgent):
             bin_copy = tmp / "cook"
             shutil.copy2(self.cook_bin, bin_copy)
             bin_copy.chmod(0o755)
+            with bin_copy.open("rb") as binary:
+                self._binary_sha256 = hashlib.file_digest(binary, "sha256").hexdigest()
             task_md = tmp / "task.md"
             task_md.write_text(instruction.strip() + "\n", encoding="utf-8")
             task_md.chmod(0o644)
@@ -210,13 +216,16 @@ class CookHarborAgent(BaseAgent):
             f"set -e; mkdir -p {q_root}/state/sessions; "
             f"cp {q_stage}/cook {q_root}/cook; cp {q_stage}/task.md {q_root}/task.md; "
             f"chmod 755 {q_root}/cook; chmod 644 {q_root}/task.md; "
-            f"rm -rf {q_stage} 2>/dev/null || true"
+            f"rm -rf {q_stage} 2>/dev/null || true; "
+            f"{q_root}/cook --version 2>/dev/null || true"
         )
         r_inst = await environment.exec(f"sh -c {shlex.quote(install_cmd)} 2>&1")
         if r_inst.return_code != 0:
             raise RuntimeError(
                 f"cook install failed (rc={r_inst.return_code}): {(r_inst.stdout or '')[-500:]}"
             )
+        version = re.fullmatch(r"cook (\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)", (r_inst.stdout or "").strip())
+        self._binary_version = version[1] if version else None
 
         explicit_sys = self.overrides.get("system_prompt")
         sys_prompt: str | None = None
@@ -262,9 +271,9 @@ class CookHarborAgent(BaseAgent):
             run_env["OPENAI_API_KEY"] = api_key
         cmd = f"{q_root}/cook turn {shlex.quote(self.protocol)} < {q_root}/task.md > {q_root}/result.json 2> {q_root}/stderr.log"
         log.info(
-            "cook run: model=%s api=%s max_steps=%s max_tok=%s timeout=%ss",
+            "cook run: model=%s version=%s max_steps=%s max_tok=%s timeout=%ss",
             model,
-            self.api_base,
+            self.version(),
             self.max_turns,
             self.max_output_tokens or "auto",
             turn_timeout_s,
@@ -276,6 +285,14 @@ class CookHarborAgent(BaseAgent):
             log.info("cook exited rc=%s elapsed=%.1fs", r.return_code, time.time() - self._t0)
         finally:
             await self._collect(environment, context, exit_code=exit_code)
+        if exit_code:
+            # Harbor grades the resulting workspace but does not retry this exception.
+            # Keep provider response bodies and credentials out of the error report.
+            from harbor.agents.installed.base import NonZeroAgentExitCodeError
+
+            status = context.metadata.get("api_error_status")
+            reason = f" (API HTTP {status})" if status else ""
+            raise NonZeroAgentExitCodeError(f"cook exited with status {exit_code}{reason}")
 
     async def _collect(
         self,
@@ -308,11 +325,14 @@ class CookHarborAgent(BaseAgent):
             log.warning("cook: failed parsing result.json", exc_info=True)
 
         stderr_collected = False
+        api_error_status = None
         try:
             r_err = await environment.exec(f"cat {q_root}/stderr.log 2>/dev/null")
             if getattr(r_err, "return_code", 0) == 0:
                 (self.logs_dir / "stderr.log").write_text(r_err.stdout or "", encoding="utf-8")
                 stderr_collected = True
+                if exit_code == 1 and (failure := re.search(r"^cook: API HTTP ([45]\d\d):", r_err.stdout or "", re.M)):
+                    api_error_status = int(failure[1])
         except Exception:
             log.warning("cook: failed collecting stderr.log", exc_info=True)
 
@@ -476,7 +496,9 @@ class CookHarborAgent(BaseAgent):
         context.metadata = {
             "harness": "cook",
             "version": self.version(),
+            "binary_sha256": self._binary_sha256,
             "exit_code": exit_code,
+            "api_error_status": api_error_status,
             "raw_result_ok": raw_result_ok,
             "stderr_collected": stderr_collected,
             "outcome": result_data.get("outcome"),

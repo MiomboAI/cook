@@ -37,7 +37,7 @@ Coding / Work Matrix,CompileBench (15t),Kimi K3.1 Pro,Pi,13,15,86.7,,,,,2 err,Ca
 Coding / Work Matrix,CompileBench (15t),Kimi K3.1 Pro,Hermes,13,15,86.7,,,,,2 err,Canonical,155 s med · 42.0k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CompileBench (15t),Kimi K3.1 Pro,OpenClaw,13,15,86.7,,,,,2 err,Canonical,163 s med · 42.1k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CompileBench (15t),Kimi K3.1 Pro,OpenCode,15,15,100.0,,,,,0 err,Canonical,296 s med · 89.9k med unc,harness_matrix.json / uniform_cube_198.json
-Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.1 Pro,Cook,12,18,66.7,,,,,1 err,Canonical,798 s med · 41.2k med unc,harness_matrix.json / uniform_cube_198.json
+Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.1 Pro,Cook,12,18,66.7,,,,,6 err,Canonical,798 s med · 41.2k med unc · 6 authentication failures (HTTP 401) including 1 verifier timeout,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.1 Pro,FreeHand,15,18,83.3,,,,,1 err,Canonical,497 s med · 33.1k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.1 Pro,Pi,15,18,83.3,,,,,0 err,Canonical,526 s med · 36.5k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.1 Pro,Hermes,16,18,88.9,,,,,2 err,Canonical,380 s med · 50.6k med unc,harness_matrix.json / uniform_cube_198.json
@@ -79,7 +79,7 @@ Coding / Work Matrix,Terminal-Bench 2.0 (16t),GPT-6.2 Sol,Pi,14,16,87.5,,,,,0 er
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),GPT-6.2 Sol,Hermes,13,16,81.2,,,,,0 err,Canonical,113 s med · 12.4k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),GPT-6.2 Sol,OpenClaw,12,16,75.0,,,,,0 err,Canonical,61 s med · 25.2k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),GPT-6.2 Sol,OpenCode,14,16,87.5,,,,,1 err,Canonical,118 s med · 36 med unc,harness_matrix.json / uniform_cube_198.json
-Coding / Work Matrix,CRUST-Bench (18t),GPT-6.2 Sol,Cook,17,18,94.4,,,,,0 err,Canonical,168 s med · 41.2k med unc,harness_matrix.json / uniform_cube_198.json
+Coding / Work Matrix,CRUST-Bench (18t),GPT-6.2 Sol,Cook,17,18,94.4,,,,,1 err,Canonical,168 s med · 41.2k med unc · 1 provider credit error,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),GPT-6.2 Sol,FreeHand,17,18,94.4,,,,,0 err,Canonical,91 s med · 26.2k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),GPT-6.2 Sol,Pi,16,18,88.9,,,,,0 err,Canonical,106 s med · 22.5k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),GPT-6.2 Sol,Hermes,15,18,83.3,,,,,0 err,Canonical,201 s med · 43.0k med unc,harness_matrix.json / uniform_cube_198.json
@@ -175,7 +175,7 @@ Coding / Work Matrix,Terminal-Bench 2.0 (16t),Kimi K3.2 Flash,Pi,12,16,75.0,,,,,
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),Kimi K3.2 Flash,Hermes,11,16,68.8,,,,,1 err,Canonical,97 s med · 8.5k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),Kimi K3.2 Flash,OpenClaw,12,16,75.0,,,,,1 err,Canonical,53 s med · 8.6k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),Kimi K3.2 Flash,OpenCode,13,16,81.2,,,,,2 err,Canonical,132 s med · 15.6k med unc,harness_matrix.json / uniform_cube_198.json
-Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.2 Flash,Cook,15,18,83.3,,,,,0 err,Canonical,269 s med · 43.4k med unc,harness_matrix.json / uniform_cube_198.json
+Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.2 Flash,Cook,15,18,83.3,,,,,2 err,Canonical,269 s med · 43.4k med unc · 2 authentication failures (HTTP 401),harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.2 Flash,FreeHand,16,18,88.9,,,,,0 err,Canonical,282 s med · 64.7k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.2 Flash,Pi,9,18,50.0,,,,,0 err,Canonical,179 s med · 34.3k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),Kimi K3.2 Flash,Hermes,14,18,77.8,,,,,3 err,Canonical,159 s med · 37.8k med unc,harness_matrix.json / uniform_cube_198.json
@@ -193,7 +193,7 @@ Coding / Work Matrix,Terminal-Bench 2.0 (16t),GLM 5.4,Pi,11,16,68.8,,,,,0 err,Ca
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),GLM 5.4,Hermes,13,16,81.2,,,,,1 TO,Canonical,207 s med · 31.7k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),GLM 5.4,OpenClaw,11,16,68.8,,,,,"5 TO, 1 err",Canonical,338 s med · 45.0k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,Terminal-Bench 2.0 (16t),GLM 5.4,OpenCode,10,16,62.5,,,,,5 err,Canonical,300 s med · 26.4k med unc,harness_matrix.json / uniform_cube_198.json
-Coding / Work Matrix,CRUST-Bench (18t),GLM 5.4,Cook,13,18,72.2,,,,,1 err,Canonical,1240 s med · 132.2k med unc,harness_matrix.json / uniform_cube_198.json
+Coding / Work Matrix,CRUST-Bench (18t),GLM 5.4,Cook,13,18,72.2,,,,,4 err,Canonical,1240 s med · 132.2k med unc · 1 rate limit (HTTP 429) + 2 stream timeouts + 1 verifier timeout,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),GLM 5.4,FreeHand,15,18,83.3,,,,,0 err,Canonical,476 s med · 77.6k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),GLM 5.4,Pi,3,18,16.7,,,,,0 err,Canonical,238 s med · 21.0k med unc,harness_matrix.json / uniform_cube_198.json
 Coding / Work Matrix,CRUST-Bench (18t),GLM 5.4,OpenClaw,8,18,44.4,,,,,8 err,Canonical,631 s med · 39.5k med unc,harness_matrix.json / uniform_cube_198.json

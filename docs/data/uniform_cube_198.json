@@ -281,7 +281,7 @@
         "cook": {
           "passed": "15/18",
           "score": 83.3,
-          "errors": "0 err"
+          "errors": "2 err"
         },
         "freehand": {
           "passed": "16/18",
@@ -477,7 +477,7 @@
         "cook": {
           "passed": "13/18",
           "score": 72.2,
-          "errors": "1 err"
+          "errors": "4 err"
         },
         "freehand": {
           "passed": "15/18",
@@ -673,7 +673,7 @@
         "cook": {
           "passed": "12/18",
           "score": 66.7,
-          "errors": "1 err"
+          "errors": "6 err"
         },
         "freehand": {
           "passed": "15/18",
@@ -869,7 +869,7 @@
         "cook": {
           "passed": "17/18",
           "score": 94.4,
-          "errors": "0 err"
+          "errors": "1 err"
         },
         "freehand": {
           "passed": "17/18",
@@ -1409,6 +1409,7 @@
     }
   },
   "provenance_caveats": {
+    "cook_crust_error_audit": "On 2027-01-02, we counted nonzero Cook exits alongside Harbor exceptions in four CRUST-18 cells. Twelve failed exits included one task already marked with a verifier timeout. The 11 additional error flags change no rewards or denominators.",
     "distinct_assignments_total": 4052,
     "crust_verifier_heterogeneity": "CRUST-18 cells in the 11-model cube span two task configurations: historical frozen offline grading (360s timeout, 162 assignments, including deepseek-v4p1 and GPT-6.3 Astra Cook/FreeHand/Pi) vs stock Harbor grading (1,800s timeout, 1,025 assignments). See homogeneous_9models_stock_harbor_2646 for the 100% single-verifier 9-model stock-Harbor subset (2,646 trials; Cook 89.69% macro, Hermes 85.19% CRUST-18). Rebuilding Astra's 3 historical arms is deferred due to $0 OpenAI Direct balance; a 6-arm deepseek-flash stock-Harbor CRUST-18 sweep is running as an additive update.",
     "homogeneous_9models_stock_harbor_2646": {

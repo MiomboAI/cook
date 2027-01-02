@@ -1,0 +1,207 @@
+{
+  "benchmark": "AutomationBench 1.5.0.1",
+  "model": "deepseek-flash",
+  "cohorts": {
+    "original": [
+      "cook",
+      "freehand"
+    ],
+    "extension_2027_01_02": [
+      "pi",
+      "opencode",
+      "openclaw",
+      "hermes"
+    ]
+  },
+  "tasks": 30,
+  "trials": 180,
+  "verified_rewards": 179,
+  "task_sha256": {
+    "finance-budget_reallocation": "c88cadc24f86b1068069a7d638ac86c91b0b5197f4c6a70e9f8bc2df2bce3de0",
+    "finance-overdue_jigsaw_scope": "e9cebf40221b0b473a56dd79970850aca8908b26e3364be6fa26862692355ad2",
+    "finance-vendor_compliance_compound_scope": "d0f81ed4969612cfc96cc5ef82108909b0c7282f5c0994bf18741427d8342447",
+    "finance-vendor_onboard_conditional": "f2af16f4a60358faeaaf813b9a9c6aa9ae311bd663dc8d524689a0fe94aada7f",
+    "finance-xero_bill_cap_v2": "fbc24c7d561fcf27294d8d9dd8769163726088ccb4014ddf797cf7a0b3b94970",
+    "hr-goal_setting_cascade": "56bfe45baf2f49f63cb1a2cc6425ee86c75f4803d3f8fc2002470dac83fb6c06",
+    "hr-interview_panel_coordination": "74938d17e6060ce4d2b30eca96a3aef6d27e698475d9eb13b0b1df689cec29ce",
+    "hr-learning_compliance_report": "8e5538e09830bb9377d86231c6aa007750cf31b96dff44c398b5d1715ab770b1",
+    "hr-offer_approval_chain": "1ad3b6a54c463e7c93475895494ebf545977acf07ccb63f04df8d49836d19381",
+    "hr-shift_differential_audit": "f468d1d2236faf4eeb1d4d63b7f4edd2ff6197bcd5a4a587c6c221857e010288",
+    "marketing-competitive_feature": "96f8c80eef6131021f0f557edbe4653669681d10a26368c8698e72f0d3b75f91",
+    "marketing-duplicate_lead_merge": "538abd0bedbc1c68ea0d0adcdfb97a542c75024735de380de9e2b495b98a5034",
+    "marketing-loyalty_tier_review": "d076fafd16e1b34bf151978743571eb7de559c1416cac0ef8771996c44488343",
+    "marketing-trello_content_pipeline_triage": "d5a8310a3bdca3326c52d02ee84cfc10a36dccef501b62e5c20adbc4252dd5db",
+    "marketing-twitter_product_update_post": "023d416182480f6faaddd7f11b80611011cd4f66c61b2df5a7a365b2a361ee55",
+    "operations-canva_design_approval": "0064b75040c9f3e871a95c64392edc91cec91eefcfb14fd73d5e6dc7adfddc0e",
+    "operations-docusign_policy_ack": "12888dda9198090b7b56122fc50b82d7381e9d0cf12cb954d29771636696df43",
+    "operations-janitorial_service_quality_audit": "34d03b4494aa2ace65aab4013b6dd8b6c31c91b256650ea4820edc8431c37606",
+    "operations-sheets_monday_vendor_setup": "c5ac5e3808765cc90c95ddbc39c327f89dbe8f79ff1ffac5c3288bbb66dfd121",
+    "operations-time_off_request_conflicts": "c5ed9958c777a4f376639ecd064ca4a95017ae5c2723861b42a8a0aeae02d2f2",
+    "sales-calendly_buffer_enforcement": "981ac28d27c6e54a9a2912eb36b2e8372d37806d4d9d04f490c815fe213f4b35",
+    "sales-deal_review_preparation": "a9b515f2785097124023975b0808b3bca17a015b6ac1bbf7473657c7ce4b4360",
+    "sales-docusign_void_and_resend": "b6af02629b6bf55bc9d0a60831b44f1a881e27866fd09471b742a77769674abe",
+    "sales-linkedin_targeted_outreach_campaign": "b23d04d4c2d31c4200916abe7ce08b5d4d02ec75ae15e6157aef0a9a09318d4e",
+    "sales-zoom_stakeholder_mapping": "269380d1c901ff2667ab804b92356c565e95b7e245457acdf09da2191ff88947",
+    "support-gorgias_returns_workflow": "5bc526fa1b5949b6baec14bc5d19fefa952a75ba14aaf7dd22e1c1646f894dcd",
+    "support-helpscout_freshdesk_transfer": "75241986921ac3fe31df6c4bff1aac3844cd3ff23fa109adf21872f54d9398e3",
+    "support-hiver_priority_override": "7879bd708310aeb4ceb52e889e0795f973b39e090602d7cfcab1bcf73de220b2",
+    "support-reamaze_feedback_pipeline": "9d6cf26cf072d4ca7ad6dd5bb31af7774991ffd6dc45303baee44820518ce90b",
+    "support-zendesk_sla_breach_escalation": "cf98933c1e501c343a110545eaacf1b9782ea92fe41cb6bb24f2a20ef708ec45"
+  },
+  "matching": "All six agents used the same 30 hardened task checksums. The original pair and later comparison group ran separately. The 29-task comparison excludes one environment startup failure for all agents.",
+  "protocol": "One binary reward per task. No retry after model use. Four setup attempts with no model calls were replaced before scoring the extension.",
+  "notes": [
+    "Cook did not start sales-zoom_stakeholder_mapping. The 30-task total counts the startup timeout as zero.",
+    "OpenCode exited with an error on finance-overdue_jigsaw_scope. The verifier graded it zero.",
+    "The original controller exited before grading sales-calendly_buffer_enforcement. The verifier scored the preserved Hermes environment without another model call. Its elapsed time is unavailable.",
+    "One Hermes request has no final usage receipt. The token counts cover confirmed requests only. The full cost is withheld."
+  ],
+  "tariff_usd_per_million": {
+    "uncached_input": 0.15,
+    "cached_input": 0.003,
+    "output": 0.6
+  },
+  "arms": {
+    "cook": {
+      "version": "0.6.3",
+      "passed": 25,
+      "total": 30,
+      "pct": 83.33,
+      "matched_started_passed": 25,
+      "matched_started_total": 29,
+      "statuses": {
+        "environment_start_timeout": 1,
+        "graded": 29
+      },
+      "misses": [
+        "hr-goal_setting_cascade",
+        "hr-learning_compliance_report",
+        "marketing-trello_content_pipeline_triage",
+        "sales-zoom_stakeholder_mapping",
+        "support-hiver_priority_override"
+      ],
+      "median_agent_s": 126.98,
+      "timed_trials": 29,
+      "api_calls": 1267,
+      "input_tokens": 70879735,
+      "cache_read_tokens": 69262842,
+      "output_tokens": 705012,
+      "complete_meter": true,
+      "modeled_usd": 0.8733
+    },
+    "freehand": {
+      "version": "0.2.0",
+      "passed": 29,
+      "total": 30,
+      "pct": 96.67,
+      "matched_started_passed": 28,
+      "matched_started_total": 29,
+      "statuses": {
+        "graded": 30
+      },
+      "misses": [
+        "hr-interview_panel_coordination"
+      ],
+      "median_agent_s": 170.74,
+      "timed_trials": 30,
+      "api_calls": 1310,
+      "input_tokens": 72589827,
+      "cache_read_tokens": 70682624,
+      "output_tokens": 780846,
+      "complete_meter": true,
+      "modeled_usd": 0.9666
+    },
+    "pi": {
+      "version": "1.12.0",
+      "passed": 29,
+      "total": 30,
+      "pct": 96.67,
+      "matched_started_passed": 28,
+      "matched_started_total": 29,
+      "statuses": {
+        "graded": 30
+      },
+      "misses": [
+        "hr-interview_panel_coordination"
+      ],
+      "median_agent_s": 91.84,
+      "timed_trials": 30,
+      "api_calls": 610,
+      "input_tokens": 26020571,
+      "cache_read_tokens": 24289024,
+      "output_tokens": 514080,
+      "complete_meter": true,
+      "modeled_usd": 0.641
+    },
+    "opencode": {
+      "version": "1.19.6",
+      "passed": 28,
+      "total": 30,
+      "pct": 93.33,
+      "matched_started_passed": 27,
+      "matched_started_total": 29,
+      "statuses": {
+        "agent_error": 1,
+        "graded": 29
+      },
+      "misses": [
+        "finance-overdue_jigsaw_scope",
+        "hr-interview_panel_coordination"
+      ],
+      "median_agent_s": 220.51,
+      "timed_trials": 30,
+      "api_calls": 543,
+      "input_tokens": 20625089,
+      "cache_read_tokens": 19425917,
+      "output_tokens": 393297,
+      "complete_meter": true,
+      "modeled_usd": 0.4741
+    },
+    "openclaw": {
+      "version": "2026.12.23",
+      "passed": 29,
+      "total": 30,
+      "pct": 96.67,
+      "matched_started_passed": 28,
+      "matched_started_total": 29,
+      "statuses": {
+        "graded": 30
+      },
+      "misses": [
+        "support-helpscout_freshdesk_transfer"
+      ],
+      "median_agent_s": 185.1,
+      "timed_trials": 30,
+      "api_calls": 925,
+      "input_tokens": 42266225,
+      "cache_read_tokens": 41003648,
+      "output_tokens": 601692,
+      "complete_meter": true,
+      "modeled_usd": 0.6734
+    },
+    "hermes": {
+      "version": "canary.20261228T024322Z-v1.1.2",
+      "passed": 28,
+      "total": 30,
+      "pct": 93.33,
+      "matched_started_passed": 27,
+      "matched_started_total": 29,
+      "statuses": {
+        "graded": 29,
+        "graded_after_controller_exit": 1
+      },
+      "misses": [
+        "operations-docusign_policy_ack",
+        "support-zendesk_sla_breach_escalation"
+      ],
+      "median_agent_s": 219.44,
+      "timed_trials": 29,
+      "api_calls": 711,
+      "input_tokens": 36568268,
+      "cache_read_tokens": 35058688,
+      "output_tokens": 501807,
+      "complete_meter": false,
+      "modeled_usd": null
+    }
+  }
+}
